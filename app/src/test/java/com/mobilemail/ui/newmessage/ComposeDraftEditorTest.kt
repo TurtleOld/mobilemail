@@ -2,6 +2,7 @@
 
 package com.mobilemail.ui.newmessage
 
+import com.mobilemail.domain.model.Attachment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -132,6 +133,150 @@ class ComposeDraftEditorTest {
         assertTrue(autosave.await())
         assertTrue(flush.await())
         assertEquals(listOf("Черновик", "Черновик с правкой"), saved)
+    }
+
+    @Test
+    fun `attachment added after text save is saved on exit`() = runTest {
+        val saved = mutableListOf<List<Attachment>>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft.attachments
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateSubject("Тема")
+        editor.updateBody("Текст")
+        assertTrue(editor.flush())
+
+        editor.updateAttachments(listOf(attachment))
+        assertTrue(editor.flush())
+
+        assertEquals(listOf(emptyList(), listOf(attachment)), saved)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `attachment removed after text save is saved on exit`() = runTest {
+        val saved = mutableListOf<List<Attachment>>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft.attachments
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateBody("Текст")
+        editor.updateAttachments(listOf(attachment))
+        assertTrue(editor.flush())
+
+        editor.updateAttachments(emptyList())
+        assertTrue(editor.flush())
+
+        assertEquals(listOf(listOf(attachment), emptyList()), saved)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `autosave saves attachment change after text was saved`() = runTest {
+        val saved = mutableListOf<List<Attachment>>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft.attachments
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateBody("Текст")
+        assertTrue(editor.flush())
+
+        editor.updateAttachments(listOf(attachment))
+        val autosave = launch { editor.autosave() }
+        advanceTimeBy(ComposeDraftEditor.AUTOSAVE_DEBOUNCE_MILLIS + 1)
+        runCurrent()
+        assertTrue(autosave.isCompleted)
+
+        assertEquals(listOf(emptyList(), listOf(attachment)), saved)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `attachment only draft is saved`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateAttachments(listOf(attachment))
+
+        assertTrue(editor.flush())
+
+        assertEquals(listOf(attachment), saved.single().attachments)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `clearing saved text and attachments saves an empty snapshot`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateSubject("Тема")
+        editor.updateBody("Текст")
+        editor.updateAttachments(listOf(attachment))
+        assertTrue(editor.flush())
+
+        editor.updateSubject("")
+        editor.updateBody("")
+        editor.updateAttachments(emptyList())
+        assertTrue(editor.flush())
+
+        assertEquals(2, saved.size)
+        assertEquals(ComposeDraft(), saved.last())
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `flush saves attachment added while save is in flight`() = runTest {
+        val saved = mutableListOf<List<Attachment>>()
+        val gate = CompletableDeferred<Unit>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft.attachments
+            if (saved.size == 1) gate.await()
+            true
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateBody("Текст")
+
+        val flush = async { editor.flush() }
+        runCurrent()
+        editor.updateAttachments(listOf(attachment))
+        gate.complete(Unit)
+
+        assertTrue(flush.await())
+        assertEquals(listOf(emptyList(), listOf(attachment)), saved)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `failed save of attachment change is not marked as saved`() = runTest {
+        var serverAccepts = true
+        val saved = mutableListOf<List<Attachment>>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft.attachments
+            serverAccepts
+        })
+        val attachment = Attachment(id = "att-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        editor.updateBody("Текст")
+        assertTrue(editor.flush())
+
+        editor.updateAttachments(listOf(attachment))
+        serverAccepts = false
+        assertFalse(editor.flush())
+        assertTrue(editor.isDirty())
+
+        serverAccepts = true
+        assertTrue(editor.flush())
+
+        assertEquals(listOf(emptyList(), listOf(attachment), listOf(attachment)), saved)
+        assertFalse(editor.isDirty())
     }
 
     @Test
