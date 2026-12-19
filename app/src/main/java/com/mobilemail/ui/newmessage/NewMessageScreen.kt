@@ -75,8 +75,10 @@ fun NewMessageScreen(
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            viewModel.addAttachment(context.contentResolver, uri)
+        if (!exiting) {
+            uris.forEach { uri ->
+                viewModel.addAttachment(context.contentResolver, uri)
+            }
         }
     }
 
@@ -119,7 +121,7 @@ fun NewMessageScreen(
         uiState = uiState,
         snackbarHostState = snackbarHostState,
         onBack = requestExit,
-        onPickAttachments = { attachmentPicker.launch(arrayOf("*/*")) },
+        onPickAttachments = { if (!exiting) attachmentPicker.launch(arrayOf("*/*")) },
         onSend = {
             viewModel.sendMessage(
                 to = draft.to.split(",", ";")
@@ -130,7 +132,7 @@ fun NewMessageScreen(
                 onSuccess = onBack
             )
         },
-        onRemoveAttachment = viewModel::removeAttachment
+        onRemoveAttachment = { attachment -> if (!exiting) viewModel.removeAttachment(attachment) }
     )
 }
 
