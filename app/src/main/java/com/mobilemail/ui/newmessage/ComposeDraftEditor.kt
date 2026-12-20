@@ -1,5 +1,6 @@
 package com.mobilemail.ui.newmessage
 
+import com.mobilemail.domain.model.Attachment
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -9,18 +10,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Текст черновика, который вводит пользователь. */
+/** Текст и вложения черновика, которые вводит пользователь. */
 data class ComposeDraft(
     val to: String = "",
     val subject: String = "",
-    val body: String = ""
+    val body: String = "",
+    val attachments: List<Attachment> = emptyList()
 ) {
     val isEmpty: Boolean
-        get() = to.isBlank() && subject.isBlank() && body.isBlank()
+        get() = to.isBlank() && subject.isBlank() && body.isBlank() && attachments.isEmpty()
 }
 
 /**
- * Хранит текст черновика и сохраняет его на сервере с задержкой [debounceMillis].
+ * Хранит текст и вложения черновика и сохраняет их на сервере с задержкой [debounceMillis].
  *
  * Состояние живёт вне композиции, поэтому переживает пересоздание экрана.
  * Снимок считается сохранённым только после того, как [saveDraft] вернул `true`.
@@ -59,12 +61,19 @@ class ComposeDraftEditor(
         _draft.value = _draft.value.copy(body = value)
     }
 
+    fun updateAttachments(attachments: List<Attachment>) {
+        _draft.value = _draft.value.copy(attachments = attachments)
+    }
+
     fun appendSignatureIfEmpty(signature: String) {
         if (signature.isBlank() || _draft.value.body.isNotBlank()) return
         _draft.value = _draft.value.copy(body = "\n\n$signature")
     }
 
-    fun isDirty(): Boolean = !_draft.value.isEmpty && _draft.value != savedDraft
+    fun isDirty(): Boolean {
+        val snapshot = _draft.value
+        return snapshot != savedDraft && (savedDraft != null || !snapshot.isEmpty)
+    }
 
     /** Ждёт [debounceMillis] и сохраняет изменившийся черновик; возвращает `true`, если сохранять нечего или запись подтверждена. */
     suspend fun autosave(): Boolean {
@@ -74,11 +83,16 @@ class ComposeDraftEditor(
     }
 
     /** Сохраняет черновик сразу, не дожидаясь задержки автосохранения. */
-    suspend fun flush(): Boolean = saveIfChanged()
+    suspend fun flush(): Boolean {
+        while (true) {
+            if (!saveIfChanged()) return false
+            if (!isDirty()) return true
+        }
+    }
 
     private suspend fun saveIfChanged(): Boolean = saveMutex.withLock {
         val snapshot = _draft.value
-        if (snapshot.isEmpty || snapshot == savedDraft) return@withLock true
+        if (snapshot == savedDraft || (savedDraft == null && snapshot.isEmpty)) return@withLock true
         // Запись не отменяем: отмена после отправки запроса оставила бы на сервере лишний черновик.
         val saved = withContext(NonCancellable) { saveDraft(snapshot) }
         if (saved) savedDraft = snapshot
