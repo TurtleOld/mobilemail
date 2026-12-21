@@ -14,8 +14,12 @@ interface PendingOperationDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(operation: PendingOperationEntity): Long
 
-    @Query("SELECT * FROM pending_operations WHERE status IN ('pending', 'failed') ORDER BY createdAt ASC LIMIT :limit")
+    @Query("SELECT * FROM pending_operations WHERE status IN ('pending', 'failed') ORDER BY id ASC LIMIT :limit")
     suspend fun getProcessable(limit: Int = 50): List<PendingOperationEntity>
+
+    @Query("UPDATE pending_operations SET status = 'running', updatedAt = :updatedAt " +
+        "WHERE id = :id AND status IN ('pending', 'failed')")
+    suspend fun claimRunning(id: Long, updatedAt: Long): Int
 
     @Query("UPDATE pending_operations SET status = :status, attemptCount = :attemptCount, " +
         "lastError = :lastError, updatedAt = :updatedAt WHERE id = :id")
@@ -71,8 +75,8 @@ interface PendingOperationDao {
 
     @Query(
         "SELECT * FROM pending_operations " +
-            "WHERE type = 'mark_read' AND status IN ('pending', 'failed', 'running') " +
-            "ORDER BY createdAt ASC"
+            "WHERE type = 'mark_read' AND status IN ('pending', 'failed', 'running', 'in_flight') " +
+            "ORDER BY id ASC"
     )
     suspend fun getActiveReadStatusOperations(): List<PendingOperationEntity>
 

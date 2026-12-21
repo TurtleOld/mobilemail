@@ -156,6 +156,122 @@ class OfflineQueueManagerProcessTest {
     }
 
     @Test
+    fun `temporary failure of older read status does not override newer opposite action on retry`() = runTest {
+        val older = operation(
+            id = 1,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = true)
+        )
+        val newer = operation(
+            id = 2,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = false)
+        )
+        val dao = FakePendingOperationDao(listOf(older, newer))
+        val attempts = mutableListOf<Long>()
+        val appliedReadStates = mutableListOf<Boolean>()
+        var olderFailedOnce = false
+
+        suspend fun runQueue() = OfflineQueueManager.processOperations(dao, limit = 25) { pending, _ ->
+            attempts += pending.id
+            if (pending.id == older.id && !olderFailedOnce) {
+                olderFailedOnce = true
+                Result.Error(IOException("request timed out"))
+            } else {
+                appliedReadStates += JSONObject(pending.payload).getBoolean("isRead")
+                Result.Success(Unit)
+            }
+        }
+
+        runQueue()
+        runQueue()
+
+        assertEquals(listOf(older.id, newer.id), attempts)
+        assertEquals(listOf(false), appliedReadStates)
+        assertEquals(listOf(older.id, newer.id), dao.deletedIds)
+        assertNull(dao.operation(older.id))
+        assertNull(dao.operation(newer.id))
+    }
+
+    @Test
+    fun `newer state action is ordered by id when clock moves backwards`() = runTest {
+        val older = operation(
+            id = 1,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = true),
+            createdAt = 2_000
+        )
+        val newer = operation(
+            id = 2,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = false),
+            createdAt = 1_000
+        )
+        val dao = FakePendingOperationDao(listOf(newer, older))
+        val attempts = mutableListOf<Long>()
+        var olderFailedOnce = false
+
+        suspend fun runQueue() = OfflineQueueManager.processOperations(dao, limit = 25) { pending, _ ->
+            attempts += pending.id
+            if (pending.id == older.id && !olderFailedOnce) {
+                olderFailedOnce = true
+                Result.Error(IOException("request timed out"))
+            } else {
+                Result.Success(Unit)
+            }
+        }
+
+        runQueue()
+        runQueue()
+
+        assertEquals(listOf(older.id, newer.id), attempts)
+        assertNull(dao.operation(older.id))
+        assertNull(dao.operation(newer.id))
+    }
+
+    @Test
+    fun `operation removed from loaded batch is not executed`() = runTest {
+        val pending = operation(
+            id = 1,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = true)
+        )
+        val dao = FakePendingOperationDao(listOf(pending))
+        val executed = mutableListOf<Long>()
+        dao.afterGetProcessable = { dao.deleteById(pending.id) }
+
+        val summary = OfflineQueueManager.processOperations(dao, limit = 25) { operation, _ ->
+            executed += operation.id
+            Result.Success(Unit)
+        }
+
+        assertEquals(emptyList<Long>(), executed)
+        assertNull(dao.operation(pending.id))
+        assertEquals(0, summary.processedCount)
+    }
+
+    @Test
+    fun `newer state action removes older permanently failed action`() = runTest {
+        val older = operation(
+            id = 1,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = true),
+            status = OfflineQueueManager.STATUS_PERMANENT_FAILED
+        )
+        val newer = operation(
+            id = 2,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            payload = markReadPayload("message-1", isRead = false)
+        )
+        val dao = FakePendingOperationDao(listOf(older, newer))
+
+        OfflineQueueManager.processOperations(dao, limit = 25) { _, _ -> Result.Success(Unit) }
+
+        assertNull(dao.operation(older.id))
+        assertNull(dao.operation(newer.id))
+    }
+
+    @Test
     fun `failed operation keeps its attachments`() = runTest {
         val send = operation(id = 1, type = OfflineQueueManager.TYPE_SEND, payload = sendPayload("/tmp/attachment.bin"))
         val dao = FakePendingOperationDao(listOf(send))
@@ -175,7 +291,8 @@ class OfflineQueueManagerProcessTest {
         id: Long,
         type: String,
         payload: String = JSONObject().put("messageId", "message-$id").toString(),
-        status: String = OfflineQueueManager.STATUS_PENDING
+        status: String = OfflineQueueManager.STATUS_PENDING,
+        createdAt: Long = id
     ) = PendingOperationEntity(
         id = id,
         type = type,
@@ -186,9 +303,12 @@ class OfflineQueueManagerProcessTest {
         status = status,
         attemptCount = 0,
         lastError = null,
-        createdAt = id,
-        updatedAt = id
+        createdAt = createdAt,
+        updatedAt = createdAt
     )
+
+    private fun markReadPayload(messageId: String, isRead: Boolean): String =
+        JSONObject().put("messageId", messageId).put("isRead", isRead).toString()
 
     private fun sendPayload(localFilePath: String): String = JSONObject().apply {
         put("to", JSONArray().put("recipient@example.com"))
@@ -213,8 +333,10 @@ class OfflineQueueManagerProcessTest {
     private class FakePendingOperationDao(initial: List<PendingOperationEntity>) : PendingOperationDao {
         private val operations = initial.toMutableList()
         val statusHistory = mutableListOf<Pair<Long, String>>()
+        val deletedIds = mutableListOf<Long>()
         var resetRunningCalls = 0
             private set
+        var afterGetProcessable: (suspend () -> Unit)? = null
 
         fun operation(id: Long): PendingOperationEntity? = operations.firstOrNull { it.id == id }
 
@@ -240,10 +362,27 @@ class OfflineQueueManagerProcessTest {
             }
         }
 
-        override suspend fun getProcessable(limit: Int): List<PendingOperationEntity> = operations
-            .filter { it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED }
-            .sortedBy { it.createdAt }
-            .take(limit)
+        override suspend fun getProcessable(limit: Int): List<PendingOperationEntity> {
+            val batch = operations
+                .filter { it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED }
+                .sortedBy { it.id }
+                .take(limit)
+            afterGetProcessable?.invoke()
+            return batch
+        }
+
+        override suspend fun claimRunning(id: Long, updatedAt: Long): Int {
+            val index = operations.indexOfFirst {
+                it.id == id &&
+                    (it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED)
+            }
+            if (index < 0) return 0
+            operations[index] = operations[index].copy(
+                status = OfflineQueueManager.STATUS_RUNNING,
+                updatedAt = updatedAt
+            )
+            return 1
+        }
 
         override suspend fun updateStatus(id: Long, status: String, attemptCount: Int, lastError: String?, updatedAt: Long) {
             statusHistory += id to status
@@ -259,6 +398,7 @@ class OfflineQueueManagerProcessTest {
         }
 
         override suspend fun deleteById(id: Long) {
+            deletedIds += id
             operations.removeAll { it.id == id }
         }
 
