@@ -7,7 +7,7 @@ import org.json.JSONObject
 private data class PendingReadStatus(
     val messageId: String,
     val isUnread: Boolean,
-    val createdAt: Long
+    val operationId: Long
 )
 
 /**
@@ -21,7 +21,8 @@ object PendingReadStatusQueue {
     private val activeStatuses = setOf(
         OfflineQueueManager.STATUS_PENDING,
         OfflineQueueManager.STATUS_FAILED,
-        OfflineQueueManager.STATUS_RUNNING
+        OfflineQueueManager.STATUS_RUNNING,
+        OfflineQueueManager.STATUS_IN_FLIGHT
     )
 
     /** Returns the unread flag requested by the queue for every affected message. */
@@ -30,7 +31,7 @@ object PendingReadStatusQueue {
             .asSequence()
             .filter { it.type == OfflineQueueManager.TYPE_MARK_READ && it.status in activeStatuses }
             .mapNotNull { it.toPendingReadStatus() }
-            .sortedBy { it.createdAt }
+            .sortedBy { it.operationId }
             .associate { it.messageId to it.isUnread }
 
     /** Returns message ids whose local read-status intent was rejected for good. */
@@ -49,7 +50,7 @@ object PendingReadStatusQueue {
         PendingReadStatus(
             messageId = messageId,
             isUnread = !JSONObject(payload).getBoolean("isRead"),
-            createdAt = createdAt
+            operationId = id
         )
     }.getOrNull()
 

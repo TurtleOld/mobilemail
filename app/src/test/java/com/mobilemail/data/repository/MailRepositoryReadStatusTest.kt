@@ -282,6 +282,8 @@ class MailRepositoryReadStatusTest {
 
         override suspend fun getProcessable(limit: Int): List<PendingOperationEntity> = emptyList()
 
+        override suspend fun claimRunning(id: Long, updatedAt: Long): Int = 0
+
         override suspend fun updateStatus(
             id: Long,
             status: String,

@@ -164,33 +164,47 @@ class MessageDetailViewModel(
     private fun markAsReadSilently(initialMessage: com.mobilemail.domain.model.MessageDetail) {
         viewModelScope.launch {
             Log.d("MessageDetailViewModel", "Начало автоматической пометки как прочитанного")
-            (messageActionsRepository ?: return@launch).markAsRead(messageId, true).fold(
-                onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка автоматической пометки как прочитанного", e)
-                    if (OfflineQueueManager.shouldQueue(e)) {
-                        viewModelScope.launch {
-                            OfflineQueueManager.enqueueMarkRead(app, session.server, session.email, session.accountId, messageId, true)
-                        }
-                        notifyReadStatusChanged(messageId, isUnread = false)
-                    } else {
-                        _uiState.value = _uiState.value.copy(
-                            message = initialMessage
-                        )
-                    }
-                },
-                onSuccess = {
-                    Log.d("MessageDetailViewModel", "Письмо автоматически помечено как прочитанное на сервере")
-                    val currentMessage = _uiState.value.message ?: initialMessage
-                    _uiState.value = _uiState.value.copy(
-                        message = currentMessage.copy(
-                            flags = currentMessage.flags.copy(unread = false)
-                        )
-                    )
-                    Log.d("MessageDetailViewModel", "UI обновлен, статус: unread=false")
-                    Log.d("MessageDetailViewModel", "Отправка обновления статуса прочитанности")
-                    notifyReadStatusChanged(messageId, isUnread = false)
-                }
+            val actionsRepo = messageActionsRepository ?: return@launch
+            val actionId = OfflineQueueManager.beginStateAction(
+                application = app,
+                type = OfflineQueueManager.TYPE_MARK_READ,
+                server = session.server,
+                email = session.email,
+                accountId = session.accountId,
+                messageId = messageId,
+                value = true
             )
+            try {
+                actionsRepo.markAsRead(messageId, true).fold(
+                    onError = { e ->
+                        Log.e("MessageDetailViewModel", "Ошибка автоматической пометки как прочитанного", e)
+                        if (OfflineQueueManager.shouldQueue(e)) {
+                            OfflineQueueManager.requeueStateAction(app, actionId)
+                            notifyReadStatusChanged(messageId, isUnread = false)
+                        } else {
+                            OfflineQueueManager.discardStateAction(app, actionId)
+                            _uiState.value = _uiState.value.copy(
+                                message = initialMessage
+                            )
+                        }
+                    },
+                    onSuccess = {
+                        Log.d("MessageDetailViewModel", "Письмо автоматически помечено как прочитанное на сервере")
+                        OfflineQueueManager.completeStateAction(app, actionId)
+                        val currentMessage = _uiState.value.message ?: initialMessage
+                        _uiState.value = _uiState.value.copy(
+                            message = currentMessage.copy(
+                                flags = currentMessage.flags.copy(unread = false)
+                            )
+                        )
+                        Log.d("MessageDetailViewModel", "UI обновлен, статус: unread=false")
+                        Log.d("MessageDetailViewModel", "Отправка обновления статуса прочитанности")
+                        notifyReadStatusChanged(messageId, isUnread = false)
+                    }
+                )
+            } finally {
+                OfflineQueueManager.releaseStateAction(actionId)
+            }
         }
     }
 
@@ -251,50 +265,61 @@ class MessageDetailViewModel(
         val newReadStatus = !currentMessage.flags.unread
         
         viewModelScope.launch {
-            (messageActionsRepository ?: return@launch).markAsRead(messageId, !newReadStatus).fold(
-                onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка изменения статуса прочитанности", e)
-                    if (OfflineQueueManager.shouldQueue(e)) {
-                        viewModelScope.launch {
-                            OfflineQueueManager.enqueueMarkRead(
-                                app, session.server, session.email,
-                                session.accountId, messageId, !newReadStatus
+            val actionsRepo = messageActionsRepository ?: return@launch
+            val actionId = OfflineQueueManager.beginStateAction(
+                application = app,
+                type = OfflineQueueManager.TYPE_MARK_READ,
+                server = session.server,
+                email = session.email,
+                accountId = session.accountId,
+                messageId = messageId,
+                value = !newReadStatus
+            )
+            try {
+                actionsRepo.markAsRead(messageId, !newReadStatus).fold(
+                    onError = { e ->
+                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса прочитанности", e)
+                        if (OfflineQueueManager.shouldQueue(e)) {
+                            OfflineQueueManager.requeueStateAction(app, actionId)
+                            _uiState.value = _uiState.value.copy(
+                                message = currentMessage.copy(flags = currentMessage.flags.copy(unread = newReadStatus)),
+                                notification = NotificationState.Snackbar(
+                                    message = "Нет сети. Изменение прочитанности поставлено в очередь.",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                            onReadStatusChanged?.invoke(messageId, newReadStatus)
+                        } else {
+                            OfflineQueueManager.discardStateAction(app, actionId)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Не удалось изменить статус: ${ErrorMapper.mapException(e).getUserMessage()}",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
                             )
                         }
+                    },
+                    onSuccess = {
+                        Log.d("MessageDetailViewModel", "Статус прочитанности изменен: $newReadStatus")
+                        OfflineQueueManager.completeStateAction(app, actionId)
+                        // Обновляем локальное состояние
                         _uiState.value = _uiState.value.copy(
-                            message = currentMessage.copy(flags = currentMessage.flags.copy(unread = newReadStatus)),
+                            message = currentMessage.copy(
+                                flags = currentMessage.flags.copy(unread = newReadStatus)
+                            ),
                             notification = NotificationState.Snackbar(
-                                message = "Нет сети. Изменение прочитанности поставлено в очередь.",
-                                duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                message = if (newReadStatus) "Помечено как непрочитанное" else "Помечено как прочитанное",
+                                duration = com.mobilemail.ui.common.SnackbarDuration.Short
                             )
                         )
+                        // Уведомляем о изменении статуса для обновления счетчика
+                        Log.d("MessageDetailViewModel", "Вызов onReadStatusChanged: messageId=$messageId, isUnread=$newReadStatus")
                         onReadStatusChanged?.invoke(messageId, newReadStatus)
-                    } else {
-                        _uiState.value = _uiState.value.copy(
-                            notification = NotificationState.Snackbar(
-                                message = "Не удалось изменить статус: ${ErrorMapper.mapException(e).getUserMessage()}",
-                                duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                            )
-                        )
                     }
-                },
-                onSuccess = {
-                    Log.d("MessageDetailViewModel", "Статус прочитанности изменен: $newReadStatus")
-                    // Обновляем локальное состояние
-                    _uiState.value = _uiState.value.copy(
-                        message = currentMessage.copy(
-                            flags = currentMessage.flags.copy(unread = newReadStatus)
-                        ),
-                        notification = NotificationState.Snackbar(
-                            message = if (newReadStatus) "Помечено как непрочитанное" else "Помечено как прочитанное",
-                            duration = com.mobilemail.ui.common.SnackbarDuration.Short
-                        )
-                    )
-                    // Уведомляем о изменении статуса для обновления счетчика
-                    Log.d("MessageDetailViewModel", "Вызов onReadStatusChanged: messageId=$messageId, isUnread=$newReadStatus")
-                    onReadStatusChanged?.invoke(messageId, newReadStatus)
-                }
-            )
+                )
+            } finally {
+                OfflineQueueManager.releaseStateAction(actionId)
+            }
         }
     }
 
@@ -303,46 +328,57 @@ class MessageDetailViewModel(
         val newStarredStatus = !currentMessage.flags.starred
         
         viewModelScope.launch {
-            (messageActionsRepository ?: return@launch).toggleStarred(messageId, newStarredStatus).fold(
-                onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка изменения статуса звездочки", e)
-                    if (OfflineQueueManager.shouldQueue(e)) {
-                        viewModelScope.launch {
-                            OfflineQueueManager.enqueueToggleStar(
-                                app, session.server, session.email,
-                                session.accountId, messageId, newStarredStatus
+            val actionsRepo = messageActionsRepository ?: return@launch
+            val actionId = OfflineQueueManager.beginStateAction(
+                application = app,
+                type = OfflineQueueManager.TYPE_TOGGLE_STAR,
+                server = session.server,
+                email = session.email,
+                accountId = session.accountId,
+                messageId = messageId,
+                value = newStarredStatus
+            )
+            try {
+                actionsRepo.toggleStarred(messageId, newStarredStatus).fold(
+                    onError = { e ->
+                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса звездочки", e)
+                        if (OfflineQueueManager.shouldQueue(e)) {
+                            OfflineQueueManager.requeueStateAction(app, actionId)
+                            _uiState.value = _uiState.value.copy(
+                                message = currentMessage.copy(flags = currentMessage.flags.copy(starred = newStarredStatus)),
+                                notification = NotificationState.Snackbar(
+                                    message = "Нет сети. Изменение избранного поставлено в очередь.",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                        } else {
+                            OfflineQueueManager.discardStateAction(app, actionId)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Не удалось изменить статус: ${ErrorMapper.mapException(e).getUserMessage()}",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
                             )
                         }
+                    },
+                    onSuccess = {
+                        Log.d("MessageDetailViewModel", "Статус звездочки изменен: $newStarredStatus")
+                        OfflineQueueManager.completeStateAction(app, actionId)
+                        // Обновляем локальное состояние
                         _uiState.value = _uiState.value.copy(
-                            message = currentMessage.copy(flags = currentMessage.flags.copy(starred = newStarredStatus)),
+                            message = currentMessage.copy(
+                                flags = currentMessage.flags.copy(starred = newStarredStatus)
+                            ),
                             notification = NotificationState.Snackbar(
-                                message = "Нет сети. Изменение избранного поставлено в очередь.",
-                                duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                            )
-                        )
-                    } else {
-                        _uiState.value = _uiState.value.copy(
-                            notification = NotificationState.Snackbar(
-                                message = "Не удалось изменить статус: ${ErrorMapper.mapException(e).getUserMessage()}",
-                                duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                message = if (newStarredStatus) "Добавлено в избранное" else "Удалено из избранного",
+                                duration = com.mobilemail.ui.common.SnackbarDuration.Short
                             )
                         )
                     }
-                },
-                onSuccess = {
-                    Log.d("MessageDetailViewModel", "Статус звездочки изменен: $newStarredStatus")
-                    // Обновляем локальное состояние
-                    _uiState.value = _uiState.value.copy(
-                        message = currentMessage.copy(
-                            flags = currentMessage.flags.copy(starred = newStarredStatus)
-                        ),
-                        notification = NotificationState.Snackbar(
-                            message = if (newStarredStatus) "Добавлено в избранное" else "Удалено из избранного",
-                            duration = com.mobilemail.ui.common.SnackbarDuration.Short
-                        )
-                    )
-                }
-            )
+                )
+            } finally {
+                OfflineQueueManager.releaseStateAction(actionId)
+            }
         }
     }
 

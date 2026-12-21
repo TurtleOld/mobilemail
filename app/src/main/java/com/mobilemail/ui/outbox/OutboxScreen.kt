@@ -262,6 +262,7 @@ private fun operationTypeLabel(type: String): String = when (type) {
 private fun operationStatusLabel(status: String): String = when (status) {
     "pending" -> "Ожидает"
     "running" -> "Выполняется"
+    "in_flight" -> "Выполняется"
     "submitting" -> "Отправляется"
     "failed" -> "Повтор будет выполнен"
     "unknown_outcome" -> "Результат неизвестен"
