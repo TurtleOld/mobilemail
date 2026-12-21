@@ -59,6 +59,7 @@ data class MessagesUiState(
 ) : FeatureScreenUiState
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@Suppress("LargeClass")
 class MessagesViewModel(
     private val app: Application,
     private val server: String,
@@ -309,24 +310,39 @@ class MessagesViewModel(
             refreshQueueStats()
             return
         }
-        actionsRepo.markAsRead(messageId, isRead = !isUnread).fold(
-            onError = { e ->
-                android.util.Log.e("MessagesViewModel", "Не удалось синхронизировать статус прочитанности на сервере", e)
-                if (OfflineQueueManager.shouldQueue(e)) {
-                    // The queued intent keeps overriding the server value until it settles.
-                    OfflineQueueManager.enqueueMarkRead(app, server, email, accountId, messageId, !isUnread)
-                    refreshQueueStats()
-                } else {
-                    // The server refused the change: drop the optimistic value and show server state.
-                    _uiState.value = _uiState.value.copy(
-                        readStatusOverrides = _uiState.value.readStatusOverrides - messageId
-                    )
-                }
-            },
-            onSuccess = {
-                repository?.updateMessageReadStatus(messageId, isUnread)
-            }
+        val actionId = OfflineQueueManager.beginStateAction(
+            application = app,
+            type = OfflineQueueManager.TYPE_MARK_READ,
+            server = server,
+            email = email,
+            accountId = accountId,
+            messageId = messageId,
+            value = !isUnread
         )
+        try {
+            actionsRepo.markAsRead(messageId, isRead = !isUnread).fold(
+                onError = { e ->
+                    android.util.Log.e("MessagesViewModel", "Не удалось синхронизировать статус прочитанности на сервере", e)
+                    if (OfflineQueueManager.shouldQueue(e)) {
+                        // The queued intent keeps overriding the server value until it settles.
+                        OfflineQueueManager.requeueStateAction(app, actionId)
+                        refreshQueueStats()
+                    } else {
+                        // The server refused the change: drop the optimistic value and show server state.
+                        OfflineQueueManager.discardStateAction(app, actionId)
+                        _uiState.value = _uiState.value.copy(
+                            readStatusOverrides = _uiState.value.readStatusOverrides - messageId
+                        )
+                    }
+                },
+                onSuccess = {
+                    OfflineQueueManager.completeStateAction(app, actionId)
+                    repository?.updateMessageReadStatus(messageId, isUnread)
+                }
+            )
+        } finally {
+            OfflineQueueManager.releaseStateAction(actionId)
+        }
     }
 
     fun clearError() {

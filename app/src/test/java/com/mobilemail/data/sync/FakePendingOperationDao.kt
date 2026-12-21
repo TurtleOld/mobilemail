@@ -48,6 +48,7 @@ internal fun sendPayload(localFilePath: String, isUploaded: Boolean = false): St
 
 internal class FakePendingOperationDao(initial: List<PendingOperationEntity>) : PendingOperationDao {
     private val operations = initial.toMutableList()
+    private var nextId = (initial.maxOfOrNull { it.id } ?: 0L) + 1
     var resetRunningCalls = 0
         private set
 
@@ -78,8 +79,21 @@ internal class FakePendingOperationDao(initial: List<PendingOperationEntity>) : 
 
     override suspend fun getProcessable(limit: Int): List<PendingOperationEntity> = operations
         .filter { it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED }
-        .sortedBy { it.createdAt }
+        .sortedBy { it.id }
         .take(limit)
+
+    override suspend fun claimRunning(id: Long, updatedAt: Long): Int {
+        val index = operations.indexOfFirst {
+            it.id == id &&
+                (it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED)
+        }
+        if (index < 0) return 0
+        operations[index] = operations[index].copy(
+            status = OfflineQueueManager.STATUS_RUNNING,
+            updatedAt = updatedAt
+        )
+        return 1
+    }
 
     override suspend fun updateStatus(id: Long, status: String, attemptCount: Int, lastError: String?, updatedAt: Long) {
         val index = operations.indexOfFirst { it.id == id }
@@ -119,20 +133,27 @@ internal class FakePendingOperationDao(initial: List<PendingOperationEntity>) : 
 
     override suspend fun getAll(): List<PendingOperationEntity> = operations.toList()
 
-    override suspend fun insert(operation: PendingOperationEntity): Long = error("not used")
+    override suspend fun insert(operation: PendingOperationEntity): Long {
+        val id = if (operation.id == 0L) nextId++ else operation.id
+        operations.removeAll { it.id == id }
+        operations += operation.copy(id = id)
+        return id
+    }
 
     override suspend fun deleteByAccount(server: String, email: String) = error("not used")
 
 
     override fun observeAll(): Flow<List<PendingOperationEntity>> = emptyFlow()
 
-    override suspend fun getById(id: Long): PendingOperationEntity? = error("not used")
+    override suspend fun getById(id: Long): PendingOperationEntity? = operations.firstOrNull { it.id == id }
 
     override suspend fun getActiveReadStatusOperations(): List<PendingOperationEntity> = error("not used")
 
     override suspend fun getFailedOperations(server: String, email: String): List<PendingOperationEntity> = error("not used")
 
-    override suspend fun delete(id: Long) = error("not used")
+    override suspend fun delete(id: Long) {
+        operations.removeAll { it.id == id }
+    }
 
     override suspend fun retryById(id: Long, updatedAt: Long) = error("not used")
 

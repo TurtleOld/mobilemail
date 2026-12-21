@@ -49,6 +49,7 @@ data class OfflineQueueStats(
     val unknownOutcomeCount: Int = 0
 )
 
+@Suppress("TooManyFunctions")
 object OfflineQueueManager {
     const val TYPE_SEND = "send"
     const val TYPE_DELETE = "delete"
@@ -59,6 +60,9 @@ object OfflineQueueManager {
     const val STATUS_PENDING = "pending"
     const val STATUS_FAILED = "failed"
     const val STATUS_RUNNING = "running"
+
+    /** Прямой запрос изменения флага ещё выполняется в текущем процессе. */
+    const val STATUS_IN_FLIGHT = "in_flight"
 
     /** Запрос отправки уже ушёл на сервер; только для операций [TYPE_SEND]. */
     const val STATUS_SUBMITTING = "submitting"
@@ -242,60 +246,63 @@ object OfflineQueueManager {
         // A 'submitting' row died after the EmailSubmission/set request may have reached the server,
         // so its result is unknown and it must not be resent automatically.
         dao.resetInterruptedSubmissions(System.currentTimeMillis())
+        PendingStateActionQueue.recoverInterrupted(dao, System.currentTimeMillis())
         val operations = dao.getProcessable(limit)
+        val supersededIds = mutableSetOf<Long>()
         var processedCount = 0
         var failedCount = 0
 
         operations.forEach { operation ->
-            dao.updateStatus(
-                id = operation.id,
-                status = STATUS_RUNNING,
-                attemptCount = operation.attemptCount,
-                lastError = operation.lastError,
-                updatedAt = System.currentTimeMillis()
-            )
-            val onBeforeSubmission: suspend () -> Unit = {
-                dao.updateStatus(
-                    id = operation.id,
-                    status = STATUS_SUBMITTING,
-                    attemptCount = operation.attemptCount,
-                    lastError = operation.lastError,
-                    updatedAt = System.currentTimeMillis()
-                )
-            }
-
-            val result = try {
-                execute(operation, onBeforeSubmission)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                Result.Error(error)
-            }
-
-            when (result) {
-                is Result.Success -> {
-                    dao.deleteById(operation.id)
-                    // Копии освобождаются после удаления строки, чтобы она не считалась их потребителем.
-                    releaseAttachments(operation)
-                    processedCount++
-                }
-                is Result.Error -> {
-                    val nextAttemptCount = operation.attemptCount + 1
-                    val status = resolveNextStatus(
-                        operationType = operation.type,
-                        nextAttemptCount = nextAttemptCount,
-                        error = result.exception
-                    )
-                    if (status == STATUS_FAILED) {
-                        failedCount++
-                    }
+            if (operation.id in supersededIds) return@forEach
+            PendingStateActionQueue.withActionLock(operation) {
+                if (dao.claimRunning(operation.id, System.currentTimeMillis()) == 0) return@withActionLock
+                val onBeforeSubmission: suspend () -> Unit = {
                     dao.updateStatus(
                         id = operation.id,
-                        status = status,
-                        attemptCount = nextAttemptCount,
-                        lastError = result.exception.message,
+                        status = STATUS_SUBMITTING,
+                        attemptCount = operation.attemptCount,
+                        lastError = operation.lastError,
                         updatedAt = System.currentTimeMillis()
                     )
+                }
+
+                val result = try {
+                    execute(operation, onBeforeSubmission)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Result.Error(error)
+                }
+
+                when (result) {
+                    is Result.Success -> {
+                        supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, operation))
+                        dao.deleteById(operation.id)
+                        // Копии освобождаются после удаления строки, чтобы она не считалась их потребителем.
+                        releaseAttachments(operation)
+                        processedCount++
+                    }
+                    is Result.Error -> {
+                        val nextAttemptCount = operation.attemptCount + 1
+                        val status = resolveNextStatus(
+                            operationType = operation.type,
+                            nextAttemptCount = nextAttemptCount,
+                            error = result.exception
+                        )
+                        if (status != STATUS_PERMANENT_FAILED) {
+                            supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, operation))
+                        }
+                        if (status == STATUS_FAILED) {
+                            failedCount++
+                        }
+                        dao.updateStatus(
+                            id = operation.id,
+                            status = status,
+                            attemptCount = nextAttemptCount,
+                            lastError = result.exception.message,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
                 }
             }
         }
@@ -309,6 +316,52 @@ object OfflineQueueManager {
             permanentFailedCount = permanentFailedCount,
             unknownOutcomeCount = dao.getUnknownOutcomeCount()
         )
+    }
+
+    suspend fun beginStateAction(
+        application: Application,
+        type: String,
+        server: String,
+        email: String,
+        accountId: String,
+        messageId: String,
+        value: Boolean
+    ): Long {
+        val payload = JSONObject().apply {
+            put("messageId", messageId)
+            when (type) {
+                TYPE_MARK_READ -> put("isRead", value)
+                TYPE_TOGGLE_STAR -> put("isStarred", value)
+                else -> error("Unsupported state action: $type")
+            }
+        }.toString()
+        return PendingStateActionQueue.begin(
+            dao = AppDatabase.getInstance(application).pendingOperationDao(),
+            type = type,
+            server = server,
+            email = email,
+            accountId = accountId,
+            payload = payload
+        )
+    }
+
+    suspend fun completeStateAction(application: Application, id: Long) {
+        PendingStateActionQueue.complete(AppDatabase.getInstance(application).pendingOperationDao(), id)
+    }
+
+    suspend fun requeueStateAction(application: Application, id: Long) {
+        val dao = AppDatabase.getInstance(application).pendingOperationDao()
+        if (PendingStateActionQueue.requeue(dao, id)) {
+            OfflineQueueWorker.scheduleNow(application)
+        }
+    }
+
+    suspend fun discardStateAction(application: Application, id: Long) {
+        PendingStateActionQueue.discard(AppDatabase.getInstance(application).pendingOperationDao(), id)
+    }
+
+    fun releaseStateAction(id: Long) {
+        PendingStateActionQueue.release(id)
     }
 
     fun observeAll(application: Application) = AppDatabase.getInstance(application).pendingOperationDao().observeAll()
@@ -386,21 +439,21 @@ object OfflineQueueManager {
         payload: String,
         status: String = STATUS_PENDING
     ) {
-        val now = System.currentTimeMillis()
-        AppDatabase.getInstance(application).pendingOperationDao().insert(
-            PendingOperationEntity(
-                type = type,
-                server = server,
-                email = email,
-                accountId = accountId,
-                payload = payload,
-                status = status,
-                attemptCount = 0,
-                lastError = null,
-                createdAt = now,
-                updatedAt = now
-            )
+        val now = PendingStateActionQueue.orderFor(type)
+        val dao = AppDatabase.getInstance(application).pendingOperationDao()
+        val operation = PendingOperationEntity(
+            type = type,
+            server = server,
+            email = email,
+            accountId = accountId,
+            payload = payload,
+            status = status,
+            attemptCount = 0,
+            lastError = null,
+            createdAt = now,
+            updatedAt = now
         )
+        dao.insert(operation)
     }
 
     private suspend fun executeOperation(

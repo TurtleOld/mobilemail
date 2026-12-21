@@ -269,8 +269,21 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
 
         override suspend fun getProcessable(limit: Int): List<PendingOperationEntity> = operations
             .filter { it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED }
-            .sortedBy { it.createdAt }
+            .sortedBy { it.id }
             .take(limit)
+
+        override suspend fun claimRunning(id: Long, updatedAt: Long): Int {
+            val index = operations.indexOfFirst {
+                it.id == id &&
+                    (it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED)
+            }
+            if (index < 0) return 0
+            operations[index] = operations[index].copy(
+                status = OfflineQueueManager.STATUS_RUNNING,
+                updatedAt = updatedAt
+            )
+            return 1
+        }
 
         override suspend fun updateStatus(
             id: Long,
