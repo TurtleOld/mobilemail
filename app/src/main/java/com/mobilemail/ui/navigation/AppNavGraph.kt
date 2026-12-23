@@ -48,6 +48,7 @@ import com.mobilemail.domain.usecase.LogoutAllUseCase
 import com.mobilemail.domain.usecase.ResolveMessagesViewModelContextUseCase
 import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
 import com.mobilemail.domain.usecase.ResolveValidSessionUseCase
+import com.mobilemail.notifications.NtfyPushStateCleaner
 import com.mobilemail.notifications.PushNavigationStore
 import com.mobilemail.ui.login.LoginScreen
 import com.mobilemail.ui.login.LoginViewModel
@@ -174,6 +175,11 @@ fun AppNavGraph(
                             clearAllSessions = { preferencesManager.clearAllSessions() },
                             clearAllTokens = { tokenStore.clearAllTokens() },
                             clearJmapCaches = { JmapOAuthClient.clearCache() },
+                            clearPushState = {
+                                withContext(Dispatchers.IO) {
+                                    NtfyPushStateCleaner.forContext(application).clearAll()
+                                }
+                            },
                             clearIncomingAttachmentCache = {
                                 withContext(Dispatchers.IO) {
                                     IncomingAttachmentStorage.forContext(application).clearAll()
@@ -476,6 +482,11 @@ fun AppNavGraph(
                             removeSavedAccount = { targetServer, targetEmail ->
                                 preferencesManager.removeSavedAccount(targetServer, targetEmail)
                             },
+                            clearPushState = { loggedOutSession ->
+                                withContext(Dispatchers.IO) {
+                                    NtfyPushStateCleaner.forContext(application).clearAccount(loggedOutSession.accountId)
+                                }
+                            },
                             clearIncomingAttachmentCache = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     val localAccountId = LocalAccountIdentity.of(
@@ -510,6 +521,7 @@ fun AppNavGraph(
                                 database.clearAllTables()
                                 OfflineAttachmentStorage.forContext(application).clearAll()
                                 IncomingAttachmentStorage.forContext(application).clearAll()
+                                NtfyPushStateCleaner.forContext(application).clearAll()
                             }
                         }
                         JmapOAuthClient.clearCache()

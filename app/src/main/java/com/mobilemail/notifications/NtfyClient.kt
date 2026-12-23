@@ -1,18 +1,19 @@
 package com.mobilemail.notifications
 
 import android.content.Context
-import android.net.Uri
-import androidx.core.content.edit
 import com.mobilemail.BuildConfig
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
+import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 
 data class NtfyEnvelope(
     val id: String,
@@ -22,70 +23,122 @@ data class NtfyEnvelope(
     val message: String?
 )
 
-class NtfyClient(context: Context) {
-    private val httpClient = OAuthHttpClientFactory.sharedClient
-    private val appContext = context.applicationContext
-    private val preferences = context.getSharedPreferences("ntfy_cursor", Context.MODE_PRIVATE)
-    private val preferencesManager = PreferencesManager(appContext)
+private data class NtfyClientDependencies(
+    val baseUrl: String,
+    val httpClient: OkHttpClient,
+    val cursorStore: NtfyCursorStore,
+    val resolveSession: suspend (String) -> SavedSession,
+    val resolveAccessToken: suspend (SavedSession) -> String,
+    val isSessionActive: suspend (String) -> Boolean
+)
+
+class NtfyClient private constructor(
+    private val dependencies: NtfyClientDependencies
+) {
+    constructor(context: Context) : this(defaultDependencies(context))
+
+    internal constructor(
+        baseUrl: String,
+        httpClient: OkHttpClient,
+        cursorStore: NtfyCursorStore,
+        resolveSession: suspend (String) -> SavedSession,
+        resolveAccessToken: suspend (SavedSession) -> String,
+        isSessionActive: suspend (String) -> Boolean
+    ) : this(
+        NtfyClientDependencies(
+            baseUrl = baseUrl,
+            httpClient = httpClient,
+            cursorStore = cursorStore,
+            resolveSession = resolveSession,
+            resolveAccessToken = resolveAccessToken,
+            isSessionActive = isSessionActive
+        )
+    )
 
     suspend fun fetchPendingMessages(topic: String): List<NtfyEnvelope> = withContext(Dispatchers.IO) {
-        val lastMessageId = preferences.getString(cursorKey(topic), null)
-        val since = lastMessageId ?: "latest"
-        val session = resolveSession(topic)
-        val accessToken = resolveAccessToken(session)
+        val since = dependencies.cursorStore.get(topic) ?: INITIAL_SINCE
+        val session = dependencies.resolveSession(topic)
+        val accessToken = dependencies.resolveAccessToken(session)
         val request = Request.Builder()
             .url(buildUrl(topic, since))
             .header("Authorization", "Bearer $accessToken")
             .get()
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        dependencies.httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 error("ntfy fetch failed: ${response.code}")
             }
 
             val body = response.body?.string().orEmpty()
-            val events = NtfyEnvelopeParser.parse(body)
-
-            events.lastOrNull()?.id?.let { saveCursor(topic, it) }
-            events
+            NtfyEnvelopeParser.parse(body)
         }
+    }
+
+    suspend fun acknowledge(topic: String, messageId: String) {
+        if (!isSessionActive(topic)) return
+        dependencies.cursorStore.save(topic, messageId)
+    }
+
+    suspend fun isSessionActive(topic: String): Boolean {
+        return dependencies.isSessionActive(topic)
     }
 
     private fun buildUrl(topic: String, since: String): String {
-        val baseUrl = BuildConfig.MOBILE_PUSH_PROXY_URL.trimEnd('/')
+        val baseUrl = dependencies.baseUrl.trimEnd('/')
         if (baseUrl.isBlank()) {
             error("MOBILE_PUSH_PROXY_URL is not configured")
         }
-        val encodedTopic = Uri.encode(topic)
-        val encodedSince = Uri.encode(since)
+        val encodedTopic = encodeQueryComponent(topic)
+        val encodedSince = encodeQueryComponent(since)
         return "$baseUrl/api/mobile/ntfy/poll?topic=$encodedTopic&since=$encodedSince"
     }
 
-    private suspend fun resolveSession(topic: String): SavedSession {
-        val accountId = NtfyTopics.accountIdFromTopic(topic)
-            ?: error("Cannot resolve accountId from push topic")
-        return preferencesManager.getSavedAccounts()
-            .firstOrNull { it.accountId == accountId }
-            ?: error("No saved account for push topic")
-    }
+    companion object {
+        private const val INITIAL_SINCE = "all"
 
-    private suspend fun resolveAccessToken(session: SavedSession): String {
-        val client = MailClientFactory.create(
-            application = appContext,
-            server = session.server,
-            email = session.email,
-            accountId = session.accountId
-        )
-        return client.getValidAccessToken()
-    }
+        private fun defaultDependencies(context: Context): NtfyClientDependencies {
+            val appContext = context.applicationContext
+            val preferencesManager = PreferencesManager(appContext)
+            val tokenStore = TokenStore(appContext)
+            return NtfyClientDependencies(
+                baseUrl = BuildConfig.MOBILE_PUSH_PROXY_URL,
+                httpClient = OAuthHttpClientFactory.sharedClient,
+                cursorStore = NtfyCursorStore(SharedPreferencesNtfyCursorPreferences.forContext(appContext)),
+                resolveSession = { topic ->
+                    val accountId = NtfyTopics.accountIdFromTopic(topic)
+                        ?: error("Cannot resolve accountId from push topic")
+                    preferencesManager.getSavedAccounts()
+                        .firstOrNull { it.accountId == accountId }
+                        ?: error("No saved account for push topic")
+                },
+                resolveAccessToken = { session ->
+                    MailClientFactory.create(
+                        application = appContext,
+                        server = session.server,
+                        email = session.email,
+                        accountId = session.accountId
+                    ).getValidAccessToken()
+                },
+                isSessionActive = { topic ->
+                    val accountId = NtfyTopics.accountIdFromTopic(topic)
+                    val session = accountId?.let { targetAccountId ->
+                        preferencesManager.getSavedAccounts()
+                            .firstOrNull { it.accountId == targetAccountId }
+                    }
+                    if (session == null) {
+                        false
+                    } else {
+                        val tokens = tokenStore.getTokens(session.server, session.email)
+                        tokens != null && (tokens.isValid() || tokens.refreshToken != null)
+                    }
+                }
+            )
+        }
 
-    private fun saveCursor(topic: String, messageId: String) {
-        preferences.edit { putString(cursorKey(topic), messageId) }
-    }
-
-    private fun cursorKey(topic: String): String {
-        return "cursor_$topic"
+        private fun encodeQueryComponent(value: String): String {
+            return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        }
     }
 }
 

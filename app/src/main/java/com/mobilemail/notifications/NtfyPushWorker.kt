@@ -30,9 +30,10 @@ class NtfyPushWorker(
                 return Result.success()
             }
             val client = NtfyClient(applicationContext)
-            MobileMailPushOrchestrator
-                .resolvePendingPayloads(topic, client.fetchPendingMessages(topic))
-                .forEach { resolved ->
+            NtfyPushProcessor.process(
+                topic = topic,
+                fetchPending = { client.fetchPendingMessages(topic) },
+                publish = { resolved ->
                     PushNotificationPublisher.show(
                         context = applicationContext,
                         payload = resolved.payload,
@@ -41,10 +42,13 @@ class NtfyPushWorker(
                             ?: applicationContext.getString(R.string.notification_new_message_body),
                         privacyMode = privacyMode,
                     )
-                }
+                },
+                acknowledge = { eventId -> client.acknowledge(topic, eventId) },
+                isSessionActive = { client.isSessionActive(topic) }
+            )
             Result.success()
         } catch (error: Exception) {
-            Log.e(TAG, "Failed to fetch ntfy payload", error)
+            Log.e(TAG, "Failed to process ntfy payload", error)
             if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure()
         }
     }
