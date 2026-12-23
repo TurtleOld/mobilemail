@@ -12,6 +12,7 @@ data class LogoutAllParams(
     val clearPin: suspend () -> Boolean = { true },
     val clearDatabase: suspend () -> Unit = {},
     val shouldClearLocalCache: suspend () -> Boolean = { false },
+    val clearComposeDrafts: suspend () -> Unit = {},
 )
 
 class LogoutAllUseCase {
@@ -27,6 +28,7 @@ class LogoutAllUseCase {
         if (!params.clearPin()) {
             return false
         }
+        params.clearComposeDrafts()
         params.clearJmapCaches()
         params.clearIncomingAttachmentCache()
         params.clearPushState()

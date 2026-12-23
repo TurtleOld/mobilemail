@@ -3,42 +3,46 @@
 package com.mobilemail.ui.newmessage
 
 import android.app.Application
+import com.mobilemail.data.local.LocalAccountIdentity
+import com.mobilemail.data.security.ComposeDraftStore
+import com.mobilemail.data.security.FileBackedSecureStringStore
+import com.mobilemail.data.security.SecureComposeDraftStore
+import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.data.sync.AttachmentFileStore
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.model.Attachment
+import com.mobilemail.domain.model.EmailAddress
 import com.mobilemail.domain.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.MessageBody
+import com.mobilemail.domain.model.MessageDetail
+import com.mobilemail.domain.model.MessageFlags
 import com.mobilemail.domain.repository.IComposeRepository
 import com.mobilemail.ui.common.NotificationState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.Date
 
-class ComposeViewModelTest {
-
-    private lateinit var tempDir: File
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-        tempDir = Files.createTempDirectory("compose-view-model-test").toFile()
-    }
-
-    @After
-    fun tearDown() {
-        Dispatchers.resetMain()
-        tempDir.deleteRecursively()
-    }
+class ComposeViewModelTest : ComposeViewModelTestBase() {
 
     @Test
     fun `attachment added then removed is sent to repository on flush`() = runTest {
@@ -146,74 +150,338 @@ class ComposeViewModelTest {
         assertEquals(listOf(0, 1, 1), repository.saveCalls.map { it.attachments.size })
     }
 
-    private fun createViewModel(
-        repository: IComposeRepository,
-        attachmentStore: AttachmentFileStore = AttachmentFileStore(tempDir)
-    ): ComposeViewModel = ComposeViewModel(
-        application = Application(),
-        server = "https://mail.example.com",
-        email = "user@example.com",
-        accountId = "account-1",
-        repositoryOverride = repository,
-        attachmentStoreOverride = attachmentStore
-    )
+    @Test
+    fun `deterministic reply and forward keys restore drafts after cold process death without network`() = runTest {
+        assertEquals("reply:message-1", ComposePrefillStore.draftKey(ReplyAction.REPLY, "message-1"))
+        assertEquals("reply_all:message-1", ComposePrefillStore.draftKey(ReplyAction.REPLY_ALL, "message-1"))
+        assertEquals("forward:message-1", ComposePrefillStore.draftKey(ReplyAction.FORWARD, "message-1"))
 
-    private class RecordingRepository : IComposeRepository {
-        val saveCalls = mutableListOf<SavedDraft>()
-        var uploadAttempts = 0
-        var uploadFailure: Throwable? = null
-        var saveFailure: Throwable? = null
+        listOf(ReplyAction.REPLY, ReplyAction.FORWARD).forEach { action ->
+            val storeFile = File(tempDir, "process-death-${action.name.lowercase()}.json")
+            val message = message("message-${action.name.lowercase()}")
+            val draftKey = ComposePrefillStore.draftKey(action, message.id)
+            val token = ComposePrefillStore.createReplyDraft(message, EMAIL, action)
+            assertEquals(draftKey, token)
+            val prefill = ComposePrefillStore.consume(token)!!
+            val offlineRepository = RecordingRepository().apply { saveFailure = IOException("нет сети") }
+            val first = createViewModel(
+                offlineRepository,
+                draftStore = openDraftStore(storeFile),
+                draftKey = draftKey
+            )
+            first.seedDraft(prefill.to, prefill.subject, prefill.body)
+            first.appendSignatureIfEmpty("--\nИван")
+            first.updateBody("${prefill.body}\nДописано без сети")
+            assertFalse(first.flushDraft())
 
-        override suspend fun saveDraft(
-            from: String,
-            to: List<String>,
-            subject: String,
-            body: String,
-            attachments: List<Attachment>,
-            draftId: String?
-        ): Result<String> {
-            saveCalls += SavedDraft(subject = subject, body = body, attachments = attachments)
-            val failure = saveFailure
-            if (failure != null) return Result.Error(failure)
-            return Result.Success("draft-${saveCalls.size}")
-        }
+            // Холодный запуск: набор prefill в памяти потерян, но повторное нажатие
+            // «Ответить»/«Переслать» даёт тот же детерминированный ключ.
+            val reopenedToken = ComposePrefillStore.createReplyDraft(message, EMAIL, action)
+            assertEquals(draftKey, reopenedToken)
+            val freshPrefill = ComposePrefillStore.consume(reopenedToken)!!
+            val restartedRepository = RecordingRepository().apply { saveFailure = IOException("нет сети") }
+            val restored = createViewModel(
+                restartedRepository,
+                draftStore = openDraftStore(storeFile),
+                draftKey = reopenedToken
+            )
+            restored.seedDraft(freshPrefill.to, freshPrefill.subject, freshPrefill.body)
+            restored.appendSignatureIfEmpty("--\nИван")
 
-        override suspend fun uploadAttachment(
-            data: ByteArray,
-            mimeType: String,
-            filename: String
-        ): Result<Attachment> {
-            uploadAttempts++
-            val failure = uploadFailure
-            if (failure != null) return Result.Error(failure)
-            return Result.Success(
-                Attachment(
-                    id = "blob-$filename",
-                    filename = filename,
-                    mime = mimeType,
-                    size = data.size.toLong(),
-                    isUploaded = true
-                )
+            assertEquals(prefill.to, restored.draft.value.to)
+            assertEquals(prefill.subject, restored.draft.value.subject)
+            assertEquals("${prefill.body}\nДописано без сети", restored.draft.value.body)
+            assertTrue(restartedRepository.saveCalls.isEmpty())
+            assertEquals(
+                "${prefill.body}\nДописано без сети",
+                openDraftStore(storeFile).snapshot(draftKey = reopenedToken)?.body
             )
         }
-
-        override suspend fun sendMessage(
-            from: String,
-            to: List<String>,
-            subject: String,
-            body: String,
-            attachments: List<Attachment>,
-            draftId: String?,
-            onBeforeSubmission: (suspend () -> Unit)?
-        ): Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
-
-        override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =
-            Result.Error(IllegalStateException("статус не ожидался"))
     }
 
-    private data class SavedDraft(
-        val subject: String,
-        val body: String,
-        val attachments: List<Attachment>
-    )
+    @Test
+    fun `new reply prefill is not replaced by saved draft from another draft key`() = runTest {
+        val storeFile = File(tempDir, "draft-keys.json")
+        val repository = RecordingRepository()
+        val oldMessage = message("old-thread")
+        val oldKey = ComposePrefillStore.draftKey(ReplyAction.REPLY, oldMessage.id)
+        val existing = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = oldKey
+        )
+        existing.updateSubject("Старый черновик")
+        assertNotNull(openDraftStore(storeFile).snapshot(draftKey = oldKey))
+
+        val newMessage = message("new-thread", subject = "Новое письмо")
+        val newKey = ComposePrefillStore.draftKey(ReplyAction.REPLY, newMessage.id)
+        val newReply = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = newKey
+        )
+        val prefill = ComposePrefill(
+            to = "new-recipient@example.com",
+            subject = "Re: Новое письмо",
+            body = "\n\n> новое письмо"
+        )
+        newReply.seedDraft(prefill.to, prefill.subject, prefill.body)
+
+        assertEquals(prefill.to, newReply.draft.value.to)
+        assertEquals(prefill.subject, newReply.draft.value.subject)
+        assertEquals(prefill.body, newReply.draft.value.body)
+        val savedReply = openDraftStore(storeFile).snapshot(draftKey = newKey)
+        assertEquals(prefill.to, savedReply?.to)
+        assertEquals(prefill.subject, savedReply?.subject)
+
+        val restoredReply = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = newKey
+        )
+        restoredReply.seedDraft("", "", "")
+        assertEquals(prefill.to, restoredReply.draft.value.to)
+        assertEquals(prefill.subject, restoredReply.draft.value.subject)
+        assertEquals(prefill.body, restoredReply.draft.value.body)
+        assertEquals("Старый черновик", openDraftStore(storeFile).snapshot(draftKey = oldKey)?.subject)
+    }
+
+    @Test
+    fun `deleted signature does not return after process death restart`() = runTest {
+        val storeFile = File(tempDir, "deleted-signature.json")
+        val draftKey = ComposePrefillStore.draftKey(ReplyAction.FORWARD, "message-signature")
+        val first = createViewModel(
+            RecordingRepository(),
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        first.appendSignatureIfEmpty("--\nИван")
+        first.updateSubject("Тема")
+        assertTrue(first.draft.value.body.contains("Иван"))
+        first.updateBody("")
+        assertEquals("", first.draft.value.body)
+
+        val restored = createViewModel(
+            RecordingRepository(),
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        restored.seedDraft("", "", "")
+        restored.appendSignatureIfEmpty("--\nИван")
+
+        assertEquals("Тема", restored.draft.value.subject)
+        assertEquals("", restored.draft.value.body)
+    }
+
+    @Test
+    fun `signature only draft is not stored and not saved remotely`() = runTest {
+        val storeFile = File(tempDir, "signature-only.json")
+        val store = openDraftStore(storeFile)
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository, draftStore = store)
+
+        viewModel.appendSignatureIfEmpty("--\nИван")
+
+        assertTrue(viewModel.draft.value.body.contains("Иван"))
+        assertTrue(viewModel.flushDraft())
+        assertTrue(repository.saveCalls.isEmpty())
+        assertNull(store.snapshot())
+        assertNull(openDraftStore(storeFile).snapshot())
+
+        viewModel.updateBody("Добрый день")
+        assertTrue(viewModel.flushDraft())
+        assertEquals(1, repository.saveCalls.size)
+        assertEquals("Добрый день", openDraftStore(storeFile).snapshot()?.body)
+    }
+
+    @Test
+    fun `restored offline attachment keeps local file and uploads on flush`() = runTest {
+        val storeFile = File(tempDir, "restored-attachment.json")
+        val offlineRepository = RecordingRepository().apply { uploadFailure = IOException("нет сети") }
+        val first = createViewModel(offlineRepository, draftStore = openDraftStore(storeFile))
+        first.updateSubject("Тема")
+        first.updateBody("Текст")
+        first.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+        val path = first.uiState.value.attachments.single().localFilePath
+        assertNotNull(path)
+        assertTrue(File(path!!).isFile)
+
+        val restartedRepository = RecordingRepository()
+        val restored = createViewModel(
+            restartedRepository,
+            draftStore = openDraftStore(storeFile)
+        )
+
+        val attachment = restored.uiState.value.attachments.single()
+        assertEquals("report.pdf", attachment.filename)
+        assertEquals("application/pdf", attachment.mime)
+        assertEquals("payload".length.toLong(), attachment.size)
+        assertEquals(path, attachment.localFilePath)
+        assertFalse(attachment.isUploaded)
+        assertTrue(restored.uiState.value.missingAttachmentIds.isEmpty())
+        assertTrue(File(path).isFile)
+
+        assertTrue(restored.flushDraft())
+        val saved = restartedRepository.saveCalls.single()
+        assertEquals(listOf("report.pdf"), saved.attachments.map { it.filename })
+        assertTrue(saved.attachments.single().isUploaded)
+    }
+
+    @Test
+    fun `attachment is persisted locally before network upload starts`() = runTest {
+        val storeFile = File(tempDir, "attachment-before-upload.json")
+        val draftKey = "upload-race"
+        var snapshotAtUpload: StoredComposeDraft? = null
+        var fileExistsAtUpload = false
+        val repository = RecordingRepository().apply {
+            beforeUpload = {
+                val saved = openDraftStore(storeFile).snapshot(draftKey = draftKey)
+                snapshotAtUpload = saved
+                fileExistsAtUpload = saved
+                    ?.attachments
+                    ?.singleOrNull()
+                    ?.localFilePath
+                    ?.let { path -> File(path).isFile } == true
+            }
+            uploadFailure = IOException("процесс завершился во время загрузки")
+        }
+        val viewModel = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        viewModel.updateSubject("Тема")
+
+        viewModel.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+
+        val savedAtUpload = snapshotAtUpload
+        assertNotNull(savedAtUpload)
+        assertEquals(listOf("report.pdf"), savedAtUpload!!.attachments.map { it.filename })
+        assertFalse(savedAtUpload.attachments.single().isUploaded)
+        assertTrue(fileExistsAtUpload)
+
+        val restored = createViewModel(
+            RecordingRepository(),
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        val restoredAttachment = restored.uiState.value.attachments.single()
+        assertEquals("report.pdf", restoredAttachment.filename)
+        assertEquals(savedAtUpload.attachments.single().localFilePath, restoredAttachment.localFilePath)
+        assertTrue(File(restoredAttachment.localFilePath!!).isFile)
+    }
+
+    @Test
+    fun `restored attachment with missing local file is kept and reported`() = runTest {
+        val storeFile = File(tempDir, "missing-attachment.json")
+        val offlineRepository = RecordingRepository().apply { uploadFailure = IOException("нет сети") }
+        val first = createViewModel(offlineRepository, draftStore = openDraftStore(storeFile))
+        first.updateSubject("Тема")
+        first.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+        val path = first.uiState.value.attachments.single().localFilePath!!
+        assertTrue(File(path).delete())
+
+        val restartedRepository = RecordingRepository()
+        val restored = createViewModel(
+            restartedRepository,
+            draftStore = openDraftStore(storeFile)
+        )
+
+        val attachment = restored.uiState.value.attachments.single()
+        assertEquals("report.pdf", attachment.filename)
+        assertTrue(attachment.id in restored.uiState.value.missingAttachmentIds)
+        val warning = restored.uiState.value.notification
+        assertTrue(warning is NotificationState.Snackbar)
+        assertTrue((warning as NotificationState.Snackbar).message.contains("report.pdf"))
+        assertTrue(warning.message.contains("Не найдены локальные файлы"))
+
+        assertFalse(restored.flushDraft())
+        assertTrue(restartedRepository.saveCalls.isEmpty())
+        assertEquals(listOf("report.pdf"), restored.uiState.value.attachments.map { it.filename })
+        val failure = restored.uiState.value.notification
+        assertTrue(failure is NotificationState.Snackbar)
+        assertTrue((failure as NotificationState.Snackbar).message.contains("недоступен"))
+    }
+
+    @Test
+    fun `confirmed server draft id is saved and reused after process death`() = runTest {
+        val storeFile = File(tempDir, "draft-id.json")
+        val draftKey = "draft-id-key"
+        val firstRepository = RecordingRepository()
+        val first = createViewModel(
+            firstRepository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        first.updateBody("Текст")
+        assertTrue(first.flushDraft())
+
+        assertNull(firstRepository.saveCalls.single().draftId)
+        assertEquals("draft-1", openDraftStore(storeFile).snapshot(draftKey = draftKey)?.draftId)
+
+        val secondRepository = RecordingRepository().apply { savedDraftId = "draft-server-2" }
+        val restored = createViewModel(
+            secondRepository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = draftKey
+        )
+        restored.updateBody("Текст 2")
+        assertTrue(restored.flushDraft())
+
+        assertEquals("draft-1", secondRepository.saveCalls.single().draftId)
+        assertEquals("draft-server-2", openDraftStore(storeFile).snapshot(draftKey = draftKey)?.draftId)
+    }
+
+    @Test
+    fun `explicit discard clears local snapshot and editor`() = runTest {
+        val storeFile = File(tempDir, "explicit-discard.json")
+        val store = openDraftStore(storeFile)
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository, draftStore = store)
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+        assertNotNull(store.snapshot())
+
+        viewModel.discardDraft()
+
+        assertNull(openDraftStore(storeFile).snapshot())
+        assertEquals(ComposeDraft(), viewModel.draft.value)
+        assertTrue(viewModel.uiState.value.attachments.isEmpty())
+    }
+
+    @Test
+    fun `local snapshots are isolated between accounts`() = runTest {
+        val storeFile = File(tempDir, "account-isolation.json")
+        val repository = RecordingRepository()
+        val firstAccount = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            email = "first@example.com"
+        )
+        firstAccount.updateSubject("Первый")
+
+        val secondAccount = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            email = "second@example.com"
+        )
+        assertTrue(secondAccount.draft.value.isEmpty)
+        secondAccount.updateBody("Второй")
+
+        val firstAgain = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            email = "first@example.com"
+        )
+        assertEquals("Первый", firstAgain.draft.value.subject)
+        assertEquals("", firstAgain.draft.value.body)
+
+        val secondAgain = createViewModel(
+            repository,
+            draftStore = openDraftStore(storeFile),
+            email = "second@example.com"
+        )
+        assertEquals("", secondAgain.draft.value.subject)
+        assertEquals("Второй", secondAgain.draft.value.body)
+    }
 }

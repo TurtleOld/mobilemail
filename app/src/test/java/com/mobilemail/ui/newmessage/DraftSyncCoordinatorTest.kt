@@ -32,6 +32,28 @@ class DraftSyncCoordinatorTest {
     }
 
     @Test
+    fun `initial draft id is used for the next save and changes are reported`() = runTest {
+        val savedDraftIds = mutableListOf<String?>()
+        val reportedIds = mutableListOf<String?>()
+        val coordinator = DraftSyncCoordinator(
+            scope = backgroundScope,
+            saveDraft = { _, draftId ->
+                savedDraftIds += draftId
+                Result.Success("draft-2")
+            },
+            sendMessage = unexpectedSend,
+            initialDraftId = "draft-1",
+            onDraftIdChanged = { reportedIds += it }
+        )
+
+        assertTrue(coordinator.save(DraftSnapshot(subject = "Тема")))
+
+        assertEquals(listOf("draft-1"), savedDraftIds)
+        assertEquals(listOf("draft-2"), reportedIds)
+        assertEquals("draft-2", coordinator.draftId)
+    }
+
+    @Test
     fun `unknown submission outcome blocks subsequent autosaves`() = runTest {
         var saves = 0
         val coordinator = DraftSyncCoordinator(

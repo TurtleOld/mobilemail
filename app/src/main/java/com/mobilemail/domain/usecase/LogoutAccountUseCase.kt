@@ -13,7 +13,8 @@ class LogoutAccountUseCase {
         clearPushState: suspend (SavedSession) -> Unit = {},
         clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
-        shouldClearLocalCache: suspend () -> Boolean = { false }
+        shouldClearLocalCache: suspend () -> Boolean = { false },
+        clearDraft: suspend (SavedSession) -> Unit = {}
     ): SavedSession? {
         unsubscribeTopic(session.accountId)
         try {
@@ -22,6 +23,7 @@ class LogoutAccountUseCase {
             // best-effort: revocation failure must not block local token clearing
         }
         clearTokens(session.server, session.email)
+        clearDraft(session)
         clearIncomingAttachmentCache(session)
         if (shouldClearLocalCache()) {
             clearLocalCache(session)

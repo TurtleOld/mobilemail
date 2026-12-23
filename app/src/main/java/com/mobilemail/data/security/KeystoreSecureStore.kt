@@ -164,7 +164,7 @@ class KeystoreSecureStore(
         backingFile?.let { verifySharedPrefsXmlIntegrity(it, prefsIsEmpty = prefs.all.isEmpty()) }
             ?: SecureReadResult.Value(Unit)
     }
-) : SecureKeyValueStore {
+) : SecureKeyValueStore, SecureStringStore {
 
     constructor(
         context: Context,
@@ -204,7 +204,7 @@ class KeystoreSecureStore(
         return decryptResult(raw)
     }
 
-    fun getString(key: String): String? {
+    override fun getString(key: String): String? {
         return (readString(key) as? SecureReadResult.Value)?.value
     }
 
