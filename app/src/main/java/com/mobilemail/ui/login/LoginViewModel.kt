@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.mobilemail.BuildConfig
 import com.mobilemail.MainActivity
 import com.mobilemail.data.jmap.JmapOAuthClient
+import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.domain.model.Account
 import com.mobilemail.data.oauth.DeviceFlowClient
 import com.mobilemail.data.oauth.DeviceFlowState
@@ -17,6 +18,7 @@ import com.mobilemail.data.oauth.OAuthException
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.domain.common.fold
 import com.mobilemail.ui.common.AppError
@@ -24,9 +26,11 @@ import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.util.LogRedactor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class LoginUiState(
     val server: String = "",
@@ -116,6 +120,7 @@ class LoginViewModel(
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
                 preferencesManager.removeSavedAccount(server, email)
                 tokenStore.clearTokens(server, email)
+                clearRemovedAccountCache(server, email)
             } catch (e: Exception) {
                 Log.e("LoginViewModel", "Ошибка OAuth автовхода", e)
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
@@ -125,6 +130,13 @@ class LoginViewModel(
 
     private fun normalizeServerUrl(url: String): String =
         if (url.startsWith("http")) url else "https://$url"
+
+    private suspend fun clearRemovedAccountCache(server: String, email: String) {
+        withContext(Dispatchers.IO) {
+            val accountKey = LocalAccountIdentity.of(server, email)
+            IncomingAttachmentStorage.forContext(app).clearAccount(accountKey)
+        }
+    }
 
     private suspend fun fetchOrDiscoverMetadata(serverUrl: String): OAuthServerMetadata {
         return preferencesManager.getOAuthMetadata(serverUrl) ?: run {
@@ -170,6 +182,7 @@ class LoginViewModel(
                 if (e is com.mobilemail.data.jmap.OAuthTokenExpiredException) {
                     preferencesManager.removeSavedAccount(server, email)
                     tokenStore.clearTokens(server, email)
+                    clearRemovedAccountCache(server, email)
                 }
             },
             onSuccess = { account ->

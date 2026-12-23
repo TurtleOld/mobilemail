@@ -12,9 +12,13 @@ import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.data.repository.AttachmentRepository
+import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.repository.MessageActionsRepository
+import com.mobilemail.data.oauth.TokenStore
+import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.sync.OfflineQueueManager
 import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.FeatureScreenUiState
@@ -26,17 +30,26 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class AttachmentProgress(
+    val downloadedBytes: Long,
+    val totalBytes: Long?
+)
 
 data class MessageDetailUiState(
     val message: MessageDetail? = null,
     val folders: List<Folder> = emptyList(),
     val isLoading: Boolean = false,
+    val attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
 
+@Suppress("LargeClass")
 class MessageDetailViewModel(
     application: Application,
     private val session: SavedSession,
@@ -63,6 +76,9 @@ class MessageDetailViewModel(
     private val _uiState = MutableStateFlow(MessageDetailUiState())
     val uiState: StateFlow<MessageDetailUiState> = _uiState
     private val app: Application = getApplication()
+    private val tokenStore by lazy { TokenStore(app) }
+    private val preferencesManager by lazy { PreferencesManager(app) }
+    private val attachmentJobs = ConcurrentHashMap.newKeySet<Job>()
 
     private var onReadStatusChangedCallback: ((String, Boolean) -> Unit)? = null
     private var pendingDetailAction: PendingDetailAction? = null
@@ -70,6 +86,14 @@ class MessageDetailViewModel(
 
     init {
         Log.d("MessageDetailViewModel", "Инициализация: messageId=$messageId, accountId=${session.accountId}")
+        viewModelScope.launch {
+            PinLockState.isLocked.collect { locked ->
+                if (locked) {
+                    attachmentJobs.forEach { it.cancel() }
+                    _uiState.update { it.copy(attachmentProgress = emptyMap()) }
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 val jmapClient = MailClientFactory.create(app, session.server, session.email, session.accountId)
@@ -87,7 +111,11 @@ class MessageDetailViewModel(
                     messageDao = db?.messageDao(),
                     localAccountId = localAccountId
                 )
-                attachmentRepository = AttachmentRepository(jmapClient)
+                attachmentRepository = AttachmentRepository(
+                    jmapClient = jmapClient,
+                    cache = IncomingAttachmentStorage.forContext(app),
+                    accountKey = localAccountId
+                )
             } catch (e: Exception) {
                 Log.e("MessageDetailViewModel", "Ошибка инициализации клиента", e)
                 _uiState.value = _uiState.value.copy(
@@ -553,16 +581,33 @@ class MessageDetailViewModel(
         )
     }
 
-    fun openAttachment(attachmentId: String, filename: String, mimeType: String = "application/octet-stream") {
-        viewModelScope.launch {
+    fun openAttachment(
+        attachmentId: String,
+        filename: String,
+        mimeType: String = "application/octet-stream",
+        isBlobId: Boolean = true
+    ) {
+        if (!isBlobId) {
+            showUnavailableAttachment()
+            return
+        }
+        launchAttachmentTask {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
                     message = "Открытие вложения: $filename",
                     duration = com.mobilemail.ui.common.SnackbarDuration.Short
                 )
             )
-            
-            (attachmentRepository ?: return@launch).downloadAttachment(attachmentId).fold(
+
+            val repository = attachmentRepository ?: return@launchAttachmentTask
+            val result = try {
+                repository.downloadAttachment(attachmentId, filename) { downloaded, total ->
+                    updateAttachmentProgress(attachmentId, downloaded, total)
+                }
+            } finally {
+                clearAttachmentProgress(attachmentId)
+            }
+            result.fold(
                 onError = { e ->
                     Log.e("MessageDetailViewModel", "Ошибка загрузки вложения", e)
                     _uiState.value = _uiState.value.copy(
@@ -572,43 +617,61 @@ class MessageDetailViewModel(
                         )
                     )
                 },
-                onSuccess = { data ->
-                    Log.d("MessageDetailViewModel", "Вложение загружено: ${data.size} байт")
-
-                    viewModelScope.launch {
-                        FileManager.saveToCache(getApplication(), filename, data, mimeType).fold(
-                            onError = { e ->
-                                Log.e("MessageDetailViewModel", "Ошибка создания временного файла", e)
-                                _uiState.value = _uiState.value.copy(
-                                    notification = NotificationState.Snackbar(
-                                        message = "Не удалось открыть файл: ${ErrorMapper.mapException(e).getUserMessage()}",
-                                        duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                                    )
-                                )
-                            },
-                            onSuccess = { uri ->
-                                openFile(uri, mimeType)
-                                _uiState.value = _uiState.value.copy(
-                                    notification = NotificationState.None
-                                )
-                            }
-                        )
+                onSuccess = { file ->
+                    if (!canUseAttachments()) {
+                        _uiState.value = _uiState.value.copy(notification = NotificationState.None)
+                        return@fold
                     }
+                    Log.d("MessageDetailViewModel", "Вложение загружено: ${file.length()} байт")
+                    FileManager.getCacheUri(getApplication(), file).fold(
+                        onError = { e ->
+                            Log.e("MessageDetailViewModel", "Ошибка создания временного файла", e)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Не удалось открыть файл: ${ErrorMapper.mapException(e).getUserMessage()}",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                        },
+                        onSuccess = { uri ->
+                            openFile(uri, mimeType)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.None
+                            )
+                        }
+                    )
                 }
             )
         }
     }
 
-    fun downloadAttachment(attachmentId: String, filename: String, mimeType: String = "application/octet-stream") {
-        viewModelScope.launch {
+    fun downloadAttachment(
+        attachmentId: String,
+        filename: String,
+        mimeType: String = "application/octet-stream",
+        isBlobId: Boolean = true
+    ) {
+        if (!isBlobId) {
+            showUnavailableAttachment()
+            return
+        }
+        launchAttachmentTask {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
                     message = "Загрузка вложения: $filename",
                     duration = com.mobilemail.ui.common.SnackbarDuration.Short
                 )
             )
-            
-            (attachmentRepository ?: return@launch).downloadAttachment(attachmentId).fold(
+
+            val repository = attachmentRepository ?: return@launchAttachmentTask
+            val result = try {
+                repository.downloadAttachment(attachmentId, filename) { downloaded, total ->
+                    updateAttachmentProgress(attachmentId, downloaded, total)
+                }
+            } finally {
+                clearAttachmentProgress(attachmentId)
+            }
+            result.fold(
                 onError = { e ->
                     Log.e("MessageDetailViewModel", "Ошибка загрузки вложения", e)
                     _uiState.value = _uiState.value.copy(
@@ -618,42 +681,86 @@ class MessageDetailViewModel(
                         )
                     )
                 },
-                onSuccess = { data ->
-                    Log.d("MessageDetailViewModel", "Вложение загружено: ${data.size} байт")
-                    
-                    viewModelScope.launch {
-                        FileManager.saveToDownloads(getApplication(), filename, data, mimeType).fold(
-                            onError = { e ->
-                                Log.e("MessageDetailViewModel", "Ошибка сохранения файла", e)
-                                _uiState.value = _uiState.value.copy(
-                                    notification = NotificationState.Snackbar(
-                                        message = "Не удалось сохранить файл: ${ErrorMapper.mapException(e).getUserMessage()}",
-                                        duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                                    )
-                                )
-                            },
-                            onSuccess = { uri ->
-                                val filePath = FileManager.getFilePath(getApplication(), uri)
-                                Log.d("MessageDetailViewModel", "Файл сохранен: $filePath")
-                                _uiState.value = _uiState.value.copy(
-                                    notification = NotificationState.Snackbar(
-                                        message = "Вложение загружено: $filename (${formatFileSize(data.size.toLong())})",
-                                        actionLabel = "Открыть",
-                                        onAction = {
-                                            openFile(uri, mimeType)
-                                        },
-                                        duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                                    )
-                                )
-                            }
-                        )
+                onSuccess = { file ->
+                    if (!canUseAttachments()) {
+                        _uiState.value = _uiState.value.copy(notification = NotificationState.None)
+                        return@fold
                     }
+                    Log.d("MessageDetailViewModel", "Вложение загружено: ${file.length()} байт")
+                    FileManager.saveToDownloads(getApplication(), filename, file, mimeType).fold(
+                        onError = { e ->
+                            Log.e("MessageDetailViewModel", "Ошибка сохранения файла", e)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Не удалось сохранить файл: ${ErrorMapper.mapException(e).getUserMessage()}",
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                        },
+                        onSuccess = { uri ->
+                            val filePath = FileManager.getFilePath(getApplication(), uri)
+                            Log.d("MessageDetailViewModel", "Файл сохранен: $filePath")
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Вложение загружено: $filename (${formatFileSize(file.length())})",
+                                    actionLabel = "Открыть",
+                                    onAction = {
+                                        viewModelScope.launch { openFile(uri, mimeType) }
+                                    },
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                        }
+                    )
                 }
             )
         }
     }
+
+    private fun launchAttachmentTask(block: suspend () -> Unit) {
+        if (PinLockState.isLocked.value) return
+        val job = viewModelScope.launch { block() }
+        attachmentJobs += job
+        job.invokeOnCompletion { attachmentJobs.remove(job) }
+    }
+
+    private suspend fun canUseAttachments(): Boolean {
+        if (PinLockState.isLocked.value) return false
+        val activeSession = preferencesManager.getSavedSession()
+        val sessionMatches = activeSession != null &&
+            activeSession.server == session.server &&
+            activeSession.email == session.email
+        return sessionMatches &&
+            tokenStore.getTokens(session.server, session.email) != null &&
+            !PinLockState.isLocked.value
+    }
+
+    private fun showUnavailableAttachment() {
+        _uiState.value = _uiState.value.copy(
+            notification = NotificationState.Snackbar(
+                message = "Вложение недоступно: сервер не передал идентификатор blobId",
+                duration = com.mobilemail.ui.common.SnackbarDuration.Long
+            )
+        )
+    }
+
+    private fun updateAttachmentProgress(attachmentId: String, downloadedBytes: Long, totalBytes: Long?) {
+        _uiState.update { state ->
+            state.copy(
+                attachmentProgress = state.attachmentProgress +
+                    (attachmentId to AttachmentProgress(downloadedBytes, totalBytes))
+            )
+        }
+    }
+
+    private fun clearAttachmentProgress(attachmentId: String) {
+        _uiState.update { state ->
+            state.copy(attachmentProgress = state.attachmentProgress - attachmentId)
+        }
+    }
     
-    private fun openFile(uri: Uri, mimeType: String) {
+    private suspend fun openFile(uri: Uri, mimeType: String) {
+        if (!canUseAttachments()) return
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType)

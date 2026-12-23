@@ -46,5 +46,6 @@ data class Attachment(
     val mime: String,
     val size: Long,
     val localFilePath: String? = null,
-    val isUploaded: Boolean = true
+    val isUploaded: Boolean = true,
+    val isBlobId: Boolean = true
 )

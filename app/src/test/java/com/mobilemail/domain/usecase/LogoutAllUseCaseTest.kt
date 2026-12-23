@@ -73,4 +73,24 @@ class LogoutAllUseCaseTest {
             calls
         )
     }
+
+    @Test
+    fun `invoke clears incoming attachment cache on logout all`() = runTest {
+        val calls = mutableListOf<String>()
+
+        useCase(LogoutAllParams(
+            accountIds = emptyList(),
+            unsubscribeTopic = { calls += "unsubscribe" },
+            revokeAllTokens = { calls += "revokeAll" },
+            clearAllSessions = { calls += "clearSessions" },
+            clearAllTokens = { calls += "clearTokens" },
+            clearJmapCaches = { calls += "clearCaches" },
+            clearIncomingAttachmentCache = { calls += "clearIncoming" },
+        ))
+
+        assertEquals(
+            listOf("revokeAll", "clearSessions", "clearTokens", "clearCaches", "clearIncoming"),
+            calls
+        )
+    }
 }

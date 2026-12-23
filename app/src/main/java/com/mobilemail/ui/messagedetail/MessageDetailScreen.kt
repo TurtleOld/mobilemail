@@ -278,11 +278,12 @@ fun MessageDetailScreen(
             uiState.message?.let { message ->
                 MessageContent(
                     message = message,
-                    onDownloadAttachment = { attachmentId, filename, mimeType ->
-                        viewModel.downloadAttachment(attachmentId, filename, mimeType)
+                    attachmentProgress = uiState.attachmentProgress,
+                    onDownloadAttachment = { attachmentId, filename, mimeType, isBlobId ->
+                        viewModel.downloadAttachment(attachmentId, filename, mimeType, isBlobId)
                     },
-                    onOpenAttachment = { attachmentId, filename, mimeType ->
-                        viewModel.openAttachment(attachmentId, filename, mimeType)
+                    onOpenAttachment = { attachmentId, filename, mimeType, isBlobId ->
+                        viewModel.openAttachment(attachmentId, filename, mimeType, isBlobId)
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -306,8 +307,9 @@ fun MessageDetailScreen(
 fun MessageContent(
     message: com.mobilemail.domain.model.MessageDetail,
     modifier: Modifier = Modifier,
-    onDownloadAttachment: (String, String, String) -> Unit = { _, _, _ -> },
-    onOpenAttachment: (String, String, String) -> Unit = { _, _, _ -> },
+    attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
+    onDownloadAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onOpenAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     val configuration = LocalConfiguration.current
     val locale = configuration.locales[0]
@@ -358,6 +360,7 @@ fun MessageContent(
 
         MessageExpandedContent(
             message = message,
+            attachmentProgress = attachmentProgress,
             onDownloadAttachment = onDownloadAttachment,
             onOpenAttachment = onOpenAttachment,
             isExpandedLayout = isExpandedLayout
@@ -368,8 +371,9 @@ fun MessageContent(
 @Composable
 private fun MessageExpandedContent(
     message: MessageDetail,
-    onDownloadAttachment: (String, String, String) -> Unit,
-    onOpenAttachment: (String, String, String) -> Unit,
+    attachmentProgress: Map<String, AttachmentProgress>,
+    onDownloadAttachment: (String, String, String, Boolean) -> Unit,
+    onOpenAttachment: (String, String, String, Boolean) -> Unit,
     isExpandedLayout: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -384,8 +388,13 @@ private fun MessageExpandedContent(
             message.attachments.forEach { attachment ->
                 AttachmentItem(
                     attachment = attachment,
-                    onDownload = { onDownloadAttachment(attachment.id, attachment.filename, attachment.mime) },
-                    onOpen = { onOpenAttachment(attachment.id, attachment.filename, attachment.mime) }
+                    progress = attachmentProgress[attachment.id],
+                    onDownload = {
+                        onDownloadAttachment(attachment.id, attachment.filename, attachment.mime, attachment.isBlobId)
+                    },
+                    onOpen = {
+                        onOpenAttachment(attachment.id, attachment.filename, attachment.mime, attachment.isBlobId)
+                    }
                 )
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -403,7 +412,8 @@ private fun MessageExpandedContent(
 fun AttachmentItem(
     attachment: com.mobilemail.domain.model.Attachment,
     onDownload: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    progress: AttachmentProgress? = null
 ) {
     fun formatFileSize(bytes: Long): String {
         return when {
@@ -454,6 +464,25 @@ fun AttachmentItem(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (progress != null) {
+                    val totalBytes = progress.totalBytes
+                    if (totalBytes != null && totalBytes > 0L) {
+                        LinearProgressIndicator(
+                            progress = {
+                                (progress.downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                        )
+                    }
+                }
             }
             Row {
                 TextButton(onClick = onOpen) {

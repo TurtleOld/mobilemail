@@ -472,7 +472,12 @@ class MailRepositoryReadStatusTest {
             accountId: String?
         ): Boolean = error("unused")
 
-        override suspend fun downloadAttachment(blobId: String, accountId: String?): ByteArray = error("unused")
+        override suspend fun downloadAttachment(
+            blobId: String,
+            accountId: String?,
+            destination: java.io.File,
+            onProgress: (Long, Long?) -> Unit
+        ): Unit = error("unused")
 
         override suspend fun uploadAttachment(
             data: ByteArray,

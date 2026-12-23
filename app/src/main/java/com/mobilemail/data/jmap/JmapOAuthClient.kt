@@ -21,18 +21,26 @@ import com.mobilemail.data.oauth.OAuthTokenRefresh
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.util.LogRedactor
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -47,6 +55,7 @@ class JmapOAuthClient(
 ) : JmapApi {
     companion object {
         private const val HTTP_SERVER_ERROR = 500
+        private const val HTTP_OK = 200
         private val clientCache = mutableMapOf<String, JmapOAuthClient>()
         private val lock = Any()
         private val BODY_PROPERTIES = setOf("bodyStructure", "bodyValues", "textBody", "htmlBody")
@@ -193,10 +202,8 @@ class JmapOAuthClient(
                 .get()
                 .build()
 
-            val (code, body) = withContext(Dispatchers.IO) {
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string().orEmpty()
-                response.code to responseBody
+            val (code, body) = executeCancellable(request) { response ->
+                response.code to response.body.string()
             }
 
             if (code != 200) {
@@ -699,35 +706,18 @@ class JmapOAuthClient(
         else -> "Ошибка загрузки вложения: код $code"
     }
 
-    private suspend fun executeDownloadRequest(request: Request): Pair<okhttp3.Response, ByteArray> =
-        withContext(Dispatchers.IO) {
-            try {
-                val resp = client.newCall(request).execute()
-                val body = resp.body?.bytes() ?: ByteArray(0)
-                Pair(resp, body)
-            } catch (e: java.net.UnknownHostException) {
-                Log.e("JmapOAuthClient", "Ошибка подключения к серверу", e)
-                throw IllegalStateException("Сервер не найден. Проверьте адрес сервера.", e)
-            } catch (e: java.net.ConnectException) {
-                Log.e("JmapOAuthClient", "Ошибка подключения", e)
-                throw IllegalStateException("Не удалось подключиться к серверу. Проверьте адрес сервера.", e)
-            } catch (e: Exception) {
-                Log.e("JmapOAuthClient", "Ошибка загрузки вложения", e)
-                throw e
-            }
-        }
-
     override suspend fun downloadAttachment(
         blobId: String,
-        accountId: String?
-    ): ByteArray = requestSemaphore.withPermit {
+        accountId: String?,
+        destination: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit
+    ) = requestSemaphore.withPermit {
         if (blobId.isBlank() || blobId == "null") {
             Log.e("JmapOAuthClient", "blobId пустой или null: '$blobId'")
             throw IllegalArgumentException("blobId не может быть пустым")
         }
 
         val targetAccountId = resolveAccountId(accountId)
-
         val downloadUrl = getDownloadUrl(targetAccountId, blobId)
         Log.d("JmapOAuthClient", "Загрузка вложения с URL: $downloadUrl")
 
@@ -736,15 +726,74 @@ class JmapOAuthClient(
             .get()
             .build()
 
-        val (response, responseBody) = executeDownloadRequest(request)
+        try {
+            executeCancellable(request) { response ->
+                if (response.code != HTTP_OK) {
+                    val errorMessage = mapDownloadErrorCode(response.code)
+                    Log.e("JmapOAuthClient", errorMessage)
+                    throw IllegalStateException(errorMessage)
+                }
 
-        if (!response.isSuccessful) {
-            val errorMessage = mapDownloadErrorCode(response.code)
-            Log.e("JmapOAuthClient", errorMessage)
-            throw IllegalStateException(errorMessage)
+                val body = response.body
+                val totalBytes = body.contentLength().takeIf { it >= 0 }
+                var downloadedBytes = 0L
+                onProgress(downloadedBytes, totalBytes)
+                body.byteStream().use { input ->
+                    FileOutputStream(destination).use { output ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var read = input.read(buffer)
+                        while (read >= 0) {
+                            currentCoroutineContext().ensureActive()
+                            if (read > 0) {
+                                output.write(buffer, 0, read)
+                                downloadedBytes += read
+                                onProgress(downloadedBytes, totalBytes)
+                            }
+                            read = input.read(buffer)
+                        }
+                        output.flush()
+                    }
+                }
+                if (totalBytes != null && downloadedBytes != totalBytes) {
+                    throw IOException("Загрузка вложения прервана: получено $downloadedBytes из $totalBytes байт")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.net.UnknownHostException) {
+            Log.e("JmapOAuthClient", "Ошибка подключения к серверу", e)
+            throw IllegalStateException("Сервер не найден. Проверьте адрес сервера.", e)
+        } catch (e: java.net.ConnectException) {
+            Log.e("JmapOAuthClient", "Ошибка подключения", e)
+            throw IllegalStateException("Не удалось подключиться к серверу. Проверьте адрес сервера.", e)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.e("JmapOAuthClient", "Ошибка загрузки вложения", e)
+            throw e
         }
+    }
 
-        return@withPermit responseBody
+    private suspend fun <T> executeCancellable(
+        request: Request,
+        block: suspend (Response) -> T
+    ): T = withContext(Dispatchers.IO) {
+        val call = client.newCall(request)
+        val cancellationWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                call.cancel()
+            }
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+            call.execute().use { response -> block(response) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancellationWatcher.cancel()
+        }
     }
 
     override suspend fun uploadAttachment(

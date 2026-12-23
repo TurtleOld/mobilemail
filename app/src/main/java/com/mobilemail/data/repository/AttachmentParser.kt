@@ -108,8 +108,9 @@ object AttachmentParser {
         val partId = part.optString("partId", "")
         val size = part.optLong("size", 0)
 
+        val isBlobId = blobId.isNotEmpty() && blobId != "null"
         val attachmentId = when {
-            blobId.isNotEmpty() && blobId != "null" -> blobId
+            isBlobId -> blobId
             partId.isNotEmpty() && partId != "null" -> partId
             else -> ""
         }
@@ -122,7 +123,8 @@ object AttachmentParser {
                     id = attachmentId,
                     filename = finalFilename,
                     mime = if (type.isNotEmpty() && subtype.isNotEmpty()) "$type/$subtype" else "application/octet-stream",
-                    size = size
+                    size = size,
+                    isBlobId = isBlobId
                 )
             )
         }

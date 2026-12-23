@@ -7,6 +7,7 @@ data class LogoutAllParams(
     val clearAllSessions: suspend () -> Unit,
     val clearAllTokens: suspend () -> Unit,
     val clearJmapCaches: suspend () -> Unit,
+    val clearIncomingAttachmentCache: suspend () -> Unit = {},
     val clearPin: suspend () -> Unit = {},
     val clearDatabase: suspend () -> Unit = {},
     val shouldClearLocalCache: suspend () -> Boolean = { false },
@@ -23,6 +24,7 @@ class LogoutAllUseCase {
         params.clearAllSessions()
         params.clearAllTokens()
         params.clearJmapCaches()
+        params.clearIncomingAttachmentCache()
         params.clearPin()
         if (params.shouldClearLocalCache()) {
             params.clearDatabase()

@@ -3,12 +3,14 @@ package com.mobilemail.domain.usecase
 import com.mobilemail.data.preferences.SavedSession
 
 class LogoutAccountUseCase {
+    @Suppress("LongParameterList")
     suspend operator fun invoke(
         session: SavedSession,
         unsubscribeTopic: suspend (String) -> Unit,
         revokeTokens: suspend (String, String) -> Unit,
         clearTokens: suspend (String, String) -> Unit,
         removeSavedAccount: suspend (String, String) -> SavedSession?,
+        clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
         shouldClearLocalCache: suspend () -> Boolean = { false }
     ): SavedSession? {
@@ -19,6 +21,7 @@ class LogoutAccountUseCase {
             // best-effort: revocation failure must not block local token clearing
         }
         clearTokens(session.server, session.email)
+        clearIncomingAttachmentCache(session)
         if (shouldClearLocalCache()) {
             clearLocalCache(session)
         }
