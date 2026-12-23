@@ -13,5 +13,19 @@ object OAuthBrowserSession {
         active.set(false)
     }
 
+    fun onAppResumed() {
+        clear()
+    }
+
+    fun onLoginDisposed(isChangingConfigurations: Boolean) {
+        if (!isChangingConfigurations) {
+            clear()
+        }
+    }
+
+    fun onLoginCleared() {
+        clear()
+    }
+
     fun isActive(): Boolean = active.get()
 }

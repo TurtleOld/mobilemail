@@ -5,6 +5,7 @@ import androidx.biometric.BiometricManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.mobilemail.data.security.PinConfigState
 import com.mobilemail.data.security.PinManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,13 +41,20 @@ class PinSetupViewModel(
             BiometricManager.Authenticators.BIOMETRIC_WEAK
         ) == BiometricManager.BIOMETRIC_SUCCESS
 
-        val pinEnabled = pinManager.isPinEnabled()
+        val configState = pinManager.readConfigState()
+        val pinEnabled = configState !is PinConfigState.Disabled
+        val readError = if (configState is PinConfigState.Unreadable) {
+            "Не удалось прочитать настройки PIN. Данные сохранены; повторите попытку или сбросьте PIN."
+        } else {
+            null
+        }
         _uiState.update {
             it.copy(
                 isPinEnabled = pinEnabled,
-                isPinSaved = pinEnabled, // Если PIN включён, значит он уже сохранён
+                isPinSaved = pinEnabled, // Если PIN включён или нечитаем, не показываем форму создания
                 isBiometricEnabled = pinManager.isBiometricEnabled(),
-                isBiometricAvailable = canAuthenticate
+                isBiometricAvailable = canAuthenticate,
+                error = readError
             )
         }
     }

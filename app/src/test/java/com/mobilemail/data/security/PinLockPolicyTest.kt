@@ -1,0 +1,113 @@
+package com.mobilemail.data.security
+
+import com.mobilemail.ui.login.OAuthBrowserSession
+import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PinLockPolicyTest {
+
+    @After
+    fun tearDown() {
+        OAuthBrowserSession.clear()
+    }
+
+    @Test
+    fun `disabled pin does not lock on background`() {
+        assertFalse(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Disabled,
+                isOAuthBrowserSessionActive = false
+            )
+        )
+    }
+
+    @Test
+    fun `unreadable pin always locks on background even if oauth flag is active`() {
+        assertTrue(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Unreadable(reason = "Keystore error"),
+                isOAuthBrowserSessionActive = true
+            )
+        )
+    }
+
+    @Test
+    fun `returning to app via onAppResumed clears oauth session flag and restores background lock`() {
+        OAuthBrowserSession.markActive()
+
+        assertFalse(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Enabled,
+                isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
+            )
+        )
+
+        OAuthBrowserSession.onAppResumed()
+
+        assertFalse(OAuthBrowserSession.isActive())
+        assertTrue(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Enabled,
+                isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
+            )
+        )
+    }
+
+    @Test
+    fun `leaving login screen clears oauth flag except on configuration change`() {
+        OAuthBrowserSession.markActive()
+
+        OAuthBrowserSession.onLoginDisposed(isChangingConfigurations = true)
+        assertTrue(OAuthBrowserSession.isActive())
+
+        OAuthBrowserSession.onLoginDisposed(isChangingConfigurations = false)
+        assertFalse(OAuthBrowserSession.isActive())
+        assertTrue(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Enabled,
+                isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
+            )
+        )
+    }
+
+    @Test
+    fun `clearing login viewmodel resets oauth flag and restores background lock`() {
+        OAuthBrowserSession.markActive()
+
+        OAuthBrowserSession.onLoginCleared()
+
+        assertFalse(OAuthBrowserSession.isActive())
+        assertTrue(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = false,
+                pinConfigState = PinConfigState.Enabled,
+                isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
+            )
+        )
+    }
+
+    @Test
+    fun `configuration change does not trigger background lock`() {
+        assertFalse(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = true,
+                pinConfigState = PinConfigState.Enabled,
+                isOAuthBrowserSessionActive = false
+            )
+        )
+        assertFalse(
+            PinLockPolicy.shouldLockOnBackground(
+                isChangingConfigurations = true,
+                pinConfigState = PinConfigState.Unreadable(reason = "Corrupted"),
+                isOAuthBrowserSessionActive = false
+            )
+        )
+    }
+}

@@ -487,4 +487,10 @@ class LoginViewModel(
             oauthExpiresAt = null
         )
     }
+
+    override fun onCleared() {
+        deviceFlowClient?.cancel()
+        OAuthBrowserSession.onLoginCleared()
+        super.onCleared()
+    }
 }

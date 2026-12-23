@@ -18,6 +18,8 @@ import androidx.fragment.app.FragmentActivity
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.security.PinConfigState
+import com.mobilemail.data.security.PinLockPolicy
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.security.PinManager
 import com.mobilemail.domain.usecase.HandleMessagesStartupUseCase
@@ -86,7 +88,8 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        updatePinLocked(pinManager.isPinEnabled())
+        val pinConfigState = pinManager.readConfigState()
+        updatePinLocked(pinConfigState !is PinConfigState.Disabled)
         lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
         syncSecureWindowFlag()
         scheduleAutoLock()
@@ -133,6 +136,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        OAuthBrowserSession.onAppResumed()
         syncSecureWindowFlag()
         scheduleAutoLock()
         downloadCoordinator.reconcile(activityScope)
@@ -145,7 +149,12 @@ class MainActivity : FragmentActivity() {
             downloadCoordinator.onAppBackgrounded()
         }
         installCoordinator.onAppBackgrounded()
-        if (!isChangingConfigurations && pinManager.isPinEnabled() && !OAuthBrowserSession.isActive()) {
+        val shouldLock = PinLockPolicy.shouldLockOnBackground(
+            isChangingConfigurations = isChangingConfigurations,
+            pinConfigState = pinManager.readConfigState(),
+            isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
+        )
+        if (shouldLock) {
             updatePinLocked(true)
         }
         autoLockHandler.removeCallbacks(autoLockRunnable)

@@ -11,6 +11,7 @@ import com.mobilemail.notifications.PushNotificationDispatcher
 import com.mobilemail.notifications.PushPayload
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -158,6 +159,34 @@ class LogoutAllUseCaseTest {
 
         assertEquals(
             listOf("revokeAll", "clearSessions", "clearTokens", "clearCaches", "clearIncoming"),
+            calls
+        )
+    }
+
+    @Test
+    fun `invoke stops before clearing mail cache when clearPin fails`() = runTest {
+        val calls = mutableListOf<String>()
+
+        val completed = useCase(LogoutAllParams(
+            accountIds = emptyList(),
+            unsubscribeTopic = { calls += "unsubscribe" },
+            revokeAllTokens = { calls += "revokeAll" },
+            clearAllSessions = { calls += "clearSessions" },
+            clearAllTokens = { calls += "clearTokens" },
+            clearPin = {
+                calls += "clearPin"
+                false
+            },
+            clearJmapCaches = { calls += "clearCaches" },
+            clearIncomingAttachmentCache = { calls += "clearIncoming" },
+            clearPushState = { calls += "clearPush" },
+            clearDatabase = { calls += "clearDatabase" },
+            shouldClearLocalCache = { true },
+        ))
+
+        assertFalse(completed)
+        assertEquals(
+            listOf("revokeAll", "clearSessions", "clearTokens", "clearPin"),
             calls
         )
     }
