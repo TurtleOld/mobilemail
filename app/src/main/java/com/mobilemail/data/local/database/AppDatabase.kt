@@ -25,7 +25,7 @@ import java.io.File
 
 @Database(
     entities = [MessageEntity::class, MessageFtsEntity::class, FolderEntity::class, PendingOperationEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(DateConverter::class, FolderRoleConverter::class)
@@ -126,13 +126,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN toAddresses TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN ccAddresses TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN bccAddresses TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN attachments TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN mailboxIds TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN contentLoaded INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         internal fun migrations(legacyAccountOwners: () -> Map<String, String>): Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
             migration5To6(legacyAccountOwners),
-            MIGRATION_6_7
+            MIGRATION_6_7,
+            MIGRATION_7_8
         )
 
         fun getInstance(context: Context): AppDatabase {

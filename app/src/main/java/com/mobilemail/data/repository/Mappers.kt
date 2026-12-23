@@ -188,14 +188,19 @@ object Mappers {
         return MessageDetail(
             id = this.id,
             threadId = this.threadId,
+            mailboxIds = if (this.mailboxIds == null) {
+                setOf(this.folderId)
+            } else {
+                MessageDetailCodec.decodeMailboxIds(this.mailboxIds)
+            },
             from = EmailAddress(name = this.fromName, email = this.fromEmail),
-            to = emptyList(), // TODO: сохранять в отдельной таблице
-            cc = null,
-            bcc = null,
+            to = MessageDetailCodec.decodeAddresses(this.toAddresses).orEmpty(),
+            cc = MessageDetailCodec.decodeAddresses(this.ccAddresses),
+            bcc = MessageDetailCodec.decodeAddresses(this.bccAddresses),
             subject = this.subject,
             date = this.date,
             body = MessageBody(text = this.textBody, html = this.htmlBody),
-            attachments = emptyList(), // TODO: парсить из bodyStructure
+            attachments = MessageDetailCodec.decodeAttachments(this.attachments),
             flags = MessageFlags(
                 unread = this.isUnread,
                 starred = this.isStarred,
@@ -253,7 +258,33 @@ object Mappers {
             hasAttachments = this.flags.hasAttachments,
             size = 0, // TODO: вычислять размер
             textBody = this.body.text,
-            htmlBody = this.body.html
+            htmlBody = this.body.html,
+            toAddresses = MessageDetailCodec.encodeAddresses(this.to),
+            ccAddresses = MessageDetailCodec.encodeAddresses(this.cc),
+            bccAddresses = MessageDetailCodec.encodeAddresses(this.bcc),
+            attachments = MessageDetailCodec.encodeAttachments(this.attachments),
+            mailboxIds = MessageDetailCodec.encodeMailboxIds(this.mailboxIds),
+            contentLoaded = true
         )
     }
+
+    fun MessageEntity.withMessageDetail(detail: MessageDetail): MessageEntity = copy(
+        threadId = detail.threadId,
+        fromName = detail.from.name,
+        fromEmail = detail.from.email,
+        subject = detail.subject,
+        date = detail.date,
+        isUnread = detail.flags.unread,
+        isStarred = detail.flags.starred,
+        isImportant = detail.flags.important,
+        hasAttachments = detail.flags.hasAttachments,
+        textBody = detail.body.text,
+        htmlBody = detail.body.html,
+        toAddresses = MessageDetailCodec.encodeAddresses(detail.to),
+        ccAddresses = MessageDetailCodec.encodeAddresses(detail.cc),
+        bccAddresses = MessageDetailCodec.encodeAddresses(detail.bcc),
+        attachments = MessageDetailCodec.encodeAttachments(detail.attachments),
+        mailboxIds = MessageDetailCodec.encodeMailboxIds(detail.mailboxIds),
+        contentLoaded = true
+    )
 }

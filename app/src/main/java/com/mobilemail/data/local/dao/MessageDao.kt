@@ -41,7 +41,14 @@ interface MessageDao {
     @Query("SELECT MAX(syncedAt) FROM messages WHERE folderId = :folderId AND localAccountId = :localAccountId")
     suspend fun getLatestSyncedAtByFolder(folderId: String, localAccountId: String): Long?
     
-    @Query("SELECT * FROM messages WHERE id = :messageId AND localAccountId = :localAccountId LIMIT 1")
+    @Query(
+        """
+        SELECT * FROM messages
+        WHERE id = :messageId AND localAccountId = :localAccountId
+        ORDER BY contentLoaded DESC
+        LIMIT 1
+        """
+    )
     suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity?
 
     @Query(
@@ -58,6 +65,30 @@ interface MessageDao {
     
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessages(messages: List<MessageEntity>)
+
+    @Transaction
+    suspend fun upsertListMessages(messages: List<MessageEntity>) {
+        messages.forEach { message ->
+            val detailSource = getMessageInFolder(message.id, message.folderId, message.localAccountId)
+                ?.takeIf { it.contentLoaded }
+                ?: getMessageById(message.id, message.localAccountId)?.takeIf { it.contentLoaded }
+            val merged = if (detailSource == null) {
+                message
+            } else {
+                message.copy(
+                    textBody = detailSource.textBody,
+                    htmlBody = detailSource.htmlBody,
+                    toAddresses = detailSource.toAddresses,
+                    ccAddresses = detailSource.ccAddresses,
+                    bccAddresses = detailSource.bccAddresses,
+                    attachments = detailSource.attachments,
+                    mailboxIds = detailSource.mailboxIds,
+                    contentLoaded = detailSource.contentLoaded
+                )
+            }
+            insertMessage(merged)
+        }
+    }
     
     @Update
     suspend fun updateMessage(message: MessageEntity)
