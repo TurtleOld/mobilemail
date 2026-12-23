@@ -17,7 +17,10 @@ import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.repository.DateRange
 import com.mobilemail.domain.repository.ISearchRepository
 import com.mobilemail.domain.repository.SearchQuery
+import java.time.Clock
 import java.time.Instant
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import java.util.Date
 import com.mobilemail.domain.model.MessageListItem as DomainMessageListItem
 
@@ -33,23 +36,26 @@ class SearchRepository(
     private val jmapClient: JmapApi,
     private val messageDao: MessageDao? = null,
     private val cachedLocalAccountId: String? = null,
-    private val pendingOperationDao: PendingOperationDao? = null
+    private val pendingOperationDao: PendingOperationDao? = null,
+    private val clock: Clock? = null
 ) : ISearchRepository {
 
     suspend fun searchMessagesPage(
         searchQuery: SearchQuery,
         position: Int = 0,
-        limit: Int = 50
+        limit: Int = 50,
+        dateFromMillis: Long? = dateRangeStartMillis(searchQuery.dateRange)
     ): Result<SearchPage> {
-        val remoteResult = searchRemoteMessagesPage(searchQuery, position, limit)
+        val remoteResult = searchRemoteMessagesPage(searchQuery, dateFromMillis, position, limit)
         if (remoteResult is Result.Success) return remoteResult
 
-        return searchCachedMessagesPage(searchQuery, position, limit)
+        return searchCachedMessagesPage(searchQuery, dateFromMillis, position, limit)
             ?: remoteResult
     }
 
     private suspend fun searchRemoteMessagesPage(
         searchQuery: SearchQuery,
+        dateFromMillis: Long?,
         position: Int,
         limit: Int
     ): Result<SearchPage> = runCatchingSuspend {
@@ -58,7 +64,7 @@ class SearchRepository(
             ?: session.accounts.keys.firstOrNull()
             ?: error("AccountId не найден")
 
-        val filter = buildFilter(searchQuery)
+        val filter = buildFilter(searchQuery, dateFromMillis)
 
         val (queryResult, emails) = jmapClient.queryAndGetEmails(
             mailboxId = searchQuery.folderId,
@@ -78,7 +84,7 @@ class SearchRepository(
             return@runCatchingSuspend SearchPage(emptyList(), null, false)
         }
 
-        val items = mapEmailsToSearchItems(emails, searchQuery)
+        val items = mapEmailsToSearchItems(emails, searchQuery, dateFromMillis)
         SearchPage(
             items = items.map { it.toDomain() },
             nextPosition = (position + queryResult.ids.size).takeIf { queryResult.ids.size >= limit },
@@ -88,6 +94,7 @@ class SearchRepository(
 
     private suspend fun searchCachedMessagesPage(
         searchQuery: SearchQuery,
+        dateFromMillis: Long?,
         position: Int,
         limit: Int
     ): Result<SearchPage>? {
@@ -96,7 +103,6 @@ class SearchRepository(
         return runCatchingSuspend {
             val pendingActions = pendingLocalActions()
             val matchQuery = searchQuery.query.toFtsMatchQuery()
-            val dateFromMillis = dateRangeStartMillis(searchQuery.dateRange)
             val senderLike = searchQuery.senderQuery
                 .trim()
                 .lowercase()
@@ -127,7 +133,7 @@ class SearchRepository(
                 } else {
                     pendingActions.applyFlags(item)
                 }
-                actioned?.takeIf { matchesEffectiveFilters(it, searchQuery) }
+                actioned?.takeIf { matchesEffectiveFilters(it, searchQuery, dateFromMillis) }
             }.distinctBy { it.id }
             val movedOnFirstPage = if (folderId != null) {
                 pendingMovedIdsForFirstPage(dao, localAccountId, folderId, pendingActions)
@@ -216,12 +222,16 @@ class SearchRepository(
             PendingLocalActions()
         }
 
-    private fun matchesEffectiveFilters(item: MessageListItem, searchQuery: SearchQuery): Boolean =
+    private fun matchesEffectiveFilters(
+        item: MessageListItem,
+        searchQuery: SearchQuery,
+        dateFromMillis: Long?
+    ): Boolean =
         (!searchQuery.unreadOnly || item.flags.unread) &&
             (!searchQuery.starredOnly || item.flags.starred) &&
             (!searchQuery.importantOnly || item.flags.important) &&
             matchesSender(item, searchQuery.senderQuery) &&
-            matchesDateRange(item.date, searchQuery.dateRange)
+            matchesDateRange(item.date, dateFromMillis)
 
     private suspend fun pendingMovedIdsForFirstPage(
         dao: MessageDao,
@@ -288,7 +298,7 @@ class SearchRepository(
         entities.distinctBy { it.id }.forEach { entity ->
             if (entity.id in presentIds) return@forEach
             val item = pendingActions.applyFlags(entity.toMessageListItem())
-            if (matchesEffectiveFilters(item, searchQuery)) {
+            if (matchesEffectiveFilters(item, searchQuery, dateFromMillis)) {
                 presentIds += entity.id
                 target += item
             }
@@ -296,7 +306,7 @@ class SearchRepository(
         target.sortByDescending { it.date }
     }
 
-    private fun buildFilter(searchQuery: SearchQuery): Map<String, Any>? {
+    private fun buildFilter(searchQuery: SearchQuery, dateFromMillis: Long?): Map<String, Any>? {
         val trimmedQuery = searchQuery.query.trim()
         val conditions = mutableListOf<Map<String, Any>>()
         if (searchQuery.folderId != null) conditions += mapOf("inMailbox" to searchQuery.folderId)
@@ -306,8 +316,7 @@ class SearchRepository(
         if (searchQuery.importantOnly) conditions += mapOf("hasKeyword" to "\$important")
         if (trimmedQuery.isNotBlank()) conditions += mapOf("text" to trimmedQuery)
         if (searchQuery.senderQuery.isNotBlank()) conditions += mapOf("from" to searchQuery.senderQuery.trim())
-        val dateFrom = dateRangeStart(searchQuery.dateRange)
-        if (dateFrom != null) conditions += mapOf("after" to dateFrom)
+        if (dateFromMillis != null) conditions += mapOf("after" to Instant.ofEpochMilli(dateFromMillis).toString())
         return when (conditions.size) {
             0 -> null
             1 -> conditions.first()
@@ -317,7 +326,8 @@ class SearchRepository(
 
     private fun mapEmailsToSearchItems(
         emails: List<com.mobilemail.data.model.JmapEmail>,
-        searchQuery: SearchQuery
+        searchQuery: SearchQuery,
+        dateFromMillis: Long?
     ): List<MessageListItem> {
         return emails.map { email ->
             val from = email.from?.firstOrNull() ?: EmailAddress(email = "unknown")
@@ -347,7 +357,7 @@ class SearchRepository(
             )
         }.filter { message ->
             matchesSender(message, searchQuery.senderQuery) &&
-                matchesDateRange(message.date, searchQuery.dateRange) &&
+                matchesDateRange(message.date, dateFromMillis) &&
                 (!searchQuery.starredOnly || message.flags.starred) &&
                 (!searchQuery.importantOnly || message.flags.important)
         }
@@ -375,46 +385,20 @@ class SearchRepository(
             message.from.email.lowercase().contains(normalized)
     }
 
-    private fun dateRangeStart(dateRange: DateRange): String? {
-        if (dateRange == DateRange.ANY) return null
-        val day = 24L * 60L * 60L * 1000L
-        val now = System.currentTimeMillis()
-        val fromMillis = when (dateRange) {
-            DateRange.ANY -> return null
-            DateRange.TODAY -> now - day
-            DateRange.LAST_7_DAYS -> now - day * 7
-            DateRange.LAST_30_DAYS -> now - day * 30
-            DateRange.LAST_365_DAYS -> now - day * 365
-        }
-        return Instant.ofEpochMilli(fromMillis).toString()
-    }
-
-    private fun dateRangeStartMillis(dateRange: DateRange): Long? {
-        if (dateRange == DateRange.ANY) return null
-        val day = 24L * 60L * 60L * 1000L
-        val now = System.currentTimeMillis()
+    internal fun dateRangeStartMillis(dateRange: DateRange): Long? {
+        val searchClock = clock ?: Clock.systemDefaultZone()
+        val now = searchClock.instant()
         return when (dateRange) {
             DateRange.ANY -> null
-            DateRange.TODAY -> now - day
-            DateRange.LAST_7_DAYS -> now - day * 7
-            DateRange.LAST_30_DAYS -> now - day * 30
-            DateRange.LAST_365_DAYS -> now - day * 365
+            DateRange.TODAY -> LocalDate.now(searchClock).atStartOfDay(searchClock.zone).toInstant().toEpochMilli()
+            DateRange.LAST_7_DAYS -> now.minus(7, ChronoUnit.DAYS).toEpochMilli()
+            DateRange.LAST_30_DAYS -> now.minus(30, ChronoUnit.DAYS).toEpochMilli()
+            DateRange.LAST_365_DAYS -> now.minus(365, ChronoUnit.DAYS).toEpochMilli()
         }
     }
 
-    private fun matchesDateRange(date: Date, dateRange: DateRange): Boolean {
-        if (dateRange == DateRange.ANY) return true
-        val now = System.currentTimeMillis()
-        val diff = now - date.time
-        val day = 24L * 60L * 60L * 1000L
-        return when (dateRange) {
-            DateRange.ANY -> true
-            DateRange.TODAY -> diff <= day
-            DateRange.LAST_7_DAYS -> diff <= day * 7
-            DateRange.LAST_30_DAYS -> diff <= day * 30
-            DateRange.LAST_365_DAYS -> diff <= day * 365
-        }
-    }
+    private fun matchesDateRange(date: Date, dateFromMillis: Long?): Boolean =
+        dateFromMillis == null || date.time >= dateFromMillis
 
     override suspend fun searchMessages(searchQuery: SearchQuery): Result<List<DomainMessageListItem>> =
         searchMessagesPage(searchQuery, limit = searchQuery.limit).map { it.items }

@@ -11,6 +11,7 @@ internal class FakeStoredMessageDao(initial: List<MessageEntity> = emptyList()) 
     var singleDeleteCalls = 0
         private set
     var searchPages: ((folderId: String?, offset: Int, limit: Int) -> List<MessageEntity>)? = null
+    val searchDateFromMillis = mutableListOf<Long?>()
 
     private fun MessageEntity.key() = Triple(localAccountId, folderId, id)
 
@@ -129,6 +130,7 @@ internal class FakeStoredMessageDao(initial: List<MessageEntity> = emptyList()) 
         limit: Int,
         offset: Int
     ): List<MessageEntity> {
+        searchDateFromMillis += dateFromMillis
         searchPages?.let { return it(folderId, offset, limit) }
         return filterResults(
             localAccountId = localAccountId,
@@ -158,6 +160,7 @@ internal class FakeStoredMessageDao(initial: List<MessageEntity> = emptyList()) 
         limit: Int,
         offset: Int
     ): List<MessageEntity> {
+        searchDateFromMillis += dateFromMillis
         searchPages?.let { return it(folderId, offset, limit) }
         return filterResults(
             localAccountId = localAccountId,

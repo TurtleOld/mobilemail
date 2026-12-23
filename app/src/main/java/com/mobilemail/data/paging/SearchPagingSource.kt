@@ -12,6 +12,7 @@ class SearchPagingSource(
     private val searchQuery: SearchQuery
 ) : PagingSource<Int, MessageListItem>() {
     private val loadedIds = mutableSetOf<String>()
+    private val dateFromMillis = repository.dateRangeStartMillis(searchQuery.dateRange)
 
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, MessageListItem> {
         val position = params.key ?: 0
@@ -19,7 +20,8 @@ class SearchPagingSource(
         return repository.searchMessagesPage(
             searchQuery = searchQuery,
             position = position,
-            limit = params.loadSize
+            limit = params.loadSize,
+            dateFromMillis = dateFromMillis
         ).fold(
             onError = { LoadResult.Error(it) },
             onSuccess = { page ->
