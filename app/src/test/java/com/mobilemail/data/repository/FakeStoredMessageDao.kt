@@ -56,7 +56,9 @@ internal class FakeStoredMessageDao(initial: List<MessageEntity> = emptyList()) 
         .maxOfOrNull { it.syncedAt }
 
     override suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity? =
-        messages.firstOrNull { it.id == messageId && it.localAccountId == localAccountId }
+        messages
+            .filter { it.id == messageId && it.localAccountId == localAccountId }
+            .maxByOrNull { it.contentLoaded }
 
     override suspend fun getMessageInFolder(
         messageId: String,

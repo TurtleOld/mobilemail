@@ -209,7 +209,9 @@ class MailRepositoryReadStatusTest {
             stored.values.filter { it.folderId == folderId && it.localAccountId == localAccountId }.maxOfOrNull { it.syncedAt }
 
         override suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity? =
-            stored.values.firstOrNull { it.id == messageId && it.localAccountId == localAccountId }
+            stored.values
+                .filter { it.id == messageId && it.localAccountId == localAccountId }
+                .maxByOrNull { it.contentLoaded }
 
         override suspend fun getMessageInFolder(
             messageId: String,

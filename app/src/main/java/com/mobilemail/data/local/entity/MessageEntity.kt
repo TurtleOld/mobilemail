@@ -1,5 +1,6 @@
 package com.mobilemail.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Index
 import androidx.room.Entity
 import androidx.room.TypeConverters
@@ -38,5 +39,12 @@ data class MessageEntity(
     val size: Long,
     val textBody: String?,
     val htmlBody: String?,
-    val syncedAt: Long = System.currentTimeMillis()
+    val syncedAt: Long = System.currentTimeMillis(),
+    val toAddresses: String? = null,
+    val ccAddresses: String? = null,
+    val bccAddresses: String? = null,
+    val attachments: String? = null,
+    val mailboxIds: String? = null,
+    @ColumnInfo(defaultValue = "0")
+    val contentLoaded: Boolean = false
 )

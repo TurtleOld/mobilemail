@@ -21,6 +21,7 @@ import com.mobilemail.data.repository.Mappers.toFolder
 import com.mobilemail.data.repository.Mappers.toMessageDetail
 import com.mobilemail.data.repository.Mappers.toMessageEntity
 import com.mobilemail.data.repository.Mappers.toMessageListItem
+import java.io.IOException
 import com.mobilemail.data.repository.Mappers.toMessageListItem as entityToMessageListItem
 import com.mobilemail.data.repository.AttachmentParser.parseAttachments
 import com.mobilemail.domain.model.toDomain
@@ -348,14 +349,12 @@ class MailRepository(
         messageDao?.let { dao ->
             try {
                 val now = System.currentTimeMillis()
-                val messagesToSave = mutableListOf<com.mobilemail.data.local.entity.MessageEntity>()
-                for (messageListItem in result) {
+                val messagesToSave = result.map { messageListItem ->
                     // The cache mirrors the server. Local intents are applied when reading,
                     // so a stale row must never win over a fresh server response.
-                    val entity = messageListItem.toMessageEntity(folderId, accountId, accountKey).copy(syncedAt = now)
-                    messagesToSave.add(entity)
+                    messageListItem.toMessageEntity(folderId, accountId, accountKey).copy(syncedAt = now)
                 }
-                dao.insertMessages(messagesToSave)
+                dao.upsertListMessages(messagesToSave)
                 pruneStaleMessages(dao, folderId, accountId, accountKey, queriedIds)
                 trimFolderCache(folderId, accountKey)
                 folderDao?.updateFolderSyncState(folderId, accountKey, queryState, now)
@@ -431,7 +430,17 @@ class MailRepository(
             Log.d("MailRepository", "Загрузка письма: messageId=$messageId")
             val accountId = resolveAccountId()
             val email = fetchSingleEmail(messageId, accountId)
-            buildMessageDetail(email, null).also { cacheMessage(it) }
+            buildMessageDetail(email, null).also { detail ->
+                cacheMessage(detail)
+                val account = localAccountId
+                if (account != null) {
+                    try {
+                        messageDao?.storeMessageDetail(detail, accountId, account)
+                    } catch (e: Exception) {
+                        Log.e("MailRepository", "Ошибка сохранения содержимого письма", e)
+                    }
+                }
+            }
         }.onError { e ->
             Log.e("MailRepository", "Ошибка загрузки письма messageId=$messageId", e)
         }
@@ -439,16 +448,22 @@ class MailRepository(
         return fetched.fold(
             onSuccess = { Result.Success(it.applyPendingFlags(pendingActions)) },
             onError = { error ->
-                // Offline fallback: the cached copy is the last server state plus any local intent.
+                // Offline fallback: only a previously saved full detail is valid, a list row is not.
                 val cachedMessage = cachedMessage(messageId)
-                    ?: localAccountId?.let { messageDao?.getMessageById(messageId, it)?.toMessageDetail() }
+                    ?: localAccountId?.let { account ->
+                        messageDao?.getMessageById(messageId, account)
+                            ?.takeIf { it.contentLoaded }
+                            ?.toMessageDetail()
+                    }
                 cachedMessage?.let {
                     if (messageId in pendingActions.deletedMessageIds) {
                         Result.Error(error)
                     } else {
                         Result.Success(it.applyPendingFlags(pendingActions))
                     }
-                } ?: Result.Error(error)
+                } ?: Result.Error(
+                    if (error is IOException) MessageContentUnavailableOfflineException(error) else error
+                )
             }
         )
     }
