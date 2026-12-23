@@ -38,6 +38,7 @@ import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.preferences.SwipeAction
+import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.sync.OfflineAttachmentStorage
 import com.mobilemail.data.sync.OfflineQueueManager
 import com.mobilemail.domain.usecase.HandleMessagesStartupUseCase
@@ -173,6 +174,11 @@ fun AppNavGraph(
                             clearAllSessions = { preferencesManager.clearAllSessions() },
                             clearAllTokens = { tokenStore.clearAllTokens() },
                             clearJmapCaches = { JmapOAuthClient.clearCache() },
+                            clearIncomingAttachmentCache = {
+                                withContext(Dispatchers.IO) {
+                                    IncomingAttachmentStorage.forContext(application).clearAll()
+                                }
+                            },
                             clearPin = {
                                 withContext(Dispatchers.IO) { PinManager(application).clearPin() }
                             },
@@ -470,6 +476,15 @@ fun AppNavGraph(
                             removeSavedAccount = { targetServer, targetEmail ->
                                 preferencesManager.removeSavedAccount(targetServer, targetEmail)
                             },
+                            clearIncomingAttachmentCache = { loggedOutSession ->
+                                withContext(Dispatchers.IO) {
+                                    val localAccountId = LocalAccountIdentity.of(
+                                        loggedOutSession.server,
+                                        loggedOutSession.email
+                                    )
+                                    IncomingAttachmentStorage.forContext(application).clearAccount(localAccountId)
+                                }
+                            },
                             clearLocalCache = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     val localAccountId = LocalAccountIdentity.of(
@@ -494,6 +509,7 @@ fun AppNavGraph(
                             withContext(Dispatchers.IO) {
                                 database.clearAllTables()
                                 OfflineAttachmentStorage.forContext(application).clearAll()
+                                IncomingAttachmentStorage.forContext(application).clearAll()
                             }
                         }
                         JmapOAuthClient.clearCache()

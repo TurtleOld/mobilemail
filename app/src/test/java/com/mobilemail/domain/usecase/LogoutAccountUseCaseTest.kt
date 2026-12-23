@@ -91,4 +91,32 @@ class LogoutAccountUseCaseTest {
             calls
         )
     }
+
+    @Test
+    fun `invoke clears incoming attachment cache even when local cache preference is off`() = runTest {
+        val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
+        val calls = mutableListOf<String>()
+
+        useCase(
+            session = session,
+            unsubscribeTopic = { calls += "unsubscribe" },
+            revokeTokens = { _, _ -> calls += "revoke" },
+            clearTokens = { _, _ -> calls += "clearTokens" },
+            removeSavedAccount = { _, _ -> null },
+            clearIncomingAttachmentCache = { clearedSession ->
+                calls += "clearIncoming:${clearedSession.server}:${clearedSession.email}"
+            },
+            shouldClearLocalCache = { false }
+        )
+
+        assertEquals(
+            listOf(
+                "unsubscribe",
+                "revoke",
+                "clearTokens",
+                "clearIncoming:https://mail.example.com:user@example.com"
+            ),
+            calls
+        )
+    }
 }

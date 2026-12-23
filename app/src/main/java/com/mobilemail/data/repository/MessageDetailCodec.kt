@@ -48,6 +48,7 @@ internal object MessageDetailCodec {
                 .put("mime", attachment.mime)
                 .put("size", attachment.size)
                 .put("isUploaded", attachment.isUploaded)
+                .put("isBlobId", attachment.isBlobId)
             attachment.localFilePath?.let { item.put("localFilePath", it) }
             array.put(item)
         }
@@ -69,7 +70,8 @@ internal object MessageDetailCodec {
                             size = item.optLong("size", 0),
                             localFilePath = item.optString("localFilePath")
                                 .takeIf { it.isNotBlank() && it != "null" },
-                            isUploaded = item.optBoolean("isUploaded", true)
+                            isUploaded = item.optBoolean("isUploaded", true),
+                            isBlobId = item.optBoolean("isBlobId", false)
                         )
                     )
                 }

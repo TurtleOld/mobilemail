@@ -18,6 +18,7 @@ import androidx.fragment.app.FragmentActivity
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.security.PinManager
 import com.mobilemail.domain.usecase.HandleMessagesStartupUseCase
 import com.mobilemail.domain.usecase.LogoutAccountUseCase
@@ -52,7 +53,7 @@ class MainActivity : FragmentActivity() {
     private val autoLockHandler = Handler(Looper.getMainLooper())
     private val autoLockRunnable = Runnable {
         if (pinManager.isPinEnabled() && !isPinLocked) {
-            isPinLocked = true
+            updatePinLocked(true)
         }
     }
 
@@ -85,7 +86,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        isPinLocked = pinManager.isPinEnabled()
+        updatePinLocked(pinManager.isPinEnabled())
         lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
         syncSecureWindowFlag()
         scheduleAutoLock()
@@ -109,7 +110,7 @@ class MainActivity : FragmentActivity() {
                             intent = navigationIntent,
                             isPinLocked = isPinLocked,
                             onPinUnlocked = {
-                                isPinLocked = false
+                                updatePinLocked(false)
                                 installCoordinator.onAppForegrounded(activityScope, unlocked = true)
                                 lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
                                 scheduleAutoLock()
@@ -145,7 +146,7 @@ class MainActivity : FragmentActivity() {
         }
         installCoordinator.onAppBackgrounded()
         if (!isChangingConfigurations && pinManager.isPinEnabled() && !OAuthBrowserSession.isActive()) {
-            isPinLocked = true
+            updatePinLocked(true)
         }
         autoLockHandler.removeCallbacks(autoLockRunnable)
     }
@@ -154,6 +155,11 @@ class MainActivity : FragmentActivity() {
         super.onUserInteraction()
         lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
         scheduleAutoLock()
+    }
+
+    private fun updatePinLocked(locked: Boolean) {
+        isPinLocked = locked
+        PinLockState.update(locked)
     }
 
     private fun scheduleAutoLock() {

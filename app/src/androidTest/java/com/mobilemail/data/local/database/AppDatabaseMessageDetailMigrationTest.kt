@@ -335,8 +335,12 @@ class AppDatabaseMessageDetailMigrationTest {
             accountId: String?
         ): Boolean = throw IOException("offline")
 
-        override suspend fun downloadAttachment(blobId: String, accountId: String?): ByteArray =
-            throw IOException("offline")
+        override suspend fun downloadAttachment(
+            blobId: String,
+            accountId: String?,
+            destination: java.io.File,
+            onProgress: (Long, Long?) -> Unit
+        ): Unit = throw IOException("offline")
 
         override suspend fun uploadAttachment(
             data: ByteArray,

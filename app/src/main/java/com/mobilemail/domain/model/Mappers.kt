@@ -47,7 +47,8 @@ fun DataAttachment.toDomain() = Attachment(
     mime = mime,
     size = size,
     localFilePath = localFilePath,
-    isUploaded = isUploaded
+    isUploaded = isUploaded,
+    isBlobId = isBlobId
 )
 
 fun Attachment.toData() = DataAttachment(
@@ -56,7 +57,8 @@ fun Attachment.toData() = DataAttachment(
     mime = mime,
     size = size,
     localFilePath = localFilePath,
-    isUploaded = isUploaded
+    isUploaded = isUploaded,
+    isBlobId = isBlobId
 )
 
 fun DataMessageListItem.toDomain() = MessageListItem(

@@ -4,6 +4,7 @@ import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
+import java.io.File
 
 interface JmapApi {
     suspend fun getSession(): JmapSession
@@ -63,8 +64,10 @@ interface JmapApi {
 
     suspend fun downloadAttachment(
         blobId: String,
-        accountId: String? = null
-    ): ByteArray
+        accountId: String? = null,
+        destination: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit = { _, _ -> }
+    )
 
     suspend fun uploadAttachment(
         data: ByteArray,

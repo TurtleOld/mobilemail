@@ -6,59 +6,39 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.core.content.FileProvider
 import java.io.File
-import java.io.FileOutputStream
+import java.io.OutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 object FileManager {
     suspend fun saveToDownloads(
         context: Context,
         filename: String,
-        data: ByteArray,
+        sourceFile: File,
         mimeType: String = "application/octet-stream"
     ): com.mobilemail.domain.common.Result<Uri> = withContext(Dispatchers.IO) {
         com.mobilemail.domain.common.runCatchingSuspend {
-            val uri = saveToDownloadsApi29Plus(context, filename, data, mimeType)
+            val uri = saveToDownloadsApi29Plus(context, filename, sourceFile, mimeType)
             Log.d("FileManager", "Файл сохранен: $uri")
             uri
         }
     }
 
-    private fun saveToDownloadsApi29Plus(
+    private suspend fun saveToDownloadsApi29Plus(
         context: Context,
         filename: String,
-        data: ByteArray,
+        sourceFile: File,
         mimeType: String
-    ): Uri {
-        val contentValues = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-        }
-        
-        var uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-        
-        if (uri == null) {
-            val nameWithoutExt = filename.substringBeforeLast(".")
-            val ext = filename.substringAfterLast(".", "")
-            var counter = 1
-            do {
-                contentValues.put(MediaStore.MediaColumns.DISPLAY_NAME, "$nameWithoutExt ($counter).$ext")
-                uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                counter++
-            } while (uri == null && counter < 100)
-        }
-        
-        uri?.let {
-            context.contentResolver.openOutputStream(it)?.use { out ->
-                out.write(data)
-            }
-        } ?: error("Не удалось создать файл в Downloads")
-        
-        return uri
-    }
+    ): Uri = saveToDownloadsWithStorage(
+        storage = AndroidDownloadsStorage(context),
+        filename = filename,
+        sourceFile = sourceFile,
+        mimeType = mimeType
+    )
 
     fun getFilePath(context: Context, uri: Uri): String {
         return getFilePathApi29Plus(context, uri)
@@ -76,43 +56,102 @@ object FileManager {
             }
         } ?: uri.toString()
     }
-    
-    suspend fun saveToCache(
+
+    suspend fun getCacheUri(
         context: Context,
-        filename: String,
-        data: ByteArray,
-        mimeType: String = "application/octet-stream"
+        cachedFile: File
     ): com.mobilemail.domain.common.Result<Uri> = withContext(Dispatchers.IO) {
         com.mobilemail.domain.common.runCatchingSuspend {
-            val cacheDir = context.cacheDir
-            val extension = mimeType.substringAfter('/', "").substringBefore(';').ifBlank { "bin" }
-            val normalizedExtension = if (extension == "octet-stream") "bin" else extension
-            val baseName = File(filename).name
-            val safeFilename = if (baseName.contains('.')) baseName else "$baseName.$normalizedExtension"
-            val file = File(cacheDir, safeFilename)
-            check(file.canonicalPath.startsWith(cacheDir.canonicalPath)) { "Path traversal detected" }
-            
-            var counter = 1
-            var finalFile = file
-            while (finalFile.exists()) {
-                val nameWithoutExt = file.nameWithoutExtension
-                val ext = file.extension
-                finalFile = File(cacheDir, "$nameWithoutExt ($counter).$ext")
-                counter++
+            val cacheDir = context.cacheDir.canonicalFile
+            check(cachedFile.canonicalPath.startsWith(cacheDir.path + File.separator)) {
+                "Path traversal detected"
             }
-            
-            FileOutputStream(finalFile).use { out ->
-                out.write(data)
-            }
-            
-            val uri = FileProvider.getUriForFile(
+            FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
-                finalFile
+                cachedFile
             )
-            
-            Log.d("FileManager", "Временный файл создан: $uri")
-            uri
         }
+    }
+}
+
+internal interface DownloadsStorage<T> {
+    fun insert(displayName: String, mimeType: String): T?
+    fun openOutputStream(target: T): OutputStream?
+    fun publish(target: T): Int
+    fun delete(target: T)
+}
+
+internal suspend fun <T> saveToDownloadsWithStorage(
+    storage: DownloadsStorage<T>,
+    filename: String,
+    sourceFile: File,
+    mimeType: String
+): T {
+    val target = storage.insert(filename, mimeType)
+        ?: error("Не удалось создать файл в Downloads")
+    try {
+        val output = storage.openOutputStream(target)
+            ?: error("Не удалось открыть файл в Downloads")
+        output.use { out ->
+            sourceFile.inputStream().use { input ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        val updated = storage.publish(target)
+        check(updated > 0) { "Не удалось опубликовать файл в Downloads" }
+    } catch (e: Throwable) {
+        storage.delete(target)
+        throw e
+    }
+    return target
+}
+
+private class AndroidDownloadsStorage(private val context: Context) : DownloadsStorage<Uri> {
+    override fun insert(displayName: String, mimeType: String): Uri? {
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        var uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+        if (uri == null) {
+            val nameWithoutExt = displayName.substringBeforeLast(".")
+            val ext = displayName.substringAfterLast(".", "")
+            var counter = 1
+            do {
+                contentValues.put(MediaStore.MediaColumns.DISPLAY_NAME, "$nameWithoutExt ($counter).$ext")
+                uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                counter++
+            } while (uri == null && counter < MAX_DOWNLOAD_NAME_ATTEMPTS)
+        }
+        return uri
+    }
+
+    override fun openOutputStream(target: Uri): OutputStream? =
+        context.contentResolver.openOutputStream(target)
+
+    override fun publish(target: Uri): Int {
+        val publishValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        return context.contentResolver.update(target, publishValues, null, null)
+    }
+
+    override fun delete(target: Uri) {
+        context.contentResolver.delete(target, null, null)
+    }
+
+    private companion object {
+        const val MAX_DOWNLOAD_NAME_ATTEMPTS = 100
     }
 }

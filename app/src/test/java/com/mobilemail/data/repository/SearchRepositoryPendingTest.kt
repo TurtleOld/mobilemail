@@ -290,7 +290,12 @@ class SearchRepositoryPendingTest {
             accountId: String?
         ) = error("unused")
 
-        override suspend fun downloadAttachment(blobId: String, accountId: String?) = error("unused")
+        override suspend fun downloadAttachment(
+            blobId: String,
+            accountId: String?,
+            destination: java.io.File,
+            onProgress: (Long, Long?) -> Unit
+        ) = error("unused")
 
         override suspend fun uploadAttachment(data: ByteArray, mimeType: String, filename: String, accountId: String?) =
             error("unused")

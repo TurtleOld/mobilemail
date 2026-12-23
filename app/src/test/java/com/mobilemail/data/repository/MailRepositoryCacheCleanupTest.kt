@@ -612,7 +612,12 @@ class MailRepositoryCacheCleanupTest {
             accountId: String?
         ) = error("not used")
 
-        override suspend fun downloadAttachment(blobId: String, accountId: String?) = error("not used")
+        override suspend fun downloadAttachment(
+            blobId: String,
+            accountId: String?,
+            destination: java.io.File,
+            onProgress: (Long, Long?) -> Unit
+        ) = error("not used")
 
         override suspend fun uploadAttachment(data: ByteArray, mimeType: String, filename: String, accountId: String?) =
             error("not used")
