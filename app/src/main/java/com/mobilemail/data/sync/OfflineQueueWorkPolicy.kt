@@ -41,7 +41,8 @@ object OfflineQueueWorkPolicy {
             .build()
     }
 
-    fun oneTimeExistingWorkPolicy(): ExistingWorkPolicy = ExistingWorkPolicy.KEEP
+    // OneTimeWorkScheduler проверяет состояния WorkManager и ставит не больше одного отложенного запуска.
+    fun oneTimeExistingWorkPolicy(): ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE
 
     fun periodicExistingWorkPolicy(): ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.KEEP
 }

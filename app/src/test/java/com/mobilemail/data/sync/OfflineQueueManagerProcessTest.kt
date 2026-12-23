@@ -1,5 +1,7 @@
 package com.mobilemail.data.sync
 
+import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
 import com.mobilemail.data.jmap.SendOutcomeUnknownException
 import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.local.entity.PendingOperationEntity
@@ -13,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.io.FileNotFoundException
@@ -248,6 +251,132 @@ class OfflineQueueManagerProcessTest {
         assertEquals(emptyList<Long>(), executed)
         assertNull(dao.operation(pending.id))
         assertEquals(0, summary.processedCount)
+    }
+
+    @Test
+    fun `successful batches larger than one page are completed through continuation`() = runTest {
+        val dao = FakePendingOperationDao(
+            (1L..30L).map { id ->
+                operation(
+                    id = id,
+                    type = OfflineQueueManager.TYPE_DELETE,
+                    payload = JSONObject().put("messageId", "message-$id").toString()
+                )
+            }
+        )
+        val runtime = FakeOneTimeWorkManager()
+        val scheduler = runtime.scheduler()
+        val uniqueName = OfflineQueueWorkPolicy.UNIQUE_ONE_TIME
+        val policy = OfflineQueueWorkPolicy.oneTimeExistingWorkPolicy()
+        val results = mutableListOf<ListenableWorker.Result>()
+        runtime.onWork(uniqueName) {
+            val summary = OfflineQueueManager.processOperations(dao, limit = 25) { _, _ ->
+                Result.Success(Unit)
+            }
+            val result = OfflineQueueWorker.resolveResult(summary) {
+                scheduler.schedule(Unit, uniqueName, policy)
+            }
+            results += result
+            result
+        }
+
+        assertTrue(scheduler.schedule(Unit, uniqueName, policy))
+        runtime.runAll(uniqueName)
+
+        assertEquals(2, results.size)
+        assertTrue(results.all { it is ListenableWorker.Result.Success })
+        assertEquals(2, runtime.executedCount(uniqueName))
+        assertEquals(0, dao.getPendingCount())
+    }
+
+    @Test
+    fun `failed continuation enqueue retries without losing remaining operations`() = runTest {
+        val dao = FakePendingOperationDao(
+            (1L..30L).map { id ->
+                operation(
+                    id = id,
+                    type = OfflineQueueManager.TYPE_DELETE,
+                    payload = JSONObject().put("messageId", "message-$id").toString()
+                )
+            }
+        )
+        val runtime = FakeOneTimeWorkManager()
+        val scheduler = runtime.scheduler()
+        val uniqueName = OfflineQueueWorkPolicy.UNIQUE_ONE_TIME
+        val policy = OfflineQueueWorkPolicy.oneTimeExistingWorkPolicy()
+        val results = mutableListOf<ListenableWorker.Result>()
+        runtime.onWork(uniqueName) {
+            val summary = OfflineQueueManager.processOperations(dao, limit = 25) { _, _ ->
+                Result.Success(Unit)
+            }
+            val result = OfflineQueueWorker.resolveResult(summary) {
+                scheduler.schedule(Unit, uniqueName, policy)
+            }
+            results += result
+            result
+        }
+
+        assertTrue(scheduler.schedule(Unit, uniqueName, policy))
+        runtime.failNextEnqueue = true
+        val firstResult = runtime.runNext(uniqueName)
+        val pendingAfterFailure = dao.getPendingCount()
+        val secondResult = runtime.runNext(uniqueName)
+
+        assertTrue(firstResult is ListenableWorker.Result.Retry)
+        assertEquals(5, pendingAfterFailure)
+        assertTrue(secondResult is ListenableWorker.Result.Success)
+        assertEquals(0, dao.getPendingCount())
+        assertEquals(2, results.size)
+    }
+
+    @Test
+    fun `late trigger during retry keeps backoff and preserves failed operation delay`() = runTest {
+        val dao = FakePendingOperationDao(
+            listOf(operation(id = 1, type = OfflineQueueManager.TYPE_DELETE))
+        )
+        val runtime = FakeOneTimeWorkManager()
+        val scheduler = runtime.scheduler()
+        val uniqueName = OfflineQueueWorkPolicy.UNIQUE_ONE_TIME
+        val policy = OfflineQueueWorkPolicy.oneTimeExistingWorkPolicy()
+        var shouldFail = true
+        runtime.onWork(uniqueName) {
+            val summary = OfflineQueueManager.processOperations(dao, limit = 25) { _, _ ->
+                if (shouldFail) Result.Error(IOException("timeout")) else Result.Success(Unit)
+            }
+            val result = OfflineQueueWorker.resolveResult(summary) {
+                scheduler.schedule(Unit, uniqueName, policy)
+            }
+            if (shouldFail) {
+                shouldFail = false
+                assertTrue(scheduler.schedule(Unit, uniqueName, policy))
+            }
+            result
+        }
+
+        assertTrue(scheduler.schedule(Unit, uniqueName, policy))
+        val firstResult = runtime.runNext(uniqueName)
+
+        assertTrue(firstResult is ListenableWorker.Result.Retry)
+        assertEquals(OfflineQueueManager.STATUS_FAILED, dao.operation(1)?.status)
+        assertEquals(1, dao.operation(1)?.attemptCount)
+        assertEquals(1, runtime.countInState(uniqueName, WorkInfo.State.BLOCKED))
+        assertEquals(2, runtime.enqueueCount(uniqueName))
+        assertEquals(1, runtime.executedCount(uniqueName))
+
+        assertTrue(scheduler.schedule(Unit, uniqueName, policy))
+        assertEquals(2, runtime.enqueueCount(uniqueName))
+        assertEquals(1, runtime.executedCount(uniqueName))
+
+        val retryResult = runtime.runNext(uniqueName)
+        assertTrue(retryResult is ListenableWorker.Result.Success)
+        assertNull(dao.operation(1))
+        assertEquals(1, runtime.countInState(uniqueName, WorkInfo.State.ENQUEUED))
+        assertEquals(2, runtime.executedCount(uniqueName))
+
+        val continuationResult = runtime.runNext(uniqueName)
+        assertTrue(continuationResult is ListenableWorker.Result.Success)
+        assertEquals(2, runtime.enqueueCount(uniqueName))
+        assertEquals(0, runtime.queuedCount(uniqueName))
     }
 
     @Test

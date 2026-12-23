@@ -15,7 +15,9 @@ class MobileMailFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
-        MailSyncWorker.scheduleNow(applicationContext)
+        runBlocking {
+            MailSyncWorker.scheduleNow(applicationContext)
+        }
         // The service is destroyed as soon as onMessageReceived returns, which
         // cancels any coroutine launched in a service-scoped scope. Fetching the
         // payload and showing the notification must outlive the service, so it

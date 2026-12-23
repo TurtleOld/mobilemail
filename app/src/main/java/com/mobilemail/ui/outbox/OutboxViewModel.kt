@@ -73,7 +73,7 @@ class OutboxViewModel(
             if (isQueueUnavailable) return@launch
             _uiState.value = _uiState.value.copy(isProcessing = true)
             val summary = OfflineQueueManager.processPending(getApplication())
-            OfflineQueueWorker.scheduleNow(getApplication())
+            OfflineQueueWorker.scheduleContinuation(getApplication())
             _uiState.value = _uiState.value.copy(
                 isProcessing = false,
                 notification = NotificationState.Snackbar(
