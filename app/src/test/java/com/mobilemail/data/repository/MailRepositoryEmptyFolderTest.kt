@@ -180,6 +180,21 @@ class MailRepositoryEmptyFolderTest {
             .drop(offset)
             .take(limit)
 
+        override suspend fun getMessageIdsByFolder(folderId: String, localAccountId: String): List<String> =
+            messages.filter { it.folderId == folderId && it.localAccountId == localAccountId }.map { it.id }
+
+        override suspend fun getMessageIdsByFolderPaged(
+            folderId: String,
+            localAccountId: String,
+            limit: Int,
+            offset: Int
+        ): List<String> = messages
+            .filter { it.folderId == folderId && it.localAccountId == localAccountId }
+            .sortedByDescending { it.date }
+            .drop(offset)
+            .take(limit)
+            .map { it.id }
+
         override suspend fun getMessageCountByFolder(folderId: String, localAccountId: String): Int =
             messages.count { it.folderId == folderId && it.localAccountId == localAccountId }
 
@@ -188,10 +203,22 @@ class MailRepositoryEmptyFolderTest {
             .maxOfOrNull { it.syncedAt }
 
         override suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity? =
-            messages.firstOrNull { it.id == messageId }
+            messages.firstOrNull { it.id == messageId && it.localAccountId == localAccountId }
+
+        override suspend fun getMessageInFolder(
+            messageId: String,
+            folderId: String,
+            localAccountId: String
+        ): MessageEntity? = messages.firstOrNull {
+            it.id == messageId && it.folderId == folderId && it.localAccountId == localAccountId
+        }
 
         override suspend fun insertMessage(message: MessageEntity) {
-            messages.removeAll { it.id == message.id }
+            messages.removeAll {
+                it.localAccountId == message.localAccountId &&
+                    it.folderId == message.folderId &&
+                    it.id == message.id
+            }
             messages.add(message)
         }
 
@@ -200,11 +227,25 @@ class MailRepositoryEmptyFolderTest {
         override suspend fun updateMessage(message: MessageEntity) = insertMessage(message)
 
         override suspend fun deleteMessage(message: MessageEntity) {
-            messages.removeAll { it.id == message.id }
+            messages.removeAll {
+                it.localAccountId == message.localAccountId &&
+                    it.folderId == message.folderId &&
+                    it.id == message.id
+            }
         }
 
         override suspend fun deleteMessagesByFolder(folderId: String, localAccountId: String) {
             messages.removeAll { it.folderId == folderId && it.localAccountId == localAccountId }
+        }
+
+        override suspend fun deleteMessageById(messageId: String, localAccountId: String) {
+            messages.removeAll { it.id == messageId && it.localAccountId == localAccountId }
+        }
+
+        override suspend fun deleteMessagesByIdsChunk(messageIds: List<String>, folderId: String, localAccountId: String) {
+            messages.removeAll {
+                it.localAccountId == localAccountId && it.folderId == folderId && it.id in messageIds
+            }
         }
 
         override suspend fun deleteMessagesByAccount(localAccountId: String) {
@@ -220,6 +261,33 @@ class MailRepositoryEmptyFolderTest {
             val index = messages.indexOfFirst { it.id == messageId }
             if (index >= 0) messages[index] = messages[index].copy(isStarred = isStarred)
         }
+
+        override suspend fun searchMessagesFtsByIds(
+            localAccountId: String,
+            messageIds: List<String>,
+            matchQuery: String,
+            senderLike: String?,
+            unreadOnly: Boolean,
+            hasAttachments: Boolean,
+            starredOnly: Boolean,
+            importantOnly: Boolean,
+            dateFromMillis: Long?,
+            limit: Int,
+            offset: Int
+        ): List<MessageEntity> = error("not used")
+
+        override suspend fun searchMessagesFilteredByIds(
+            localAccountId: String,
+            messageIds: List<String>,
+            senderLike: String?,
+            unreadOnly: Boolean,
+            hasAttachments: Boolean,
+            starredOnly: Boolean,
+            importantOnly: Boolean,
+            dateFromMillis: Long?,
+            limit: Int,
+            offset: Int
+        ): List<MessageEntity> = error("not used")
 
         override suspend fun searchMessagesFts(
             localAccountId: String,

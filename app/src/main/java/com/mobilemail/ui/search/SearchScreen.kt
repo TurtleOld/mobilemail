@@ -16,7 +16,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
-import androidx.paging.compose.itemKey
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -36,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobilemail.domain.model.MessageListItem
+import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.domain.repository.DateRange
 import com.mobilemail.ui.common.EmailListSkeleton
 import com.mobilemail.ui.common.FeatureScreenEffects
@@ -358,6 +358,7 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
+                val displayMessages = mergeMessagePages(pagingItems.itemSnapshotList.items)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -365,14 +366,20 @@ fun SearchScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(
-                        count = pagingItems.itemCount,
-                        key = pagingItems.itemKey { it.id }
+                        count = displayMessages.size,
+                        key = { index -> displayMessages[index].id }
                     ) { index ->
-                        val message = pagingItems[index] ?: return@items
+                        val message = displayMessages[index]
                         MessageItem(
                             message = message,
                             onClick = { onMessageClick(message.id) }
                         )
+                    }
+                    item(key = "search_paging_append_trigger") {
+                        if (pagingItems.itemCount > 0) {
+                            pagingItems[0]
+                            pagingItems[pagingItems.itemCount - 1]
+                        }
                     }
                     if (pagingItems.loadState.append is LoadState.Loading) {
                         item {

@@ -163,16 +163,16 @@ class MailRepositoryReadStatusTest {
     )
 
     private class FakeMessageDao : MessageDao {
-        private val stored = mutableMapOf<String, MessageEntity>()
+        private val stored = mutableMapOf<Triple<String, String, String>, MessageEntity>()
 
         fun store(message: MessageEntity) {
-            stored[message.id] = message
+            stored[Triple(message.localAccountId, message.folderId, message.id)] = message
         }
 
-        fun getStored(id: String): MessageEntity? = stored[id]
+        fun getStored(id: String): MessageEntity? = stored.values.firstOrNull { it.id == id }
 
         override fun getMessagesByFolder(folderId: String, localAccountId: String): Flow<List<MessageEntity>> =
-            flowOf(stored.values.toList())
+            flowOf(stored.values.filter { it.folderId == folderId && it.localAccountId == localAccountId })
 
         override suspend fun getMessagesByFolderPaged(
             folderId: String,
@@ -185,39 +185,106 @@ class MailRepositoryReadStatusTest {
             .drop(offset)
             .take(limit)
 
+        override suspend fun getMessageIdsByFolder(folderId: String, localAccountId: String): List<String> =
+            stored.values
+                .filter { it.folderId == folderId && it.localAccountId == localAccountId }
+                .map { it.id }
+
+        override suspend fun getMessageIdsByFolderPaged(
+            folderId: String,
+            localAccountId: String,
+            limit: Int,
+            offset: Int
+        ): List<String> = stored.values
+            .filter { it.folderId == folderId && it.localAccountId == localAccountId }
+            .sortedByDescending { it.date }
+            .drop(offset)
+            .take(limit)
+            .map { it.id }
+
         override suspend fun getMessageCountByFolder(folderId: String, localAccountId: String): Int =
             stored.values.count { it.folderId == folderId && it.localAccountId == localAccountId }
 
         override suspend fun getLatestSyncedAtByFolder(folderId: String, localAccountId: String): Long? =
             stored.values.filter { it.folderId == folderId && it.localAccountId == localAccountId }.maxOfOrNull { it.syncedAt }
 
-        override suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity? = stored[messageId]
+        override suspend fun getMessageById(messageId: String, localAccountId: String): MessageEntity? =
+            stored.values.firstOrNull { it.id == messageId && it.localAccountId == localAccountId }
+
+        override suspend fun getMessageInFolder(
+            messageId: String,
+            folderId: String,
+            localAccountId: String
+        ): MessageEntity? = stored[Triple(localAccountId, folderId, messageId)]
 
         override suspend fun insertMessage(message: MessageEntity) {
-            stored[message.id] = message
+            store(message)
         }
 
         override suspend fun insertMessages(messages: List<MessageEntity>) {
-            messages.forEach { stored[it.id] = it }
+            messages.forEach { store(it) }
         }
 
         override suspend fun updateMessage(message: MessageEntity) {
-            stored[message.id] = message
+            store(message)
         }
 
         override suspend fun deleteMessage(message: MessageEntity) {
-            stored.remove(message.id)
+            stored.remove(Triple(message.localAccountId, message.folderId, message.id))
         }
 
-        override suspend fun deleteMessagesByFolder(folderId: String, localAccountId: String) = Unit
+        override suspend fun deleteMessagesByFolder(folderId: String, localAccountId: String) {
+            stored.values.removeAll { it.folderId == folderId && it.localAccountId == localAccountId }
+        }
 
-        override suspend fun deleteMessagesByAccount(localAccountId: String) = Unit
+        override suspend fun deleteMessageById(messageId: String, localAccountId: String) {
+            stored.values.removeAll { it.id == messageId && it.localAccountId == localAccountId }
+        }
+
+        override suspend fun deleteMessagesByIdsChunk(messageIds: List<String>, folderId: String, localAccountId: String) {
+            stored.values.removeAll {
+                it.id in messageIds && it.folderId == folderId && it.localAccountId == localAccountId
+            }
+        }
+
+        override suspend fun deleteMessagesByAccount(localAccountId: String) {
+            stored.values.removeAll { it.localAccountId == localAccountId }
+        }
 
         override suspend fun updateReadStatus(messageId: String, localAccountId: String, isUnread: Boolean) {
-            stored[messageId]?.let { stored[messageId] = it.copy(isUnread = isUnread) }
+            stored.keys
+                .filter { it.third == messageId && it.first == localAccountId }
+                .forEach { key -> stored[key]?.let { stored[key] = it.copy(isUnread = isUnread) } }
         }
 
         override suspend fun updateStarredStatus(messageId: String, localAccountId: String, isStarred: Boolean) = Unit
+
+        override suspend fun searchMessagesFtsByIds(
+            localAccountId: String,
+            messageIds: List<String>,
+            matchQuery: String,
+            senderLike: String?,
+            unreadOnly: Boolean,
+            hasAttachments: Boolean,
+            starredOnly: Boolean,
+            importantOnly: Boolean,
+            dateFromMillis: Long?,
+            limit: Int,
+            offset: Int
+        ): List<MessageEntity> = error("not used")
+
+        override suspend fun searchMessagesFilteredByIds(
+            localAccountId: String,
+            messageIds: List<String>,
+            senderLike: String?,
+            unreadOnly: Boolean,
+            hasAttachments: Boolean,
+            starredOnly: Boolean,
+            importantOnly: Boolean,
+            dateFromMillis: Long?,
+            limit: Int,
+            offset: Int
+        ): List<MessageEntity> = error("not used")
 
         override suspend fun searchMessagesFts(
             localAccountId: String,

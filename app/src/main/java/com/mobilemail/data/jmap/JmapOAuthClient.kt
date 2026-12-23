@@ -478,7 +478,7 @@ class JmapOAuthClient(
 
         return JmapEmail(
             id = json.getString("id"),
-            threadId = json.getString("threadId"),
+            threadId = json.optStringOrNull("threadId").orEmpty(),
             mailboxIds = json.optJSONObject("mailboxIds")?.let { obj ->
                 val map = mutableMapOf<String, Boolean>()
                 obj.keys().forEach { key -> map[key] = obj.getBoolean(key) }
@@ -490,7 +490,7 @@ class JmapOAuthClient(
                 map
             },
             size = json.optLong("size", 0),
-            receivedAt = json.getString("receivedAt"),
+            receivedAt = json.optStringOrNull("receivedAt").orEmpty(),
             hasAttachment = json.optBoolean("hasAttachment", false),
             preview = json.optStringOrNull("preview"),
             subject = subject,

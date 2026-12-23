@@ -25,7 +25,7 @@ import java.io.File
 
 @Database(
     entities = [MessageEntity::class, MessageFtsEntity::class, FolderEntity::class, PendingOperationEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 @TypeConverters(DateConverter::class, FolderRoleConverter::class)
@@ -109,12 +109,30 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
 
+        /**
+         * Moves the folder membership into the primary key of cached messages.
+         *
+         * A message belongs to every folder listed in its JMAP mailboxIds, so one row per
+         * (account, folder, message) keeps a sync of one folder from overwriting another.
+         */
+        internal val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                migrateMessagesToFolderMembershipKey(db)
+                db.execSQL("DROP TRIGGER IF EXISTS messages_ai")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_au")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_ad")
+                rebuildMessageFtsIndex(db)
+                createMessageFtsTriggers(db)
+            }
+        }
+
         internal fun migrations(legacyAccountOwners: () -> Map<String, String>): Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
-            migration5To6(legacyAccountOwners)
+            migration5To6(legacyAccountOwners),
+            MIGRATION_6_7
         )
 
         fun getInstance(context: Context): AppDatabase {
@@ -267,6 +285,57 @@ abstract class AppDatabase : RoomDatabase() {
                     messages.textBody, messages.htmlBody, messages.syncedAt
                 FROM messages
                 JOIN legacy_account_identity AS identity ON identity.accountId = messages.accountId
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE messages")
+            db.execSQL("ALTER TABLE messages_new RENAME TO messages")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_localAccountId_folderId_date ON messages(localAccountId, folderId, date)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_localAccountId ON messages(localAccountId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_folderId ON messages(folderId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_date ON messages(date)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_localAccountId_threadId ON messages(localAccountId, threadId)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_localAccountId_fromEmail ON messages(localAccountId, fromEmail)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_syncedAt ON messages(syncedAt)")
+        }
+
+        private fun migrateMessagesToFolderMembershipKey(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS messages_new (
+                    localAccountId TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    threadId TEXT NOT NULL,
+                    folderId TEXT NOT NULL,
+                    accountId TEXT NOT NULL,
+                    fromName TEXT,
+                    fromEmail TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    snippet TEXT NOT NULL,
+                    date INTEGER NOT NULL,
+                    isUnread INTEGER NOT NULL,
+                    isStarred INTEGER NOT NULL,
+                    isImportant INTEGER NOT NULL,
+                    hasAttachments INTEGER NOT NULL,
+                    size INTEGER NOT NULL,
+                    textBody TEXT,
+                    htmlBody TEXT,
+                    syncedAt INTEGER NOT NULL,
+                    PRIMARY KEY(localAccountId, folderId, id)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT OR REPLACE INTO messages_new(
+                    localAccountId, id, threadId, folderId, accountId, fromName, fromEmail,
+                    subject, snippet, date, isUnread, isStarred, isImportant, hasAttachments,
+                    size, textBody, htmlBody, syncedAt
+                )
+                SELECT
+                    localAccountId, id, threadId, folderId, accountId, fromName, fromEmail,
+                    subject, snippet, date, isUnread, isStarred, isImportant, hasAttachments,
+                    size, textBody, htmlBody, syncedAt
+                FROM messages
                 """.trimIndent()
             )
             db.execSQL("DROP TABLE messages")
@@ -446,7 +515,7 @@ abstract class AppDatabase : RoomDatabase() {
                 """
                 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
                     DELETE FROM messages_fts
-                    WHERE messageId = new.id AND localAccountId = new.localAccountId;
+                    WHERE messageId = new.id AND localAccountId = new.localAccountId AND folderId = new.folderId;
                     INSERT INTO messages_fts(
                         messageId, localAccountId, accountId, folderId, fromName, fromEmail,
                         subject, snippet, textBody, htmlBody
@@ -462,7 +531,7 @@ abstract class AppDatabase : RoomDatabase() {
                 """
                 CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
                     DELETE FROM messages_fts
-                    WHERE messageId = old.id AND localAccountId = old.localAccountId;
+                    WHERE messageId = old.id AND localAccountId = old.localAccountId AND folderId = old.folderId;
                     INSERT INTO messages_fts(
                         messageId, localAccountId, accountId, folderId, fromName, fromEmail,
                         subject, snippet, textBody, htmlBody
@@ -478,7 +547,7 @@ abstract class AppDatabase : RoomDatabase() {
                 """
                 CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
                     DELETE FROM messages_fts
-                    WHERE messageId = old.id AND localAccountId = old.localAccountId;
+                    WHERE messageId = old.id AND localAccountId = old.localAccountId AND folderId = old.folderId;
                 END
                 """.trimIndent()
             )

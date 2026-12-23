@@ -23,6 +23,7 @@ import com.mobilemail.ui.common.SnackbarDuration
 import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.ErrorMapper
+import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.common.Result
 import kotlinx.coroutines.Job
@@ -119,7 +120,11 @@ class MessagesViewModel(
                     pendingOperationDao = database?.pendingOperationDao(),
                     localAccountId = LocalAccountIdentity.of(server, email)
                 )
-                messageActionsRepository = MessageActionsRepository(jmapClient)
+                messageActionsRepository = MessageActionsRepository(
+                    jmapClient = jmapClient,
+                    messageDao = database?.messageDao(),
+                    localAccountId = LocalAccountIdentity.of(server, email)
+                )
             } catch (e: Exception) {
                 android.util.Log.e("MessagesViewModel", "Ошибка инициализации клиента", e)
                 _uiState.value = _uiState.value.copy(
@@ -199,11 +204,9 @@ class MessagesViewModel(
                     )
                 },
                 onSuccess = { newMessages ->
-                    val updatedMessages = if (reset) {
-                        newMessages
-                    } else {
-                        currentState.messages + newMessages
-                    }
+                    val updatedMessages = mergeMessagePages(
+                        if (reset) newMessages else currentState.messages + newMessages
+                    )
                     val hasMore = newMessages.size >= 50
                     val newPosition = position + newMessages.size
                     
@@ -399,12 +402,14 @@ class MessagesViewModel(
         val hiddenIds = currentState.hiddenMessageIds
         val readStatusOverrides = currentState.readStatusOverrides
         _uiState.value = _uiState.value.copy(
-            messages = messages
-                .filterNot { it.id in hiddenIds }
-                .map { message ->
-                    val isUnread = readStatusOverrides[message.id]
-                    if (isUnread == null) message else message.copy(flags = message.flags.copy(unread = isUnread))
-                }
+            messages = mergeMessagePages(
+                messages
+                    .filterNot { it.id in hiddenIds }
+                    .map { message ->
+                        val isUnread = readStatusOverrides[message.id]
+                        if (isUnread == null) message else message.copy(flags = message.flags.copy(unread = isUnread))
+                    }
+            )
         )
     }
 

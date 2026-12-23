@@ -3,11 +3,16 @@ package com.mobilemail.data.repository
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
+import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.dao.MessageDao
+import com.mobilemail.data.local.entity.MessageEntity
+import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.model.EmailAddress
 import com.mobilemail.data.model.MessageFlags
 import com.mobilemail.data.model.MessageListItem
 import com.mobilemail.data.repository.Mappers.toMessageListItem
+import com.mobilemail.data.sync.PendingLocalActions
+import com.mobilemail.data.sync.PendingLocalActionsQueue
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.repository.DateRange
 import com.mobilemail.domain.repository.ISearchRepository
@@ -15,6 +20,8 @@ import com.mobilemail.domain.repository.SearchQuery
 import java.time.Instant
 import java.util.Date
 import com.mobilemail.domain.model.MessageListItem as DomainMessageListItem
+
+private const val MOVED_SEARCH_CHUNK_SIZE = 500
 
 data class SearchPage(
     val items: List<DomainMessageListItem>,
@@ -25,7 +32,8 @@ data class SearchPage(
 class SearchRepository(
     private val jmapClient: JmapApi,
     private val messageDao: MessageDao? = null,
-    private val cachedLocalAccountId: String? = null
+    private val cachedLocalAccountId: String? = null,
+    private val pendingOperationDao: PendingOperationDao? = null
 ) : ISearchRepository {
 
     suspend fun searchMessagesPage(
@@ -86,6 +94,7 @@ class SearchRepository(
         val dao = messageDao ?: return null
         val localAccountId = cachedLocalAccountId ?: return null
         return runCatchingSuspend {
+            val pendingActions = pendingLocalActions()
             val matchQuery = searchQuery.query.toFtsMatchQuery()
             val dateFromMillis = dateRangeStartMillis(searchQuery.dateRange)
             val senderLike = searchQuery.senderQuery
@@ -93,41 +102,198 @@ class SearchRepository(
                 .lowercase()
                 .takeIf { it.isNotBlank() }
                 ?.let { "%$it%" }
-            val items = if (matchQuery == null) {
-                dao.searchMessagesFiltered(
-                    localAccountId = localAccountId,
-                    folderId = searchQuery.folderId,
-                    senderLike = senderLike,
-                    unreadOnly = searchQuery.unreadOnly,
-                    hasAttachments = searchQuery.hasAttachments,
-                    starredOnly = searchQuery.starredOnly,
-                    importantOnly = searchQuery.importantOnly,
-                    dateFromMillis = dateFromMillis,
-                    limit = limit,
-                    offset = position
-                )
+            val unreadOnly = searchQuery.unreadOnly && pendingActions.readStatusOverrides.isEmpty()
+            val starredOnly = searchQuery.starredOnly && pendingActions.starredOverrides.isEmpty()
+            val items = fetchCachedSearchEntities(
+                dao = dao,
+                localAccountId = localAccountId,
+                searchQuery = searchQuery,
+                matchQuery = matchQuery,
+                senderLike = senderLike,
+                unreadOnly = unreadOnly,
+                starredOnly = starredOnly,
+                dateFromMillis = dateFromMillis,
+                position = position,
+                limit = limit
+            )
+
+            val folderId = searchQuery.folderId
+            val baseItems = items.mapNotNull { entity ->
+                val item = entity.toMessageListItem()
+                val actioned = if (folderId != null) {
+                    pendingActions.applyTo(item, folderId)
+                } else if (item.id in pendingActions.deletedMessageIds) {
+                    null
+                } else {
+                    pendingActions.applyFlags(item)
+                }
+                actioned?.takeIf { matchesEffectiveFilters(it, searchQuery) }
+            }.distinctBy { it.id }
+            val movedOnFirstPage = if (folderId != null) {
+                pendingMovedIdsForFirstPage(dao, localAccountId, folderId, pendingActions)
             } else {
-                dao.searchMessagesFts(
+                emptySet()
+            }
+            val effective = if (folderId != null && position > 0) {
+                baseItems.filterNot { it.id in movedOnFirstPage }
+            } else {
+                baseItems
+            }.toMutableList()
+
+            if (folderId != null && position == 0 && movedOnFirstPage.isNotEmpty()) {
+                appendPendingMovedResults(
+                    dao = dao,
                     localAccountId = localAccountId,
+                    searchQuery = searchQuery,
                     matchQuery = matchQuery,
-                    folderId = searchQuery.folderId,
                     senderLike = senderLike,
-                    unreadOnly = searchQuery.unreadOnly,
-                    hasAttachments = searchQuery.hasAttachments,
-                    starredOnly = searchQuery.starredOnly,
-                    importantOnly = searchQuery.importantOnly,
+                    unreadOnly = unreadOnly,
+                    starredOnly = starredOnly,
                     dateFromMillis = dateFromMillis,
-                    limit = limit,
-                    offset = position
+                    movedIds = movedOnFirstPage,
+                    pendingActions = pendingActions,
+                    target = effective
                 )
             }
 
             SearchPage(
-                items = items.map { it.toMessageListItem().toDomain() },
+                items = effective.map { it.toDomain() },
                 nextPosition = (position + items.size).takeIf { items.size >= limit },
                 hasMore = items.size >= limit
             )
         }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun fetchCachedSearchEntities(
+        dao: MessageDao,
+        localAccountId: String,
+        searchQuery: SearchQuery,
+        matchQuery: String?,
+        senderLike: String?,
+        unreadOnly: Boolean,
+        starredOnly: Boolean,
+        dateFromMillis: Long?,
+        position: Int,
+        limit: Int
+    ): List<MessageEntity> = if (matchQuery == null) {
+        dao.searchMessagesFiltered(
+            localAccountId = localAccountId,
+            folderId = searchQuery.folderId,
+            senderLike = senderLike,
+            unreadOnly = unreadOnly,
+            hasAttachments = searchQuery.hasAttachments,
+            starredOnly = starredOnly,
+            importantOnly = searchQuery.importantOnly,
+            dateFromMillis = dateFromMillis,
+            limit = limit,
+            offset = position
+        )
+    } else {
+        dao.searchMessagesFts(
+            localAccountId = localAccountId,
+            matchQuery = matchQuery,
+            folderId = searchQuery.folderId,
+            senderLike = senderLike,
+            unreadOnly = unreadOnly,
+            hasAttachments = searchQuery.hasAttachments,
+            starredOnly = starredOnly,
+            importantOnly = searchQuery.importantOnly,
+            dateFromMillis = dateFromMillis,
+            limit = limit,
+            offset = position
+        )
+    }
+
+    private suspend fun pendingLocalActions(): PendingLocalActions =
+        try {
+            val account = cachedLocalAccountId
+            val operations = pendingOperationDao?.getAll().orEmpty().filter {
+                LocalAccountIdentity.of(it.server, it.email) == account
+            }
+            PendingLocalActionsQueue.from(operations)
+        } catch (e: Exception) {
+            PendingLocalActions()
+        }
+
+    private fun matchesEffectiveFilters(item: MessageListItem, searchQuery: SearchQuery): Boolean =
+        (!searchQuery.unreadOnly || item.flags.unread) &&
+            (!searchQuery.starredOnly || item.flags.starred) &&
+            (!searchQuery.importantOnly || item.flags.important) &&
+            matchesSender(item, searchQuery.senderQuery) &&
+            matchesDateRange(item.date, searchQuery.dateRange)
+
+    private suspend fun pendingMovedIdsForFirstPage(
+        dao: MessageDao,
+        localAccountId: String,
+        folderId: String,
+        pendingActions: PendingLocalActions
+    ): Set<String> = pendingActions.movedInto(folderId).mapNotNull { move ->
+        if (dao.getMessageInFolder(move.messageId, folderId, localAccountId) != null) {
+            return@mapNotNull null
+        }
+        if (dao.getMessageById(move.messageId, localAccountId) == null) {
+            return@mapNotNull null
+        }
+        move.messageId
+    }.toSet()
+
+    @Suppress("LongParameterList")
+    private suspend fun appendPendingMovedResults(
+        dao: MessageDao,
+        localAccountId: String,
+        searchQuery: SearchQuery,
+        matchQuery: String?,
+        senderLike: String?,
+        unreadOnly: Boolean,
+        starredOnly: Boolean,
+        dateFromMillis: Long?,
+        movedIds: Set<String>,
+        pendingActions: PendingLocalActions,
+        target: MutableList<MessageListItem>
+    ) {
+        val presentIds = target.mapTo(mutableSetOf()) { it.id }
+        val entities = mutableListOf<MessageEntity>()
+        movedIds.chunked(MOVED_SEARCH_CHUNK_SIZE).forEach { chunk ->
+            val chunkEntities = if (matchQuery == null) {
+                dao.searchMessagesFilteredByIds(
+                    localAccountId = localAccountId,
+                    messageIds = chunk,
+                    senderLike = senderLike,
+                    unreadOnly = unreadOnly,
+                    hasAttachments = searchQuery.hasAttachments,
+                    starredOnly = starredOnly,
+                    importantOnly = searchQuery.importantOnly,
+                    dateFromMillis = dateFromMillis,
+                    limit = chunk.size,
+                    offset = 0
+                )
+            } else {
+                dao.searchMessagesFtsByIds(
+                    localAccountId = localAccountId,
+                    messageIds = chunk,
+                    matchQuery = matchQuery,
+                    senderLike = senderLike,
+                    unreadOnly = unreadOnly,
+                    hasAttachments = searchQuery.hasAttachments,
+                    starredOnly = starredOnly,
+                    importantOnly = searchQuery.importantOnly,
+                    dateFromMillis = dateFromMillis,
+                    limit = chunk.size,
+                    offset = 0
+                )
+            }
+            entities += chunkEntities
+        }
+        entities.distinctBy { it.id }.forEach { entity ->
+            if (entity.id in presentIds) return@forEach
+            val item = pendingActions.applyFlags(entity.toMessageListItem())
+            if (matchesEffectiveFilters(item, searchQuery)) {
+                presentIds += entity.id
+                target += item
+            }
+        }
+        target.sortByDescending { it.date }
     }
 
     private fun buildFilter(searchQuery: SearchQuery): Map<String, Any>? {

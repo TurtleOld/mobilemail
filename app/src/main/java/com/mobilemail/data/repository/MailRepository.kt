@@ -8,10 +8,13 @@ import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.local.dao.FolderDao
 import com.mobilemail.data.local.dao.MessageDao
 import com.mobilemail.data.local.dao.PendingOperationDao
+import com.mobilemail.data.local.LocalAccountIdentity
+import com.mobilemail.data.local.entity.MessageEntity
 import com.mobilemail.data.model.Folder
 import com.mobilemail.data.model.MessageDetail
 import com.mobilemail.data.model.MessageListItem
-import com.mobilemail.data.sync.PendingReadStatusQueue
+import com.mobilemail.data.sync.PendingLocalActions
+import com.mobilemail.data.sync.PendingLocalActionsQueue
 import com.mobilemail.domain.model.Account as DomainAccount
 import com.mobilemail.data.repository.Mappers.toDomainAccount
 import com.mobilemail.data.repository.Mappers.toFolder
@@ -81,14 +84,6 @@ class MailRepository(
         forceRefresh: Boolean = false
     ): Result<MessagePage> = runCatchingSuspend {
         Log.d("MailRepository", "Загрузка писем для папки: $folderId")
-        val session = client.getSession()
-        val accountId = session.primaryAccounts?.mail
-            ?: session.accounts.keys.firstOrNull()
-
-        if (accountId == null) {
-            error("AccountId не найден")
-        }
-
         val cachedMessages = localAccountId?.let {
             messageDao?.getMessagesByFolderPaged(folderId, it, limit, position)
         }
@@ -97,55 +92,74 @@ class MailRepository(
             messageDao?.getLatestSyncedAtByFolder(folderId, it)
         }
         val isCacheFresh = latestCachedSync != null && (System.currentTimeMillis() - latestCachedSync) <= cacheTtlMillis
-        val pendingReadStatus = pendingReadStatusOverrides()
+        val pendingActions = pendingLocalActions()
 
         try {
+            val session = client.getSession()
+            val accountId = session.primaryAccounts?.mail
+                ?: session.accounts.keys.firstOrNull()
+            if (accountId == null) {
+                error("AccountId не найден")
+            }
+
             val queryResult = fetchEmailQuery(folderId, accountId, position, limit)
 
             if (queryResult.ids.isEmpty()) {
-                return@runCatchingSuspend handleEmptyPage(folderId, position, queryResult.queryState)
+                val emptyPage = handleEmptyPage(folderId, position, queryResult.queryState)
+                val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
+                val movedItems = applyPendingActions(
+                    emptyList(), folderId, pendingActions, position == 0, movedOnFirstPage
+                ).map { it.toDomain() }
+                return@runCatchingSuspend emptyPage.copy(items = movedItems)
             }
 
             val cachedQueryState = folderMetadata?.queryState
             if (shouldReturnCache(forceRefresh, position, cachedMessages, cachedQueryState, queryResult.queryState, isCacheFresh)) {
-                return@runCatchingSuspend MessagePage(
-                    items = cachedMessages!!.map { it.toMessageListItem() }
-                        .withReadStatusOverrides(pendingReadStatus)
-                        .map { it.toDomain() },
-                    nextPosition = cachedMessages.size.takeIf { queryResult.ids.size >= limit },
-                    hasMore = queryResult.ids.size >= limit,
+                return@runCatchingSuspend buildCachedPage(
+                    folderId = folderId,
+                    position = position,
+                    limit = limit,
+                    cachedMessages = cachedMessages!!,
                     queryState = queryResult.queryState,
-                    fromCache = true
+                    pendingActions = pendingActions,
+                    serverPageSize = queryResult.ids.size
                 )
             }
 
             val emails = fetchEmailDetails(folderId, accountId, queryResult.ids)
             val serverMessages = emails.map { it.toMessageListItem(::parseAttachments) }
-            persistEmailsToRoom(serverMessages, folderId, accountId, queryResult.queryState)
-            val result = serverMessages.withReadStatusOverrides(pendingReadStatus)
+            val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
+            persistEmailsToRoom(
+                result = serverMessages,
+                folderId = folderId,
+                accountId = accountId,
+                queryState = queryResult.queryState,
+                queriedIds = queryResult.ids
+            )
+            val result = applyPendingActions(
+                serverMessages, folderId, pendingActions, position == 0, movedOnFirstPage
+            )
 
+            val hasMore = queryResult.ids.size >= limit
             Log.d("MailRepository", "Обработано писем: ${result.size}")
             MessagePage(
                 items = result.map { it.toDomain() },
-                nextPosition = (position + result.size).takeIf { result.size >= limit },
-                hasMore = result.size >= limit,
+                nextPosition = (position + queryResult.ids.size).takeIf { hasMore },
+                hasMore = hasMore,
                 queryState = queryResult.queryState,
                 fromCache = false
             )
         } catch (e: Exception) {
             Log.e("MailRepository", "Ошибка загрузки писем", e)
-            if (cachedMessages != null && cachedMessages.isNotEmpty()) {
-                Log.d("MailRepository", "Возвращаем кэшированные письма из-за ошибки сети")
-                return@runCatchingSuspend MessagePage(
-                    items = cachedMessages.map { it.toMessageListItem() }
-                        .withReadStatusOverrides(pendingReadStatus)
-                        .map { it.toDomain() },
-                    nextPosition = (position + cachedMessages.size).takeIf { cachedMessages.size >= limit },
-                    hasMore = cachedMessages.size >= limit,
-                    queryState = folderMetadata?.queryState,
-                    fromCache = true
-                )
-            }
+            val fallback = cachedFallbackPage(
+                folderId = folderId,
+                position = position,
+                limit = limit,
+                cachedMessages = cachedMessages,
+                queryState = folderMetadata?.queryState,
+                pendingActions = pendingActions
+            )
+            if (fallback != null) return@runCatchingSuspend fallback
             throw e
         }
     }.onError { e ->
@@ -216,36 +230,119 @@ class MailRepository(
         ).also { Log.d("MailRepository", "Получено писем для обработки: ${it.size}") }
     }
 
-    /**
-     * Applies the unread flag requested by unfinished local operations.
-     *
-     * Server data stays authoritative for every other message; a local intent only masks it
-     * while the offline queue can still deliver or reject it.
-     */
-    private fun List<MessageListItem>.withReadStatusOverrides(
-        pendingReadStatus: Map<String, Boolean>
-    ): List<MessageListItem> = map { item ->
-        pendingReadStatus[item.id]?.let { unread ->
-            item.copy(flags = item.flags.copy(unread = unread))
-        } ?: item
+    private suspend fun buildCachedPage(
+        folderId: String,
+        position: Int,
+        limit: Int,
+        cachedMessages: List<MessageEntity>,
+        queryState: String?,
+        pendingActions: PendingLocalActions,
+        serverPageSize: Int
+    ): MessagePage {
+        val items = cachedMessages.map { it.toMessageListItem() }
+        val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
+        val effective = applyPendingActions(
+            items, folderId, pendingActions, position == 0, movedOnFirstPage
+        )
+        val hasMore = serverPageSize >= limit
+        return MessagePage(
+            items = effective.map { it.toDomain() },
+            nextPosition = cachedMessages.size.takeIf { hasMore },
+            hasMore = hasMore,
+            queryState = queryState,
+            fromCache = true
+        )
     }
 
-    private suspend fun pendingReadStatusOverrides(): Map<String, Boolean> =
-        try {
-            val operations = pendingOperationDao?.getActiveReadStatusOperations().orEmpty().filter {
-                com.mobilemail.data.local.LocalAccountIdentity.of(it.server, it.email) == localAccountId
+    private suspend fun cachedFallbackPage(
+        folderId: String,
+        position: Int,
+        limit: Int,
+        cachedMessages: List<MessageEntity>?,
+        queryState: String?,
+        pendingActions: PendingLocalActions
+    ): MessagePage? {
+        val cached = cachedMessages ?: return null
+        val items = cached.map { it.toMessageListItem() }
+        val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
+        val effective = applyPendingActions(
+            items, folderId, pendingActions, position == 0, movedOnFirstPage
+        )
+        if (cached.isEmpty() && effective.isEmpty()) return null
+        Log.d("MailRepository", "Возвращаем кэшированные письма из-за ошибки сети")
+        return MessagePage(
+            items = effective.map { it.toDomain() },
+            nextPosition = (position + cached.size).takeIf { cached.size >= limit },
+            hasMore = cached.size >= limit,
+            queryState = queryState,
+            fromCache = true
+        )
+    }
+
+    private suspend fun pendingMovedIdsForFirstPage(
+        folderId: String,
+        pendingActions: PendingLocalActions
+    ): Set<String> {
+        val account = localAccountId ?: return emptySet()
+        return pendingActions.movedInto(folderId).mapNotNull { move ->
+            if (messageDao?.getMessageInFolder(move.messageId, folderId, account) != null) {
+                return@mapNotNull null
             }
-            PendingReadStatusQueue.unreadOverrides(operations)
+            if (messageDao?.getMessageById(move.messageId, account) == null) {
+                return@mapNotNull null
+            }
+            move.messageId
+        }.toSet()
+    }
+
+    private suspend fun applyPendingActions(
+        items: List<MessageListItem>,
+        folderId: String,
+        pendingActions: PendingLocalActions,
+        includeMoved: Boolean,
+        movedOnFirstPageIds: Set<String>
+    ): List<MessageListItem> {
+        val result = items.mapNotNull { pendingActions.applyTo(it, folderId) }.distinctBy { it.id }
+        if (!includeMoved) {
+            return result.filterNot { it.id in movedOnFirstPageIds }
+        }
+        val mutableResult = result.toMutableList()
+        val account = localAccountId ?: return mutableResult
+        val presentIds = mutableResult.mapTo(mutableSetOf()) { it.id }
+        var added = false
+        pendingActions.movedInto(folderId)
+            .filter { it.messageId in movedOnFirstPageIds }
+            .forEach { move ->
+                if (move.messageId in presentIds) return@forEach
+                val cached = messageDao?.getMessageById(move.messageId, account) ?: return@forEach
+                presentIds += cached.id
+                mutableResult += pendingActions.applyFlags(cached.toMessageListItem())
+                added = true
+            }
+        if (added) {
+            mutableResult.sortByDescending { it.date }
+        }
+        return mutableResult
+    }
+
+    private suspend fun pendingLocalActions(): PendingLocalActions =
+        try {
+            val account = localAccountId
+            val operations = pendingOperationDao?.getAll().orEmpty().filter {
+                LocalAccountIdentity.of(it.server, it.email) == account
+            }
+            PendingLocalActionsQueue.from(operations)
         } catch (e: Exception) {
             Log.e("MailRepository", "Не удалось прочитать ожидающие операции очереди", e)
-            emptyMap()
+            PendingLocalActions()
         }
 
     private suspend fun persistEmailsToRoom(
         result: List<MessageListItem>,
         folderId: String,
         accountId: String,
-        queryState: String?
+        queryState: String?,
+        queriedIds: List<String>
     ) {
         val accountKey = localAccountId ?: return
         messageDao?.let { dao ->
@@ -259,6 +356,7 @@ class MailRepository(
                     messagesToSave.add(entity)
                 }
                 dao.insertMessages(messagesToSave)
+                pruneStaleMessages(dao, folderId, accountId, accountKey, queriedIds)
                 trimFolderCache(folderId, accountKey)
                 folderDao?.updateFolderSyncState(folderId, accountKey, queryState, now)
                 Log.d("MailRepository", "Письма сохранены в кэш: ${result.size}")
@@ -266,6 +364,58 @@ class MailRepository(
                 Log.e("MailRepository", "Ошибка сохранения писем в кэш", e)
             }
         }
+    }
+
+    /**
+     * Deletes cached rows of the folder that no longer belong to it on the server.
+     *
+     * Query ids are already authoritative for the loaded page; other cached ids are checked
+     * in batch by requesting their mailboxIds. Rows of later pages that are still in the folder
+     * stay cached, while messages deleted or moved away anywhere in the cached range are removed.
+     */
+    private suspend fun pruneStaleMessages(
+        dao: MessageDao,
+        folderId: String,
+        accountId: String,
+        localAccountId: String,
+        queriedIds: List<String>
+    ) {
+        val cachedIds = dao.getMessageIdsByFolder(folderId, localAccountId)
+        if (cachedIds.isEmpty()) return
+        val knownIds = queriedIds.toSet()
+        val candidates = cachedIds.filterNot { it in knownIds }
+        if (candidates.isEmpty()) return
+        val stillInFolder = try {
+            filterIdsStillInFolder(accountId, folderId, candidates)
+        } catch (e: Exception) {
+            Log.e("MailRepository", "Не удалось проверить принадлежность писем папке", e)
+            return
+        }
+        val staleIds = candidates.filterNot { it in stillInFolder }
+        if (staleIds.isNotEmpty()) {
+            dao.deleteMessagesByIds(staleIds, folderId, localAccountId)
+        }
+    }
+
+    private suspend fun filterIdsStillInFolder(
+        accountId: String,
+        folderId: String,
+        candidateIds: List<String>
+    ): Set<String> {
+        val stillInFolder = mutableSetOf<String>()
+        candidateIds.chunked(MEMBERSHIP_CHECK_CHUNK_SIZE).forEach { chunk ->
+            val emails = client.getEmails(
+                ids = chunk,
+                accountId = accountId,
+                properties = listOf("id", "mailboxIds")
+            )
+            emails.forEach { email ->
+                if (email.mailboxIds[folderId] == true) {
+                    stillInFolder += email.id
+                }
+            }
+        }
+        return stillInFolder
     }
 
     private fun cachedMessage(messageId: String): MessageDetail? =
@@ -276,30 +426,42 @@ class MailRepository(
     }
 
     private suspend fun getMessageData(messageId: String): Result<MessageDetail> {
-        val pendingUnread = pendingReadStatusOverrides()[messageId]
+        val pendingActions = pendingLocalActions()
         val fetched = runCatchingSuspend {
             Log.d("MailRepository", "Загрузка письма: messageId=$messageId")
             val accountId = resolveAccountId()
             val email = fetchSingleEmail(messageId, accountId)
-            buildMessageDetail(email, pendingUnread).also { cacheMessage(it) }
+            buildMessageDetail(email, null).also { cacheMessage(it) }
         }.onError { e ->
             Log.e("MailRepository", "Ошибка загрузки письма messageId=$messageId", e)
         }
 
         return fetched.fold(
-            onSuccess = { Result.Success(it) },
+            onSuccess = { Result.Success(it.applyPendingFlags(pendingActions)) },
             onError = { error ->
                 // Offline fallback: the cached copy is the last server state plus any local intent.
                 val cachedMessage = cachedMessage(messageId)
                     ?: localAccountId?.let { messageDao?.getMessageById(messageId, it)?.toMessageDetail() }
-                cachedMessage?.let { Result.Success(it.withUnreadOverride(pendingUnread)) }
-                    ?: Result.Error(error)
+                cachedMessage?.let {
+                    if (messageId in pendingActions.deletedMessageIds) {
+                        Result.Error(error)
+                    } else {
+                        Result.Success(it.applyPendingFlags(pendingActions))
+                    }
+                } ?: Result.Error(error)
             }
         )
     }
 
-    private fun MessageDetail.withUnreadOverride(unread: Boolean?): MessageDetail =
-        unread?.let { copy(flags = flags.copy(unread = it)) } ?: this
+    private fun MessageDetail.applyPendingFlags(pendingActions: PendingLocalActions): MessageDetail {
+        val unread = pendingActions.readStatusOverrides[id] ?: flags.unread
+        val starred = pendingActions.starredOverrides[id] ?: flags.starred
+        return if (unread == flags.unread && starred == flags.starred) {
+            this
+        } else {
+            copy(flags = flags.copy(unread = unread, starred = starred))
+        }
+    }
 
     private suspend fun resolveAccountId(): String {
         val session = client.getSession()
@@ -367,15 +529,17 @@ class MailRepository(
      * Whether an unfinished local read-status operation currently overrides the server value.
      */
     suspend fun hasPendingReadStatusChange(messageId: String): Boolean =
-        pendingReadStatusOverrides().containsKey(messageId)
+        pendingLocalActions().readStatusOverrides.containsKey(messageId)
 
     private suspend fun trimFolderCache(folderId: String, localAccountId: String, maxMessages: Int = 200) {
         val dao = messageDao ?: return
         val totalCount = dao.getMessageCountByFolder(folderId, localAccountId)
         if (totalCount <= maxMessages) return
-        val messagesToKeep = dao.getMessagesByFolderPaged(folderId, localAccountId, maxMessages, 0).map { it.id }.toSet()
-        val allMessages = dao.getMessagesByFolderPaged(folderId, localAccountId, totalCount, 0)
-        allMessages.filterNot { it.id in messagesToKeep }.forEach { dao.deleteMessage(it) }
+        val messagesToKeep = dao.getMessageIdsByFolderPaged(folderId, localAccountId, maxMessages, 0).toSet()
+        val staleIds = dao.getMessageIdsByFolder(folderId, localAccountId).filterNot { it in messagesToKeep }
+        if (staleIds.isNotEmpty()) {
+            dao.deleteMessagesByIds(staleIds, folderId, localAccountId)
+        }
     }
 
     // IMailRepository
@@ -408,5 +572,6 @@ class MailRepository(
 
     private companion object {
         const val DEFAULT_BODY_CACHE_SIZE = 16
+        const val MEMBERSHIP_CHECK_CHUNK_SIZE = 500
     }
 }
