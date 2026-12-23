@@ -467,6 +467,9 @@ object OfflineQueueManager {
             email = operation.email,
             accountId = operation.accountId
         )
+        val messageDao = runCatching { AppDatabase.getInstance(application).messageDao() }.getOrNull()
+        val localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(operation.server, operation.email)
+        val actionsRepository = MessageActionsRepository(client, messageDao, localAccountId)
 
         return when (operation.type) {
             TYPE_SEND -> OfflineQueueSendExecutor.execute(
@@ -475,41 +478,28 @@ object OfflineQueueManager {
                 fromEmail = operation.email,
                 onBeforeSubmission = onBeforeSubmission
             )
-            TYPE_DELETE -> executeDelete(client, operation.payload)
-            TYPE_MOVE -> executeMove(client, operation.payload)
-            TYPE_MARK_READ -> executeMarkRead(client, operation.payload)
-                .also { result ->
-                    if (result is Result.Success) {
-                        // Keep the cache in step with a status the server has just accepted.
-                        runCatching {
-                            val json = JSONObject(operation.payload)
-                            AppDatabase.getInstance(application).messageDao().updateReadStatus(
-                                messageId = json.getString("messageId"),
-                                localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(operation.server, operation.email),
-                                isUnread = !json.getBoolean("isRead")
-                            )
-                        }
-                    }
-                }
-            TYPE_TOGGLE_STAR -> executeToggleStar(client, operation.payload)
+            TYPE_DELETE -> executeDelete(actionsRepository, operation.payload)
+            TYPE_MOVE -> executeMove(actionsRepository, operation.payload)
+            TYPE_MARK_READ -> executeMarkRead(actionsRepository, operation.payload)
+            TYPE_TOGGLE_STAR -> executeToggleStar(actionsRepository, operation.payload)
             else -> Result.Error(IllegalArgumentException("Unsupported queue op: ${operation.type}"))
         }
     }
 
     private suspend fun executeDelete(
-        client: com.mobilemail.data.jmap.JmapApi,
+        actionsRepository: MessageActionsRepository,
         payload: String
     ): Result<Unit> {
         val json = JSONObject(payload)
-        return MessageActionsRepository(client).deleteMessage(json.getString("messageId")).mapUnit()
+        return actionsRepository.deleteMessage(json.getString("messageId")).mapUnit()
     }
 
     private suspend fun executeMove(
-        client: com.mobilemail.data.jmap.JmapApi,
+        actionsRepository: MessageActionsRepository,
         payload: String
     ): Result<Unit> {
         val json = JSONObject(payload)
-        return MessageActionsRepository(client).moveMessage(
+        return actionsRepository.moveMessage(
             messageId = json.getString("messageId"),
             fromMailboxId = json.getString("fromMailboxId"),
             toMailboxId = json.getString("toMailboxId")
@@ -517,21 +507,21 @@ object OfflineQueueManager {
     }
 
     private suspend fun executeMarkRead(
-        client: com.mobilemail.data.jmap.JmapApi,
+        actionsRepository: MessageActionsRepository,
         payload: String
     ): Result<Unit> {
         val json = JSONObject(payload)
-        return MessageActionsRepository(client)
+        return actionsRepository
             .markAsRead(json.getString("messageId"), json.getBoolean("isRead"))
             .mapUnit()
     }
 
     private suspend fun executeToggleStar(
-        client: com.mobilemail.data.jmap.JmapApi,
+        actionsRepository: MessageActionsRepository,
         payload: String
     ): Result<Unit> {
         val json = JSONObject(payload)
-        return MessageActionsRepository(client)
+        return actionsRepository
             .toggleStarred(json.getString("messageId"), json.getBoolean("isStarred"))
             .mapUnit()
     }

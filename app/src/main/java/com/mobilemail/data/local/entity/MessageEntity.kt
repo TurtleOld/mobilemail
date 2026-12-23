@@ -8,7 +8,7 @@ import java.util.Date
 
 @Entity(
     tableName = "messages",
-    primaryKeys = ["localAccountId", "id"],
+    primaryKeys = ["localAccountId", "folderId", "id"],
     indices = [
         Index(value = ["localAccountId", "folderId", "date"]),
         Index(value = ["localAccountId"]),

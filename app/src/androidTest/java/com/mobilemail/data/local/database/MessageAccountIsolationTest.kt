@@ -87,6 +87,56 @@ class MessageAccountIsolationTest {
     }
 
     @Test
+    fun `global cached search returns one row per message across folders`() = runBlocking {
+        val messageDao = database.messageDao()
+        messageDao.insertMessage(message(firstAccountKey, subject = "invoice inbox", folderId = FOLDER_ID))
+        messageDao.insertMessage(message(firstAccountKey, subject = "invoice archive", folderId = "archive"))
+
+        val fts = messageDao.searchMessagesFts(
+            localAccountId = firstAccountKey,
+            matchQuery = "invoice*",
+            folderId = null,
+            senderLike = null,
+            unreadOnly = false,
+            hasAttachments = false,
+            starredOnly = false,
+            importantOnly = false,
+            dateFromMillis = null,
+            limit = 50,
+            offset = 0
+        )
+        val filtered = messageDao.searchMessagesFiltered(
+            localAccountId = firstAccountKey,
+            folderId = null,
+            senderLike = null,
+            unreadOnly = false,
+            hasAttachments = false,
+            starredOnly = false,
+            importantOnly = false,
+            dateFromMillis = null,
+            limit = 50,
+            offset = 0
+        )
+
+        assertEquals(1, fts.size)
+        assertEquals(1, filtered.size)
+    }
+
+    @Test
+    fun `moving cached message between folders keeps one copy`() = runBlocking {
+        val messageDao = database.messageDao()
+        messageDao.insertMessage(message(firstAccountKey, subject = "move me"))
+
+        messageDao.moveCachedMessage(MESSAGE_ID, FOLDER_ID, "archive", firstAccountKey)
+
+        assertNull(messageDao.getMessageInFolder(MESSAGE_ID, FOLDER_ID, firstAccountKey))
+        assertEquals(
+            "move me",
+            messageDao.getMessageInFolder(MESSAGE_ID, "archive", firstAccountKey)?.subject
+        )
+    }
+
+    @Test
     fun `accounts on different servers keep the same server ids`() = runBlocking {
         val otherServerKey = LocalAccountIdentity.of("https://mail.other.example", "first@example.com")
         val messageDao = database.messageDao()

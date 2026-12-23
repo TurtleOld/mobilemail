@@ -380,7 +380,12 @@ fun AppNavGraph(
                     } else {
                         val detailViewModel: MessageDetailViewModel = viewModel(
                             key = "embedded_message_${server}_${email}_${accountId}_$selectedMessageId",
-                            factory = MessageDetailViewModelFactory(application, SavedSession(server, email, accountId), selectedMessageId)
+                            factory = MessageDetailViewModelFactory(
+                                application,
+                                SavedSession(server, email, accountId),
+                                selectedMessageId,
+                                database
+                            )
                         )
                         val bridgeCoordinator = remember(viewModel) {
                             MessageListBridgeCoordinator(
@@ -598,7 +603,7 @@ fun AppNavGraph(
             val accountId = routeArgs.accountId
             val messageId = routeArgs.messageId
             val viewModel: MessageDetailViewModel = viewModel(
-                factory = MessageDetailViewModelFactory(application, SavedSession(server, email, accountId), messageId)
+                factory = MessageDetailViewModelFactory(application, SavedSession(server, email, accountId), messageId, database)
             )
 
             val messagesViewModelContext = remember(server, email, accountId) {

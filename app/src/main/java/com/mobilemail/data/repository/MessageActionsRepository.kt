@@ -3,10 +3,13 @@ package com.mobilemail.data.repository
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
+import com.mobilemail.data.local.dao.MessageDao
 import com.mobilemail.domain.repository.IMessageActionsRepository
 
 class MessageActionsRepository(
-    private val jmapClient: JmapApi
+    private val jmapClient: JmapApi,
+    private val messageDao: MessageDao? = null,
+    private val localAccountId: String? = null
 ) : IMessageActionsRepository {
     private fun requireSuccess(success: Boolean, actionName: String): Boolean {
         check(success) { "JMAP operation failed: $actionName" }
@@ -19,10 +22,12 @@ class MessageActionsRepository(
             ?: session.accounts.keys.firstOrNull()
             ?: error("AccountId не найден")
 
-        requireSuccess(
+        val success = requireSuccess(
             success = jmapClient.updateEmailKeywords(messageId, keywords, accountId),
             actionName = "update keywords for $messageId"
         )
+        applyKeywordCache(messageId, keywords)
+        success
     }
 
     override suspend fun markAsRead(messageId: String, isRead: Boolean): Result<Boolean> = runCatchingSuspend {
@@ -39,10 +44,12 @@ class MessageActionsRepository(
             ?: session.accounts.keys.firstOrNull()
             ?: error("AccountId не найден")
         
-        requireSuccess(
+        val success = requireSuccess(
             success = jmapClient.deleteEmail(messageId, accountId),
             actionName = "delete message $messageId"
         )
+        deleteCachedMessage(messageId)
+        success
     }
     
     override suspend fun moveMessage(
@@ -55,9 +62,46 @@ class MessageActionsRepository(
             ?: session.accounts.keys.firstOrNull()
             ?: error("AccountId не найден")
         
-        requireSuccess(
+        val success = requireSuccess(
             success = jmapClient.moveEmail(messageId, fromMailboxId, toMailboxId, accountId),
             actionName = "move message $messageId"
         )
+        moveCachedMessage(messageId, fromMailboxId, toMailboxId)
+        success
     }
+
+    private suspend fun applyKeywordCache(messageId: String, keywords: Map<String, Boolean>) {
+        val dao = messageDao ?: return
+        val account = localAccountId ?: return
+        runCatching { dao.applyKeywordCache(messageId, account, keywords) }
+    }
+
+    private suspend fun deleteCachedMessage(messageId: String) {
+        val dao = messageDao ?: return
+        val account = localAccountId ?: return
+        runCatching { dao.deleteCachedMessage(messageId, account) }
+    }
+
+    private suspend fun moveCachedMessage(
+        messageId: String,
+        fromMailboxId: String,
+        toMailboxId: String
+    ) {
+        val dao = messageDao ?: return
+        val account = localAccountId ?: return
+        runCatching { dao.moveCachedMessage(messageId, fromMailboxId, toMailboxId, account) }
+    }
+}
+
+internal suspend fun MessageDao.applyKeywordCache(
+    messageId: String,
+    localAccountId: String,
+    keywords: Map<String, Boolean>
+) {
+    keywords["\$seen"]?.let { isRead -> updateReadStatus(messageId, localAccountId, isUnread = !isRead) }
+    keywords["\$flagged"]?.let { isStarred -> updateStarredStatus(messageId, localAccountId, isStarred) }
+}
+
+internal suspend fun MessageDao.deleteCachedMessage(messageId: String, localAccountId: String) {
+    deleteMessageById(messageId, localAccountId)
 }

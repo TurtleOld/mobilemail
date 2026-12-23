@@ -40,7 +40,8 @@ data class MessageDetailUiState(
 class MessageDetailViewModel(
     application: Application,
     private val session: SavedSession,
-    private val messageId: String
+    private val messageId: String,
+    private val database: AppDatabase? = null
 ) : AndroidViewModel(application) {
 
     private var repository: MailRepository? = null
@@ -72,14 +73,20 @@ class MessageDetailViewModel(
         viewModelScope.launch {
             try {
                 val jmapClient = MailClientFactory.create(app, session.server, session.email, session.accountId)
+                val db = database ?: runCatching { AppDatabase.getInstance(app) }.getOrNull()
+                val localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
                 repository = MailRepository(
                     jmapClient = jmapClient,
-                    localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email),
-                    pendingOperationDao = runCatching {
-                        AppDatabase.getInstance(app).pendingOperationDao()
-                    }.getOrNull()
+                    messageDao = db?.messageDao(),
+                    folderDao = db?.folderDao(),
+                    pendingOperationDao = db?.pendingOperationDao(),
+                    localAccountId = localAccountId
                 )
-                messageActionsRepository = MessageActionsRepository(jmapClient)
+                messageActionsRepository = MessageActionsRepository(
+                    jmapClient = jmapClient,
+                    messageDao = db?.messageDao(),
+                    localAccountId = localAccountId
+                )
                 attachmentRepository = AttachmentRepository(jmapClient)
             } catch (e: Exception) {
                 Log.e("MessageDetailViewModel", "Ошибка инициализации клиента", e)

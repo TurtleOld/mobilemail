@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageListItem
+import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.preferences.SwipeAction
 import com.mobilemail.ui.common.AppError
@@ -334,6 +335,7 @@ fun MessagesScreen(
                 }
                 MessagesList(
                 pagingItems = pagingItems,
+                messages = uiState.messages,
                 hiddenMessageIds = uiState.hiddenMessageIds,
                 readStatusOverrides = uiState.readStatusOverrides,
                 selectedIds = uiState.selectedMessageIds,
@@ -615,6 +617,7 @@ fun FolderItem(
 @Composable
 fun MessagesList(
     pagingItems: androidx.paging.compose.LazyPagingItems<MessageListItem>,
+    messages: List<MessageListItem> = mergeMessagePages(pagingItems.itemSnapshotList.items),
     hiddenMessageIds: Set<String>,
     readStatusOverrides: Map<String, Boolean>,
     selectedIds: Set<String>,
@@ -678,46 +681,48 @@ fun MessagesList(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)
             ) {
                 var lastSectionLabel = ""
-                for (index in 0 until pagingItems.itemCount) {
-                    val peeked = pagingItems.peek(index)
-                        ?.takeIf { it.id !in hiddenMessageIds }
-                        ?: continue
-                    val sectionLabel = dateSectionLabel(peeked.date)
+                for (message in messages) {
+                    if (message.id in hiddenMessageIds) continue
+                    val sectionLabel = dateSectionLabel(message.date)
                     if (sectionLabel != lastSectionLabel) {
                         lastSectionLabel = sectionLabel
-                        item(key = "section_$sectionLabel") {
+                        item(key = "section_${dateSectionKey(message.date)}") {
                             DateSectionHeader(label = sectionLabel)
                         }
                     }
-                    item(key = peeked.id) {
-                        val message = pagingItems[index] ?: return@item
-                        if (message.id !in hiddenMessageIds) {
-                            val displayedMessage = readStatusOverrides[message.id]?.let { isUnread ->
-                                message.copy(flags = message.flags.copy(unread = isUnread))
-                            } ?: message
-                            if (selectedIds.isNotEmpty()) {
-                                MessageItem(
-                                    message = displayedMessage,
-                                    isSelected = selectedIds.contains(message.id),
-                                    isActive = selectedMessageId == message.id,
-                                    onClick = { onMessageClick(message.id) },
-                                    onLongClick = { onMessageLongClick(message.id) },
-                                    onSwipeArchive = { onSwipeArchive(message.id) },
-                                    onSwipeDelete = { onSwipeDelete(message.id) }
-                                )
-                            } else {
-                                SwipeableEmailItem(
-                                    message = displayedMessage,
-                                    onClick = { onMessageClick(message.id) },
-                                    onLongClick = { onMessageLongClick(message.id) },
-                                    onArchive = { onSwipeArchive(message.id) },
-                                    onDelete = { onSwipeDelete(message.id) },
-                                    onMarkRead = { onSwipeMarkRead(message.id) },
-                                    swipeRightAction = swipeRightAction,
-                                    swipeLeftAction = swipeLeftAction,
-                                )
-                            }
+                    item(key = message.id) {
+                        val displayedMessage = readStatusOverrides[message.id]?.let { isUnread ->
+                            message.copy(flags = message.flags.copy(unread = isUnread))
+                        } ?: message
+                        if (selectedIds.isNotEmpty()) {
+                            MessageItem(
+                                message = displayedMessage,
+                                isSelected = selectedIds.contains(message.id),
+                                isActive = selectedMessageId == message.id,
+                                onClick = { onMessageClick(message.id) },
+                                onLongClick = { onMessageLongClick(message.id) },
+                                onSwipeArchive = { onSwipeArchive(message.id) },
+                                onSwipeDelete = { onSwipeDelete(message.id) }
+                            )
+                        } else {
+                            SwipeableEmailItem(
+                                message = displayedMessage,
+                                onClick = { onMessageClick(message.id) },
+                                onLongClick = { onMessageLongClick(message.id) },
+                                onArchive = { onSwipeArchive(message.id) },
+                                onDelete = { onSwipeDelete(message.id) },
+                                onMarkRead = { onSwipeMarkRead(message.id) },
+                                swipeRightAction = swipeRightAction,
+                                swipeLeftAction = swipeLeftAction,
+                            )
                         }
+                    }
+                }
+
+                item(key = "paging_append_trigger") {
+                    if (pagingItems.itemCount > 0) {
+                        pagingItems[0]
+                        pagingItems[pagingItems.itemCount - 1]
                     }
                 }
 

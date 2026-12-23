@@ -111,7 +111,8 @@ class SearchViewModel(
                 searchRepository = SearchRepository(
                     jmapClient,
                     database?.messageDao(),
-                    LocalAccountIdentity.of(server, email)
+                    LocalAccountIdentity.of(server, email),
+                    database?.pendingOperationDao()
                 )
             } catch (e: Exception) {
                 Log.e("SearchViewModel", "Ошибка инициализации клиента", e)

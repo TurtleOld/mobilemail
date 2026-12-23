@@ -11,8 +11,11 @@ class SearchPagingSource(
     private val repository: SearchRepository,
     private val searchQuery: SearchQuery
 ) : PagingSource<Int, MessageListItem>() {
+    private val loadedIds = mutableSetOf<String>()
+
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, MessageListItem> {
         val position = params.key ?: 0
+        if (position == 0) loadedIds.clear()
         return repository.searchMessagesPage(
             searchQuery = searchQuery,
             position = position,
@@ -20,8 +23,9 @@ class SearchPagingSource(
         ).fold(
             onError = { LoadResult.Error(it) },
             onSuccess = { page ->
+                val uniqueItems = page.items.filter { loadedIds.add(it.id) }
                 LoadResult.Page(
-                    data = page.items,
+                    data = uniqueItems,
                     prevKey = if (position == 0) null else maxOf(0, position - params.loadSize),
                     nextKey = page.nextPosition.takeIf { page.hasMore }
                 )
@@ -29,10 +33,5 @@ class SearchPagingSource(
         )
     }
 
-    override fun getRefreshKey(state: PagingState<Int, MessageListItem>): Int? {
-        return state.anchorPosition?.let { anchor ->
-            val page = state.closestPageToPosition(anchor)
-            page?.prevKey?.plus(state.config.pageSize) ?: page?.nextKey?.minus(state.config.pageSize)
-        }
-    }
+    override fun getRefreshKey(state: PagingState<Int, MessageListItem>): Int? = 0
 }

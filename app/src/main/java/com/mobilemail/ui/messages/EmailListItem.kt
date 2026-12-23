@@ -43,6 +43,9 @@ fun formatMessageTime(date: Date): String {
     }
 }
 
+fun dateSectionKey(date: Date): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
+
 fun dateSectionLabel(date: Date): String {
     val cal = Calendar.getInstance()
     val todayDay = cal.get(Calendar.DAY_OF_YEAR)
