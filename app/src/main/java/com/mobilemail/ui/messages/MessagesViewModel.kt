@@ -17,6 +17,7 @@ import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.data.repository.MessageActionsRepository
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.sync.OfflineQueueManager
+import com.mobilemail.data.sync.OfflineQueueStats
 import com.mobilemail.data.sync.PendingReadStatusQueue
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.ui.common.SnackbarDuration
@@ -58,6 +59,17 @@ data class MessagesUiState(
     val selectedMessageIds: Set<String> = emptySet(),
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
+
+internal val OfflineQueueStats.messagesQueueCount: Int
+    get() = pendingCount + failedCount
+
+internal val OfflineQueueStats.messagesAttentionCount: Int
+    get() = permanentFailedCount + unknownOutcomeCount
+
+internal fun MessagesUiState.withQueueStats(stats: OfflineQueueStats): MessagesUiState = copy(
+    pendingQueueCount = stats.messagesQueueCount,
+    queueAttentionCount = stats.messagesAttentionCount
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @Suppress("LargeClass")
@@ -675,7 +687,8 @@ class MessagesViewModel(
     private fun refreshFoldersPreservingSelection() {
         viewModelScope.launch {
             val queueSummary = OfflineQueueManager.processPending(app)
-            refreshQueueStats()
+            val queueStats = refreshQueueStats()
+            val processedCount = queueSummary.processedCountFor(server, email)
             repository?.getFolders()?.fold(
                 onError = { },
                 onSuccess = { folders ->
@@ -684,17 +697,16 @@ class MessagesViewModel(
                         folders = folders,
                         selectedFolder = folders.firstOrNull { it.id == selectedFolderId } ?: _uiState.value.selectedFolder,
                         notification = when {
-                            queueSummary.processedCount > 0 -> NotificationState.Snackbar(
-                                message = "Синхронизировано операций: ${queueSummary.processedCount}",
+                            processedCount > 0 -> NotificationState.Snackbar(
+                                message = "Синхронизировано операций: $processedCount",
                                 duration = SnackbarDuration.Short
                             )
-                            queueSummary.permanentFailedCount + queueSummary.unknownOutcomeCount > 0 -> NotificationState.Snackbar(
-                                message = "Есть операции, требующие внимания: " +
-                                    (queueSummary.permanentFailedCount + queueSummary.unknownOutcomeCount),
+                            queueStats.messagesAttentionCount > 0 -> NotificationState.Snackbar(
+                                message = "Есть операции, требующие внимания: ${queueStats.messagesAttentionCount}",
                                 duration = SnackbarDuration.Long
                             )
-                            queueSummary.pendingCount > 0 -> NotificationState.Snackbar(
-                                message = "Ожидают синхронизации: ${queueSummary.pendingCount}",
+                            queueStats.messagesQueueCount > 0 -> NotificationState.Snackbar(
+                                message = "Ожидают синхронизации: ${queueStats.messagesQueueCount}",
                                 duration = SnackbarDuration.Short
                             )
                             else -> _uiState.value.notification
@@ -707,18 +719,11 @@ class MessagesViewModel(
 
     private fun observeQueueStats() {
         viewModelScope.launch {
-            OfflineQueueManager.observeAll(app).collect { operations ->
-                val accountOperations = operations.filter { it.server == server && it.email == email }
+            OfflineQueueManager.observeForAccount(app, server, email).collect { accountOperations ->
+                val stats = OfflineQueueManager.statsFor(accountOperations)
                 val currentState = _uiState.value
                 val rejectedReadStatusIds = PendingReadStatusQueue.permanentlyFailedMessageIds(accountOperations)
-                _uiState.value = currentState.copy(
-                    pendingQueueCount = accountOperations.count {
-                        it.status == OfflineQueueManager.STATUS_PENDING || it.status == OfflineQueueManager.STATUS_FAILED
-                    },
-                    queueAttentionCount = accountOperations.count {
-                        it.status == OfflineQueueManager.STATUS_PERMANENT_FAILED ||
-                            it.status == OfflineQueueManager.STATUS_UNKNOWN_OUTCOME
-                    },
+                _uiState.value = currentState.withQueueStats(stats).copy(
                     // A rejected intent no longer overrides the server value.
                     readStatusOverrides = currentState.readStatusOverrides - rejectedReadStatusIds
                 )
@@ -726,11 +731,9 @@ class MessagesViewModel(
         }
     }
 
-    private suspend fun refreshQueueStats() {
+    private suspend fun refreshQueueStats(): OfflineQueueStats {
         val stats = OfflineQueueManager.getStats(app, server, email)
-        _uiState.value = _uiState.value.copy(
-            pendingQueueCount = stats.pendingCount + stats.failedCount,
-            queueAttentionCount = stats.permanentFailedCount + stats.unknownOutcomeCount
-        )
+        _uiState.value = _uiState.value.withQueueStats(stats)
+        return stats
     }
 }

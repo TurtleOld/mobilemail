@@ -322,6 +322,7 @@ fun MessagesScreen(
                     .padding(padding)
             ) {
                 OfflineBanner()
+                MessagesQueueCountersBar(uiState = uiState)
                 if (uiState.error is AppError.AuthError) {
                     AuthExpiredBanner(onRelogin = onLogout)
                 }
@@ -609,6 +610,66 @@ fun FolderItem(
                     Text(folder.unreadCount.toString(), style = MaterialTheme.typography.labelSmall)
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun MessagesQueueCountersBar(
+    uiState: MessagesUiState,
+    modifier: Modifier = Modifier
+) {
+    val pendingCount = uiState.pendingQueueCount
+    val attentionCount = uiState.queueAttentionCount
+    if (pendingCount <= 0 && attentionCount <= 0) return
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (pendingCount > 0) {
+            QueueCounterChip(
+                icon = Icons.Default.Refresh,
+                text = "В очереди: $pendingCount",
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+        if (attentionCount > 0) {
+            QueueCounterChip(
+                icon = Icons.Default.Report,
+                text = "Требуют внимания: $attentionCount",
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            )
+        }
+    }
+}
+
+@Composable
+private fun QueueCounterChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    containerColor: androidx.compose.ui.graphics.Color,
+    contentColor: androidx.compose.ui.graphics.Color
+) {
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = containerColor,
+        contentColor = contentColor
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = text, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

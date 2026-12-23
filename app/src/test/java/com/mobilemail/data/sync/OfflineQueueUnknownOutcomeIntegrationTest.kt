@@ -336,6 +336,11 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
 
         override fun observeAll(): Flow<List<PendingOperationEntity>> = emptyFlow()
 
+        override fun observeForAccount(server: String, email: String): Flow<List<PendingOperationEntity>> = emptyFlow()
+
+        override suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity> =
+            getAll().filter { it.server == server && it.email == email }
+
         override suspend fun getById(id: Long): PendingOperationEntity? = error("not used")
 
         override suspend fun getUnknownOutcomeCountForAccount(server: String, email: String): Int =
