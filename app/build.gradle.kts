@@ -69,7 +69,11 @@ fun optionalSecret(name: String): String? {
 
 android {
     namespace = "com.mobilemail"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "app.turtleold.mobilemail"
