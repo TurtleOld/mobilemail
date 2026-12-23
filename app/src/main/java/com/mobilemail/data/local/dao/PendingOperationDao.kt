@@ -49,7 +49,11 @@ interface PendingOperationDao {
 
     @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'unknown_outcome'")
     suspend fun getUnknownOutcomeCount(): Int
-    @Query("SELECT COUNT(*) FROM pending_operations WHERE status IN ('pending', 'failed') AND server = :server AND email = :email")
+    @Query(
+        "SELECT COUNT(*) FROM pending_operations " +
+            "WHERE status IN ('pending', 'running', 'in_flight', 'submitting') " +
+            "AND server = :server AND email = :email"
+    )
     suspend fun getPendingCountForAccount(server: String, email: String): Int
 
     @Query("SELECT COUNT(*) FROM pending_operations WHERE status = 'failed' AND server = :server AND email = :email")
@@ -63,6 +67,12 @@ interface PendingOperationDao {
 
     @Query("SELECT * FROM pending_operations ORDER BY createdAt DESC")
     fun observeAll(): Flow<List<PendingOperationEntity>>
+
+    @Query("SELECT * FROM pending_operations WHERE server = :server AND email = :email ORDER BY createdAt DESC")
+    fun observeForAccount(server: String, email: String): Flow<List<PendingOperationEntity>>
+
+    @Query("SELECT * FROM pending_operations WHERE server = :server AND email = :email")
+    suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity>
 
     @Query("SELECT * FROM pending_operations")
     suspend fun getAll(): List<PendingOperationEntity>

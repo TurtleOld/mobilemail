@@ -387,6 +387,12 @@ class MailRepositoryReadStatusTest {
 
         override fun observeAll(): Flow<List<PendingOperationEntity>> = flowOf(emptyList())
 
+        override fun observeForAccount(server: String, email: String): Flow<List<PendingOperationEntity>> =
+            flowOf(emptyList())
+
+        override suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity> =
+            getAll().filter { it.server == server && it.email == email }
+
         override suspend fun getById(id: Long): PendingOperationEntity? = null
 
         override suspend fun getUnknownOutcomeCountForAccount(server: String, email: String): Int =
