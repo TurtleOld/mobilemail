@@ -1,5 +1,8 @@
 package com.mobilemail.ui.login
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +36,14 @@ fun LoginScreen(
     var hasOpenedAuthPage by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val verificationUri = uiState.oauthVerificationUriComplete ?: uiState.oauthVerificationUri
+
+    DisposableEffect(context) {
+        onDispose {
+            OAuthBrowserSession.onLoginDisposed(
+                isChangingConfigurations = context.findActivity()?.isChangingConfigurations == true
+            )
+        }
+    }
 
     // Remaining seconds until device-code expires; null when no code is active.
     var remainingSeconds by remember(uiState.oauthExpiresAt) {
@@ -226,4 +237,10 @@ fun LoginScreen(
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -11,3 +11,18 @@ object PinLockState {
         _isLocked.value = locked
     }
 }
+
+object PinLockPolicy {
+    fun shouldLockOnBackground(
+        isChangingConfigurations: Boolean,
+        pinConfigState: PinConfigState,
+        isOAuthBrowserSessionActive: Boolean,
+    ): Boolean {
+        if (isChangingConfigurations) return false
+        return when (pinConfigState) {
+            PinConfigState.Disabled -> false
+            is PinConfigState.Unreadable -> true
+            PinConfigState.Enabled -> !isOAuthBrowserSessionActive
+        }
+    }
+}

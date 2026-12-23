@@ -159,7 +159,7 @@ fun AppNavGraph(
                 onLogout = {
                     activityScope.launch {
                         val savedAccounts = preferencesManager.getSavedAccounts()
-                        logoutAllUseCase(LogoutAllParams(
+                        val completed = logoutAllUseCase(LogoutAllParams(
                             accountIds = savedAccounts.map { it.accountId },
                             unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                             revokeAllTokens = {
@@ -196,8 +196,13 @@ fun AppNavGraph(
                             },
                             shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
                         ))
-                        navController.navigate(AppRoutes.Login) {
-                            popUpTo(0) { inclusive = true }
+                        if (completed) {
+                            onPinUnlocked()
+                            navController.navigate(AppRoutes.Login) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        } else {
+                            viewModel.onLogoutResetFailed()
                         }
                     }
                 }

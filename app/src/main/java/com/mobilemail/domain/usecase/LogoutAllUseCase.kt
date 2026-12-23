@@ -9,13 +9,13 @@ data class LogoutAllParams(
     val clearJmapCaches: suspend () -> Unit,
     val clearPushState: suspend () -> Unit = {},
     val clearIncomingAttachmentCache: suspend () -> Unit = {},
-    val clearPin: suspend () -> Unit = {},
+    val clearPin: suspend () -> Boolean = { true },
     val clearDatabase: suspend () -> Unit = {},
     val shouldClearLocalCache: suspend () -> Boolean = { false },
 )
 
 class LogoutAllUseCase {
-    suspend operator fun invoke(params: LogoutAllParams) {
+    suspend operator fun invoke(params: LogoutAllParams): Boolean {
         params.accountIds.forEach { params.unsubscribeTopic(it) }
         try {
             params.revokeAllTokens()
@@ -24,12 +24,15 @@ class LogoutAllUseCase {
         }
         params.clearAllSessions()
         params.clearAllTokens()
+        if (!params.clearPin()) {
+            return false
+        }
         params.clearJmapCaches()
         params.clearIncomingAttachmentCache()
-        params.clearPin()
         params.clearPushState()
         if (params.shouldClearLocalCache()) {
             params.clearDatabase()
         }
+        return true
     }
 }

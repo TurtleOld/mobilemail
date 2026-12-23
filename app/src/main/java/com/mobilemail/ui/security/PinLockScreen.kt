@@ -22,11 +22,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -132,115 +136,123 @@ fun PinLockScreen(
                 tonalElevation = if (isExpandedLayout) 2.dp else 0.dp,
                 shape = MaterialTheme.shapes.large
             ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Email,
-                        contentDescription = null,
-                        modifier = Modifier.size(64.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                if (uiState.isRecoveryRequired) {
+                    PinRecoveryContent(
+                        errorMessage = uiState.error,
+                        onRetry = viewModel::retryReadPinConfig,
+                        onResetClick = viewModel::requestResetAndLogout
                     )
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Text(
-                        text = "MobileMail",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        text = "Введите PIN-код",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(32.dp))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.semantics {
-                            contentDescription = "Введено цифр PIN: ${uiState.pin.length} из ${PinManager.PIN_LENGTH}"
-                        }
-                    ) {
-                        repeat(PinManager.PIN_LENGTH) { index ->
-                            PinDot(isFilled = index < uiState.pin.length)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    uiState.error?.let { error ->
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(32.dp))
-
+                } else {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        listOf(
-                            listOf("1", "2", "3"),
-                            listOf("4", "5", "6"),
-                            listOf("7", "8", "9"),
-                            listOf(
-                                if (uiState.isBiometricEnabled) "bio" else "",
-                                "0",
-                                "del"
+                        Icon(
+                            imageVector = Icons.Default.Email,
+                            contentDescription = null,
+                            modifier = Modifier.size(64.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Text(
+                            text = "MobileMail",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Text(
+                            text = "Введите PIN-код",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(modifier = Modifier.height(32.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            modifier = Modifier.semantics {
+                                contentDescription = "Введено цифр PIN: ${uiState.pin.length} из ${PinManager.PIN_LENGTH}"
+                            }
+                        ) {
+                            repeat(PinManager.PIN_LENGTH) { index ->
+                                PinDot(isFilled = index < uiState.pin.length)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        uiState.error?.let { error ->
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
                             )
-                        ).forEach { row ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly
-                            ) {
-                                row.forEach { key ->
-                                    when (key) {
-                                        "bio" -> {
-                                            KeypadButton(
-                                                onClick = { viewModel.requestBiometric() },
-                                                contentDescription = "Биометрия"
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Fingerprint,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(28.dp)
-                                                )
+                        }
+
+                        Spacer(modifier = Modifier.height(32.dp))
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            listOf(
+                                listOf("1", "2", "3"),
+                                listOf("4", "5", "6"),
+                                listOf("7", "8", "9"),
+                                listOf(
+                                    if (uiState.isBiometricEnabled) "bio" else "",
+                                    "0",
+                                    "del"
+                                )
+                            ).forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    row.forEach { key ->
+                                        when (key) {
+                                            "bio" -> {
+                                                KeypadButton(
+                                                    onClick = { viewModel.requestBiometric() },
+                                                    contentDescription = "Биометрия"
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Fingerprint,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(28.dp)
+                                                    )
+                                                }
                                             }
-                                        }
-                                        "del" -> {
-                                            KeypadButton(
-                                                onClick = { viewModel.onPinDigitDeleted() },
-                                                contentDescription = "Удалить последнюю цифру"
-                                            ) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.Backspace,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(24.dp)
-                                                )
+                                            "del" -> {
+                                                KeypadButton(
+                                                    onClick = { viewModel.onPinDigitDeleted() },
+                                                    contentDescription = "Удалить последнюю цифру"
+                                                ) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.Backspace,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(24.dp)
+                                                    )
+                                                }
                                             }
-                                        }
-                                        "" -> {
-                                            Spacer(modifier = Modifier.size(72.dp))
-                                        }
-                                        else -> {
-                                            KeypadButton(
-                                                onClick = { viewModel.onPinDigitEntered(key) },
-                                                contentDescription = "Цифра $key"
-                                            ) {
-                                                Text(
-                                                    text = key,
-                                                    fontSize = 24.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
+                                            "" -> {
+                                                Spacer(modifier = Modifier.size(72.dp))
+                                            }
+                                            else -> {
+                                                KeypadButton(
+                                                    onClick = { viewModel.onPinDigitEntered(key) },
+                                                    contentDescription = "Цифра $key"
+                                                ) {
+                                                    Text(
+                                                        text = key,
+                                                        fontSize = 24.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -250,6 +262,84 @@ fun PinLockScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (uiState.showResetConfirmation) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissResetConfirmation,
+            title = { Text("Сбросить PIN и выйти?") },
+            text = {
+                Text(
+                    "Текущая настройка PIN-кода будет удалена, все сессии будут завершены, " +
+                        "а при стандартной настройке будет очищен локальный кэш почты. " +
+                        "После этого потребуется войти снова."
+                )
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmResetAndLogout) {
+                    Text("Сбросить и выйти")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissResetConfirmation) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PinRecoveryContent(
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onResetClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Warning,
+            contentDescription = null,
+            modifier = Modifier.size(56.dp),
+            tint = MaterialTheme.colorScheme.error
+        )
+        Text(
+            text = "Не удалось прочитать настройки PIN",
+            style = MaterialTheme.typography.titleLarge,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = "Доступ к почте остаётся закрытым, чтобы защитить ваши данные. " +
+                "Сообщения и настройки не были удалены автоматически. " +
+                "Повторите попытку чтения или явно сбросьте PIN и выйдите из аккаунта.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        if (errorMessage != null) {
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = onRetry,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Повторить")
+        }
+        TextButton(
+            onClick = onResetClick,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Сбросить PIN и выйти")
         }
     }
 }
