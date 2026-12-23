@@ -54,6 +54,12 @@ internal class FakeLocalPendingOperationDao(
 
     override fun observeAll(): Flow<List<PendingOperationEntity>> = flowOf(operations.toList())
 
+    override fun observeForAccount(server: String, email: String): Flow<List<PendingOperationEntity>> =
+        flowOf(operations.filter { it.server == server && it.email == email })
+
+    override suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity> =
+        operations.filter { it.server == server && it.email == email }
+
     override suspend fun getById(id: Long): PendingOperationEntity? = operations.firstOrNull { it.id == id }
 
     override suspend fun getUnknownOutcomeCountForAccount(server: String, email: String): Int = 0

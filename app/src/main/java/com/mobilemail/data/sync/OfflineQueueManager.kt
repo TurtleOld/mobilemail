@@ -38,8 +38,12 @@ data class OfflineQueueSummary(
     val failedCount: Int,
     val pendingCount: Int,
     val permanentFailedCount: Int = 0,
-    val unknownOutcomeCount: Int = 0
-)
+    val unknownOutcomeCount: Int = 0,
+    val processedByAccount: Map<Pair<String, String>, Int> = emptyMap()
+) {
+    fun processedCountFor(server: String, email: String): Int =
+        processedByAccount[server to email] ?: 0
+}
 
 data class OfflineQueueStats(
     val pendingCount: Int,
@@ -249,6 +253,7 @@ object OfflineQueueManager {
         PendingStateActionQueue.recoverInterrupted(dao, System.currentTimeMillis())
         val operations = dao.getProcessable(limit)
         val supersededIds = mutableSetOf<Long>()
+        val processedByAccount = mutableMapOf<Pair<String, String>, Int>()
         var processedCount = 0
         var failedCount = 0
 
@@ -280,6 +285,8 @@ object OfflineQueueManager {
                         dao.deleteById(operation.id)
                         // Копии освобождаются после удаления строки, чтобы она не считалась их потребителем.
                         releaseAttachments(operation)
+                        val accountKey = operation.server to operation.email
+                        processedByAccount[accountKey] = (processedByAccount[accountKey] ?: 0) + 1
                         processedCount++
                     }
                     is Result.Error -> {
@@ -314,7 +321,8 @@ object OfflineQueueManager {
             failedCount = failedCount,
             pendingCount = pendingCount,
             permanentFailedCount = permanentFailedCount,
-            unknownOutcomeCount = dao.getUnknownOutcomeCount()
+            unknownOutcomeCount = dao.getUnknownOutcomeCount(),
+            processedByAccount = processedByAccount
         )
     }
 
@@ -366,12 +374,26 @@ object OfflineQueueManager {
 
     fun observeAll(application: Application) = AppDatabase.getInstance(application).pendingOperationDao().observeAll()
 
+    fun observeForAccount(application: Application, server: String, email: String) =
+        AppDatabase.getInstance(application).pendingOperationDao().observeForAccount(server, email)
+
     suspend fun getStats(application: Application, server: String, email: String): OfflineQueueStats {
         val dao = AppDatabase.getInstance(application).pendingOperationDao()
-        val pending = dao.getPendingCountForAccount(server, email)
-        val failed = dao.getFailedCountForAccount(server, email)
-        val permanent = dao.getPermanentFailedCountForAccount(server, email)
-        val unknownOutcome = dao.getUnknownOutcomeCountForAccount(server, email)
+        return statsForAccount(dao, server, email)
+    }
+
+    internal suspend fun statsForAccount(
+        dao: PendingOperationDao,
+        server: String,
+        email: String
+    ): OfflineQueueStats = statsFor(dao.getForAccount(server, email))
+
+    internal fun statsFor(operations: List<PendingOperationEntity>): OfflineQueueStats {
+        val counts = operations.groupingBy { it.statsBucket() }.eachCount()
+        val pending = counts[QueueStatsBucket.PENDING] ?: 0
+        val failed = counts[QueueStatsBucket.FAILED] ?: 0
+        val permanent = counts[QueueStatsBucket.PERMANENT_FAILED] ?: 0
+        val unknownOutcome = counts[QueueStatsBucket.UNKNOWN_OUTCOME] ?: 0
         return OfflineQueueStats(
             pendingCount = pending,
             failedCount = failed,
@@ -379,6 +401,20 @@ object OfflineQueueManager {
             totalCount = pending + failed + permanent + unknownOutcome,
             unknownOutcomeCount = unknownOutcome
         )
+    }
+
+    private fun PendingOperationEntity.statsBucket(): QueueStatsBucket = when (status) {
+        STATUS_FAILED -> QueueStatsBucket.FAILED
+        STATUS_PERMANENT_FAILED -> QueueStatsBucket.PERMANENT_FAILED
+        STATUS_UNKNOWN_OUTCOME -> QueueStatsBucket.UNKNOWN_OUTCOME
+        else -> QueueStatsBucket.PENDING
+    }
+
+    private enum class QueueStatsBucket {
+        PENDING,
+        FAILED,
+        PERMANENT_FAILED,
+        UNKNOWN_OUTCOME
     }
 
     suspend fun remove(application: Application, id: Long) {

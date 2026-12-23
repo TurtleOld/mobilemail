@@ -45,21 +45,8 @@ class OutboxViewModel(
     init {
         viewModelScope.launch {
             try {
-                OfflineQueueManager.observeAll(getApplication()).collect { operations ->
-                    val accountOperations = operations.filter {
-                        it.server == server && it.email == email
-                    }
-                    val stats = OfflineQueueStats(
-                        pendingCount = accountOperations.count { it.status == OfflineQueueManager.STATUS_PENDING },
-                        failedCount = accountOperations.count { it.status == OfflineQueueManager.STATUS_FAILED },
-                        permanentFailedCount = accountOperations.count {
-                            it.status == OfflineQueueManager.STATUS_PERMANENT_FAILED
-                        },
-                        unknownOutcomeCount = accountOperations.count {
-                            it.status == OfflineQueueManager.STATUS_UNKNOWN_OUTCOME
-                        },
-                        totalCount = accountOperations.size
-                    )
+                OfflineQueueManager.observeForAccount(getApplication(), server, email).collect { accountOperations ->
+                    val stats = OfflineQueueManager.statsFor(accountOperations)
                     _uiState.value = _uiState.value.copy(operations = accountOperations, stats = stats)
                 }
             } catch (_: DatabaseOpenException) {
@@ -74,12 +61,18 @@ class OutboxViewModel(
             _uiState.value = _uiState.value.copy(isProcessing = true)
             val summary = OfflineQueueManager.processPending(getApplication())
             OfflineQueueWorker.scheduleContinuation(getApplication())
+            val processedCount = summary.processedCountFor(server, email)
+            val stats = OfflineQueueManager.getStats(getApplication(), server, email)
+            val pendingCount = stats.pendingCount + stats.failedCount
+            val attentionCount = stats.permanentFailedCount + stats.unknownOutcomeCount
             _uiState.value = _uiState.value.copy(
                 isProcessing = false,
+                stats = stats,
                 notification = NotificationState.Snackbar(
                     message = when {
-                        summary.processedCount > 0 -> "Синхронизировано операций: ${summary.processedCount}"
-                        summary.pendingCount > 0 -> "Ожидают синхронизации: ${summary.pendingCount}"
+                        processedCount > 0 -> "Синхронизировано операций: $processedCount"
+                        attentionCount > 0 -> "Есть операции, требующие внимания: $attentionCount"
+                        pendingCount > 0 -> "Ожидают синхронизации: $pendingCount"
                         else -> "Очередь пуста"
                     },
                     duration = SnackbarDuration.Short
