@@ -116,7 +116,7 @@ object OfflineQueueManager {
             }.toString(),
             status = if (outcomeUnknown) STATUS_UNKNOWN_OUTCOME else STATUS_PENDING
         )
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     @Suppress("LongParameterList")
@@ -148,7 +148,7 @@ object OfflineQueueManager {
         messageId: String
     ) {
         enqueue(application, TYPE_DELETE, server, email, accountId, JSONObject().put("messageId", messageId).toString())
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun enqueueMove(
@@ -172,7 +172,7 @@ object OfflineQueueManager {
                 put("toMailboxId", toMailboxId)
             }.toString()
         )
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun enqueueMarkRead(
@@ -194,7 +194,7 @@ object OfflineQueueManager {
                 put("isRead", isRead)
             }.toString()
         )
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun enqueueToggleStar(
@@ -216,7 +216,7 @@ object OfflineQueueManager {
                 put("isStarred", isStarred)
             }.toString()
         )
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun processPending(application: Application, limit: Int = 25): OfflineQueueSummary = mutex.withLock {
@@ -352,7 +352,7 @@ object OfflineQueueManager {
     suspend fun requeueStateAction(application: Application, id: Long) {
         val dao = AppDatabase.getInstance(application).pendingOperationDao()
         if (PendingStateActionQueue.requeue(dao, id)) {
-            OfflineQueueWorker.scheduleNow(application)
+            OfflineQueueWorker.scheduleContinuation(application)
         }
     }
 
@@ -390,13 +390,13 @@ object OfflineQueueManager {
 
     suspend fun retryOne(application: Application, id: Long) {
         AppDatabase.getInstance(application).pendingOperationDao().retryById(id, System.currentTimeMillis())
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun retryAllFailed(application: Application, server: String, email: String) {
         AppDatabase.getInstance(application).pendingOperationDao()
             .retryAllFailed(server, email, System.currentTimeMillis())
-        OfflineQueueWorker.scheduleNow(application)
+        OfflineQueueWorker.scheduleContinuation(application)
     }
 
     suspend fun clearFailed(application: Application, server: String, email: String) {

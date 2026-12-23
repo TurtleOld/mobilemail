@@ -18,8 +18,11 @@ class OfflineQueueWorkPolicyTest {
     }
 
     @Test
-    fun `one time policy coalesces duplicate schedules`() {
-        assertEquals(ExistingWorkPolicy.KEEP, OfflineQueueWorkPolicy.oneTimeExistingWorkPolicy())
+    fun `one time policy appends new schedule while work is active`() {
+        assertEquals(
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OfflineQueueWorkPolicy.oneTimeExistingWorkPolicy()
+        )
     }
 
     @Test

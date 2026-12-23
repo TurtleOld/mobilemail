@@ -80,16 +80,29 @@ class MailSyncWorker(
     }
 
     companion object {
+        private val oneTimeScheduler = workManagerOneTimeScheduler(
+            MailSyncWorkPolicy::buildOneTimeWorkRequest
+        )
+
         internal fun resolveResult(summary: MailSyncSummary): Result {
             return if (summary.failedCount > 0) Result.retry() else Result.success()
         }
 
-        fun scheduleNow(context: Context) {
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                MailSyncWorkPolicy.UNIQUE_ONE_TIME,
-                MailSyncWorkPolicy.oneTimeExistingWorkPolicy(),
-                MailSyncWorkPolicy.buildOneTimeWorkRequest()
-            )
+        suspend fun scheduleNow(context: Context): Boolean {
+            val uniqueName = MailSyncWorkPolicy.UNIQUE_ONE_TIME
+            val policy = MailSyncWorkPolicy.oneTimeExistingWorkPolicy()
+            return oneTimeScheduler.scheduleWithFallback(
+                target = context,
+                uniqueName = uniqueName,
+                policy = policy
+            ) {
+                enqueueWorkManagerOneTimeWork(
+                    context = context,
+                    uniqueName = uniqueName,
+                    policy = policy,
+                    buildRequest = MailSyncWorkPolicy::buildOneTimeWorkRequest
+                )
+            }
         }
 
         fun schedulePeriodic(context: Context) {

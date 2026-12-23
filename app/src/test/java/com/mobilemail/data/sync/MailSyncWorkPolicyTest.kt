@@ -18,8 +18,11 @@ class MailSyncWorkPolicyTest {
     }
 
     @Test
-    fun `one time policy coalesces duplicate schedules`() {
-        assertEquals(ExistingWorkPolicy.KEEP, MailSyncWorkPolicy.oneTimeExistingWorkPolicy())
+    fun `one time policy appends new schedule while work is active`() {
+        assertEquals(
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            MailSyncWorkPolicy.oneTimeExistingWorkPolicy()
+        )
     }
 
     @Test
