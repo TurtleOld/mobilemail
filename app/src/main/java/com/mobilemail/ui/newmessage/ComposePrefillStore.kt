@@ -4,7 +4,6 @@ import com.mobilemail.domain.model.EmailAddress
 import com.mobilemail.domain.model.MessageDetail
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 data class ComposePrefill(
@@ -22,12 +21,22 @@ enum class ReplyAction {
 object ComposePrefillStore {
     private val drafts = ConcurrentHashMap<String, ComposePrefill>()
 
+    /** Детерминированный ключ локального черновика для ответа/пересылки на письмо. */
+    fun draftKey(action: ReplyAction, messageId: String): String = when (action) {
+        ReplyAction.REPLY -> "reply:$messageId"
+        ReplyAction.REPLY_ALL -> "reply_all:$messageId"
+        ReplyAction.FORWARD -> "forward:$messageId"
+    }
+
+    fun draftKeyForToken(token: String?): String =
+        if (token.isNullOrBlank() || token == "-") DEFAULT_COMPOSE_DRAFT_KEY else token
+
     fun createReplyDraft(
         message: MessageDetail,
         currentUserEmail: String,
         action: ReplyAction
     ): String {
-        val token = UUID.randomUUID().toString()
+        val token = draftKey(action, message.id)
         drafts[token] = when (action) {
             ReplyAction.REPLY -> ComposePrefill(
                 to = message.from.email,

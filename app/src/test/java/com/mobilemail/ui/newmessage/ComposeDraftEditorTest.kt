@@ -280,6 +280,102 @@ class ComposeDraftEditorTest {
     }
 
     @Test
+    fun `signature only draft is considered empty and not saved`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+
+        editor.appendSignatureIfEmpty("--\nИван")
+
+        assertTrue(editor.draft.value.body.contains("Иван"))
+        assertTrue(editor.draft.value.isEmpty)
+        assertFalse(editor.isDirty())
+        assertTrue(editor.autosave())
+        assertTrue(editor.flush())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `editing another field saves the auto signature with the real draft`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+
+        editor.appendSignatureIfEmpty("Подпись")
+        editor.updateSubject("Тема")
+        assertTrue(editor.flush())
+
+        assertEquals(1, saved.size)
+        assertEquals("Тема", saved.single().subject)
+        assertTrue(saved.single().body.contains("Подпись"))
+        assertFalse(editor.draft.value.isEmpty)
+    }
+
+    @Test
+    fun `clearing the only edited field leaves signature only draft empty`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+
+        editor.appendSignatureIfEmpty("Подпись")
+        editor.updateSubject("Тема")
+        assertTrue(editor.flush())
+        editor.updateSubject("")
+        assertTrue(editor.flush())
+
+        assertEquals(2, saved.size)
+        assertEquals("", saved.last().subject)
+        assertEquals("", saved.last().body)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `auto signature is applied only once on initial editor fill`() {
+        val editor = ComposeDraftEditor(saveDraft = { true })
+
+        editor.appendSignatureIfEmpty("Подпись")
+        editor.updateBody("")
+        editor.appendSignatureIfEmpty("Подпись")
+
+        assertEquals("", editor.draft.value.body)
+        assertFalse(editor.draft.value.body.contains("Подпись"))
+    }
+
+    @Test
+    fun `restored editor does not apply auto signature`() {
+        val restored = ComposeDraft(subject = "Тема", body = "")
+        val editor = ComposeDraftEditor(
+            saveDraft = { true },
+            initialDraft = restored,
+            initialSeeded = true
+        )
+
+        editor.appendSignatureIfEmpty("Подпись")
+
+        assertEquals(restored, editor.draft.value)
+    }
+
+    @Test
+    fun `restored draft is not overwritten by seed`() {
+        val restored = ComposeDraft(to = "a@example.com", subject = "Re: Тема", body = "\n\n> цитата")
+        val editor = ComposeDraftEditor(
+            saveDraft = { true },
+            initialDraft = restored,
+            initialSeeded = true
+        )
+
+        editor.seed(to = "", subject = "", body = "")
+
+        assertEquals(restored, editor.draft.value)
+    }
+
+    @Test
     fun `cancelled autosave still records the confirmed save`() = runTest {
         val saved = mutableListOf<String>()
         val gate = CompletableDeferred<Unit>()

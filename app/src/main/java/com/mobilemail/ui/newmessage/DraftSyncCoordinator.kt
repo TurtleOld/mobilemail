@@ -34,7 +34,9 @@ data class DraftSnapshot(
 class DraftSyncCoordinator(
     private val scope: CoroutineScope,
     private val saveDraft: suspend (snapshot: DraftSnapshot, draftId: String?) -> Result<String>,
-    private val sendMessage: suspend (snapshot: DraftSnapshot, draftId: String?) -> Result<String>
+    private val sendMessage: suspend (snapshot: DraftSnapshot, draftId: String?) -> Result<String>,
+    initialDraftId: String? = null,
+    private val onDraftIdChanged: (String?) -> Unit = {}
 ) {
 
     private val mutex = Mutex()
@@ -42,7 +44,7 @@ class DraftSyncCoordinator(
     private val _isSaving = MutableStateFlow(false)
 
     @Volatile
-    var draftId: String? = null
+    var draftId: String? = initialDraftId
         private set
 
     /** Истина, пока есть сохранение в работе или в очереди. */
@@ -76,8 +78,12 @@ class DraftSyncCoordinator(
         val result = sendMessage(snapshot, draftId)
         if (result.isSuccess) {
             sent = true
+            val previousDraftId = draftId
             draftId = null
             persisted = null
+            if (previousDraftId != null) {
+                onDraftIdChanged(null)
+            }
         } else if (result is Result.Error &&
             com.mobilemail.data.sync.OfflineQueueManager.isSendOutcomeUnknown(result.exception)
         ) {
@@ -116,8 +122,12 @@ class DraftSyncCoordinator(
     private suspend fun persist(snapshot: DraftSnapshot): Result<String> {
         _isSaving.value = true
         return saveDraft(snapshot, draftId).onSuccess { newDraftId ->
+            val changed = draftId != newDraftId
             draftId = newDraftId
             persisted = snapshot
+            if (changed) {
+                onDraftIdChanged(newDraftId)
+            }
         }
     }
 }

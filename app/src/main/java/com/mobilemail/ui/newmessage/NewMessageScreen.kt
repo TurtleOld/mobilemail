@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -95,8 +96,10 @@ fun NewMessageScreen(
         snackbarHostState = snackbarHostState,
     )
 
-    LaunchedEffect(draft, uiState.isSending) {
-        if (!uiState.isSending) viewModel.autosaveDraft()
+    LaunchedEffect(draft, uiState.isSending, uiState.isSent, uiState.isDiscarded) {
+        if (!uiState.isSending && !uiState.isSent && !uiState.isDiscarded) {
+            viewModel.autosaveDraft()
+        }
     }
 
     // Сохраняем перед выходом: иначе правка, сделанная раньше задержки автосохранения, пропадает.
@@ -110,6 +113,7 @@ fun NewMessageScreen(
     }
     BackHandler(onBack = requestExit)
 
+    val editable = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded
     NewMessageScreenContent(
         email = email,
         to = draft.to,
@@ -132,7 +136,16 @@ fun NewMessageScreen(
                 onSuccess = onBack
             )
         },
-        onRemoveAttachment = { attachment -> if (!exiting) viewModel.removeAttachment(attachment) }
+        onRemoveAttachment = { attachment ->
+            if (!exiting && editable) viewModel.removeAttachment(attachment)
+        },
+        onDiscard = {
+            if (!exiting && editable) {
+                exiting = true
+                viewModel.discardDraft()
+                onBack()
+            }
+        }
     )
 }
 
@@ -151,7 +164,8 @@ internal fun NewMessageScreenContent(
     onBack: () -> Unit,
     onPickAttachments: () -> Unit,
     onSend: () -> Unit,
-    onRemoveAttachment: (Attachment) -> Unit
+    onRemoveAttachment: (Attachment) -> Unit,
+    onDiscard: () -> Unit = {}
 ) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -164,12 +178,22 @@ internal fun NewMessageScreenContent(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onPickAttachments) {
+                    val editable = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded
+                    IconButton(
+                        onClick = onPickAttachments,
+                        enabled = editable
+                    ) {
                         Icon(Icons.Filled.Attachment, contentDescription = "Добавить вложение")
                     }
                     IconButton(
+                        onClick = onDiscard,
+                        enabled = editable
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Удалить черновик")
+                    }
+                    IconButton(
                         onClick = onSend,
-                        enabled = !uiState.isSending
+                        enabled = editable
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
                     }
@@ -273,10 +297,15 @@ internal fun NewMessageFormContent(
                 uiState.attachments.forEach { attachment ->
                     AssistChip(
                         onClick = { onRemoveAttachment(attachment) },
+                        enabled = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded,
                         label = {
                             Text(
-                                if (attachment.isUploaded) attachment.filename
-                                else "${attachment.filename} (offline)"
+                                when {
+                                    attachment.id in uiState.missingAttachmentIds ->
+                                        "${attachment.filename} (файл недоступен)"
+                                    attachment.isUploaded -> attachment.filename
+                                    else -> "${attachment.filename} (offline)"
+                                }
                             )
                         },
                         trailingIcon = {

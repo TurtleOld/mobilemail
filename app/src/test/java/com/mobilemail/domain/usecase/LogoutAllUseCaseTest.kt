@@ -177,6 +177,7 @@ class LogoutAllUseCaseTest {
                 calls += "clearPin"
                 false
             },
+            clearComposeDrafts = { calls += "clearDrafts" },
             clearJmapCaches = { calls += "clearCaches" },
             clearIncomingAttachmentCache = { calls += "clearIncoming" },
             clearPushState = { calls += "clearPush" },
@@ -187,6 +188,27 @@ class LogoutAllUseCaseTest {
         assertFalse(completed)
         assertEquals(
             listOf("revokeAll", "clearSessions", "clearTokens", "clearPin"),
+            calls
+        )
+    }
+
+    @Test
+    fun `invoke clears compose drafts even when local cache preference is off`() = runTest {
+        val calls = mutableListOf<String>()
+
+        useCase(LogoutAllParams(
+            accountIds = emptyList(),
+            unsubscribeTopic = {},
+            revokeAllTokens = { calls += "revokeAll" },
+            clearAllSessions = { calls += "clearSessions" },
+            clearAllTokens = { calls += "clearTokens" },
+            clearJmapCaches = { calls += "clearCaches" },
+            clearComposeDrafts = { calls += "clearDrafts" },
+            shouldClearLocalCache = { false }
+        ))
+
+        assertEquals(
+            listOf("revokeAll", "clearSessions", "clearTokens", "clearDrafts", "clearCaches"),
             calls
         )
     }

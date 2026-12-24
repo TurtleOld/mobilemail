@@ -20,6 +20,7 @@ import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
+import com.mobilemail.data.security.ComposeDraftCleanup
 import com.mobilemail.domain.common.fold
 import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.ErrorMapper
@@ -135,6 +136,7 @@ class LoginViewModel(
         withContext(Dispatchers.IO) {
             val accountKey = LocalAccountIdentity.of(server, email)
             IncomingAttachmentStorage.forContext(app).clearAccount(accountKey)
+            ComposeDraftCleanup.forApplication(app).clearAccount(accountKey)
         }
     }
 

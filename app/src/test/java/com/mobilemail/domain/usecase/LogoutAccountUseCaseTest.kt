@@ -162,6 +162,26 @@ class LogoutAccountUseCaseTest {
         )
     }
 
+    @Test
+    fun `invoke clears local draft even when local cache preference is off`() = runTest {
+        val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
+        val calls = mutableListOf<String>()
+
+        useCase(
+            session = session,
+            unsubscribeTopic = {},
+            revokeTokens = { _, _ -> },
+            clearTokens = { _, _ -> },
+            removeSavedAccount = { _, _ -> null },
+            shouldClearLocalCache = { false },
+            clearDraft = { clearedSession ->
+                calls += "clearDraft:${clearedSession.server}:${clearedSession.email}"
+            }
+        )
+
+        assertEquals(listOf("clearDraft:https://mail.example.com:user@example.com"), calls)
+    }
+
     private fun payload(accountId: String, messageId: String): PushPayload {
         return PushPayload(
             target = PushMessageTarget(

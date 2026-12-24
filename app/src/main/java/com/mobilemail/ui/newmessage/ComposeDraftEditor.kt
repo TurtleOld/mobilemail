@@ -15,10 +15,19 @@ data class ComposeDraft(
     val to: String = "",
     val subject: String = "",
     val body: String = "",
-    val attachments: List<Attachment> = emptyList()
+    val attachments: List<Attachment> = emptyList(),
+    val autoSignatureBody: String? = null
 ) {
     val isEmpty: Boolean
-        get() = to.isBlank() && subject.isBlank() && body.isBlank() && attachments.isEmpty()
+        get() = to.isBlank() && subject.isBlank() &&
+            (body.isBlank() || body == autoSignatureBody) && attachments.isEmpty()
+
+    internal fun toServerPayload(): ComposeDraft =
+        if (isEmpty) {
+            copy(body = "", autoSignatureBody = null)
+        } else {
+            copy(autoSignatureBody = null)
+        }
 }
 
 /**
@@ -31,15 +40,18 @@ data class ComposeDraft(
  */
 class ComposeDraftEditor(
     private val saveDraft: suspend (ComposeDraft) -> Boolean,
-    private val debounceMillis: Long = AUTOSAVE_DEBOUNCE_MILLIS
+    private val debounceMillis: Long = AUTOSAVE_DEBOUNCE_MILLIS,
+    initialDraft: ComposeDraft = ComposeDraft(),
+    initialSeeded: Boolean = false
 ) {
-    private val _draft = MutableStateFlow(ComposeDraft())
+    private val _draft = MutableStateFlow(initialDraft)
     val draft: StateFlow<ComposeDraft> = _draft.asStateFlow()
 
     // Сериализует записи: иначе автосохранение и выход могут создать два черновика.
     private val saveMutex = Mutex()
     private var savedDraft: ComposeDraft? = null
-    private var seeded = false
+    private var seeded = initialSeeded
+    private var signatureApplied = initialSeeded
 
     /** Подставляет переданный текст (ответ, пересылку) один раз — при повторном создании экрана не затирает правки. */
     fun seed(to: String, subject: String, body: String) {
@@ -58,7 +70,7 @@ class ComposeDraftEditor(
     }
 
     fun updateBody(value: String) {
-        _draft.value = _draft.value.copy(body = value)
+        _draft.value = _draft.value.copy(body = value, autoSignatureBody = null)
     }
 
     fun updateAttachments(attachments: List<Attachment>) {
@@ -66,8 +78,19 @@ class ComposeDraftEditor(
     }
 
     fun appendSignatureIfEmpty(signature: String) {
+        if (signatureApplied) return
+        signatureApplied = true
         if (signature.isBlank() || _draft.value.body.isNotBlank()) return
-        _draft.value = _draft.value.copy(body = "\n\n$signature")
+        val body = "\n\n$signature"
+        _draft.value = _draft.value.copy(body = body, autoSignatureBody = body)
+    }
+
+    /** Очищает редактор при явном удалении черновика. */
+    fun discard() {
+        seeded = true
+        signatureApplied = true
+        savedDraft = null
+        _draft.value = ComposeDraft()
     }
 
     fun isDirty(): Boolean {
@@ -94,7 +117,7 @@ class ComposeDraftEditor(
         val snapshot = _draft.value
         if (snapshot == savedDraft || (savedDraft == null && snapshot.isEmpty)) return@withLock true
         // Запись не отменяем: отмена после отправки запроса оставила бы на сервере лишний черновик.
-        val saved = withContext(NonCancellable) { saveDraft(snapshot) }
+        val saved = withContext(NonCancellable) { saveDraft(snapshot.toServerPayload()) }
         if (saved) savedDraft = snapshot
         saved
     }

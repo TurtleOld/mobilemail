@@ -39,6 +39,7 @@ import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.preferences.SwipeAction
 import com.mobilemail.data.repository.IncomingAttachmentStorage
+import com.mobilemail.data.security.ComposeDraftCleanup
 import com.mobilemail.data.sync.OfflineAttachmentStorage
 import com.mobilemail.data.sync.OfflineQueueManager
 import com.mobilemail.domain.usecase.HandleMessagesStartupUseCase
@@ -174,6 +175,11 @@ fun AppNavGraph(
                             },
                             clearAllSessions = { preferencesManager.clearAllSessions() },
                             clearAllTokens = { tokenStore.clearAllTokens() },
+                            clearComposeDrafts = {
+                                withContext(Dispatchers.IO) {
+                                    ComposeDraftCleanup.forApplication(application).clearAll()
+                                }
+                            },
                             clearJmapCaches = { JmapOAuthClient.clearCache() },
                             clearPushState = {
                                 withContext(Dispatchers.IO) {
@@ -484,6 +490,15 @@ fun AppNavGraph(
                             clearTokens = { targetServer, targetEmail ->
                                 tokenStore.clearTokens(targetServer, targetEmail)
                             },
+                            clearDraft = { loggedOutSession ->
+                                withContext(Dispatchers.IO) {
+                                    val localAccountId = LocalAccountIdentity.of(
+                                        loggedOutSession.server,
+                                        loggedOutSession.email
+                                    )
+                                    ComposeDraftCleanup.forApplication(application).clearAccount(localAccountId)
+                                }
+                            },
                             removeSavedAccount = { targetServer, targetEmail ->
                                 preferencesManager.removeSavedAccount(targetServer, targetEmail)
                             },
@@ -546,9 +561,10 @@ fun AppNavGraph(
             val accountId = routeArgs.accountId
             val draftToken = routeArgs.draftToken
             val prefill = remember(draftToken) { ComposePrefillStore.consume(draftToken) }
+            val draftKey = remember(draftToken) { ComposePrefillStore.draftKeyForToken(draftToken) }
 
             val viewModel: ComposeViewModel = viewModel(
-                factory = ComposeViewModelFactory(application, server, email, accountId)
+                factory = ComposeViewModelFactory(application, server, email, accountId, draftKey)
             )
             NewMessageScreen(
                 viewModel = viewModel,

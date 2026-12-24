@@ -1,0 +1,175 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
+package com.mobilemail.ui.newmessage
+
+import android.app.Application
+import com.mobilemail.data.local.LocalAccountIdentity
+import com.mobilemail.data.security.ComposeDraftStore
+import com.mobilemail.data.security.FileBackedSecureStringStore
+import com.mobilemail.data.security.SecureComposeDraftStore
+import com.mobilemail.data.security.StoredComposeDraft
+import com.mobilemail.data.sync.AttachmentFileStore
+import com.mobilemail.domain.common.Result
+import com.mobilemail.domain.model.Attachment
+import com.mobilemail.domain.model.EmailAddress
+import com.mobilemail.domain.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.MessageBody
+import com.mobilemail.domain.model.MessageDetail
+import com.mobilemail.domain.model.MessageFlags
+import com.mobilemail.domain.repository.IComposeRepository
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
+import java.io.File
+import java.nio.file.Files
+import java.util.Date
+
+abstract class ComposeViewModelTestBase {
+    protected lateinit var tempDir: File
+
+    companion object {
+        const val SERVER: String = "https://mail.example.com"
+        const val EMAIL: String = "user@example.com"
+    }
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        tempDir = Files.createTempDirectory("compose-view-model-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        tempDir.deleteRecursively()
+    }
+
+    protected fun message(id: String, subject: String = "Исходное письмо"): MessageDetail =
+        MessageDetail(
+            id = id,
+            threadId = "thread-$id",
+            from = EmailAddress(name = "Отправитель", email = "sender@example.com"),
+            to = listOf(EmailAddress(name = null, email = EMAIL)),
+            subject = subject,
+            date = Date(1_700_000_000_000L),
+            body = MessageBody(text = "Текст письма"),
+            flags = MessageFlags(unread = false)
+        )
+
+    protected fun openDraftStore(file: File): ComposeDraftStore =
+        SecureComposeDraftStore(FileBackedSecureStringStore(file))
+
+    protected fun ComposeDraftStore.snapshot(
+        email: String = EMAIL,
+        draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY
+    ): StoredComposeDraft? = load(LocalAccountIdentity.of(SERVER, email), draftKey)
+
+    protected fun createViewModel(
+        repository: IComposeRepository,
+        attachmentStore: AttachmentFileStore = AttachmentFileStore(tempDir),
+        draftStore: ComposeDraftStore = openDraftStore(File(tempDir, "drafts-${System.nanoTime()}.json")),
+        server: String = SERVER,
+        email: String = EMAIL,
+        accountId: String = "account-1",
+        draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY
+    ): ComposeViewModel = ComposeViewModel(
+        application = Application(),
+        server = server,
+        email = email,
+        accountId = accountId,
+        repositoryOverride = repository,
+        attachmentStoreOverride = attachmentStore,
+        draftStoreOverride = draftStore,
+        draftKey = draftKey
+    )
+}
+
+internal class RecordingRepository : IComposeRepository {
+    val saveCalls = mutableListOf<SavedDraft>()
+    val sendCalls = mutableListOf<SavedDraft>()
+    var uploadAttempts = 0
+    var uploadFailure: Throwable? = null
+    var beforeUpload: (() -> Unit)? = null
+    var onUploadStarted: (() -> Unit)? = null
+    var uploadGate: CompletableDeferred<Unit>? = null
+    var onSend: (() -> Unit)? = null
+    var onSave: (() -> Unit)? = null
+    var saveFailure: Throwable? = null
+    var savedDraftId: String? = null
+    var sendResult: Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
+
+    override suspend fun saveDraft(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<Attachment>,
+        draftId: String?
+    ): Result<String> {
+        saveCalls += SavedDraft(
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftId = draftId
+        )
+        onSave?.invoke()
+        val failure = saveFailure
+        if (failure != null) return Result.Error(failure)
+        return Result.Success(savedDraftId ?: "draft-${saveCalls.size}")
+    }
+
+    override suspend fun uploadAttachment(
+        data: ByteArray,
+        mimeType: String,
+        filename: String
+    ): Result<Attachment> {
+        uploadAttempts++
+        beforeUpload?.invoke()
+        onUploadStarted?.invoke()
+        uploadGate?.await()
+        val failure = uploadFailure
+        if (failure != null) return Result.Error(failure)
+        return Result.Success(
+            Attachment(
+                id = "blob-$filename",
+                filename = filename,
+                mime = mimeType,
+                size = data.size.toLong(),
+                isUploaded = true
+            )
+        )
+    }
+
+    override suspend fun sendMessage(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<Attachment>,
+        draftId: String?,
+        onBeforeSubmission: (suspend () -> Unit)?
+    ): Result<String> {
+        sendCalls += SavedDraft(
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftId = draftId
+        )
+        onSend?.invoke()
+        return sendResult
+    }
+
+    override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =
+        Result.Error(IllegalStateException("статус не ожидался"))
+}
+
+internal data class SavedDraft(
+    val subject: String,
+    val body: String,
+    val attachments: List<Attachment>,
+    val draftId: String? = null
+)
