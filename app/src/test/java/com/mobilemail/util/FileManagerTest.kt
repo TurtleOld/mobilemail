@@ -53,6 +53,21 @@ class FileManagerTest {
     }
 
     @Test
+    fun `fails clearly and deletes unfinished download when output stream is unavailable`() = runBlocking {
+        val source = temporaryFolder.newFile("source.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val storage = RecordingStorage(outputFactory = { null })
+
+        val result = runCatching {
+            saveToDownloadsWithStorage(storage, "file.pdf", source, "application/pdf")
+        }
+
+        assertEquals("Не удалось открыть файл в Downloads", result.exceptionOrNull()?.message)
+        assertEquals(listOf("insert:file.pdf", "open:uri-1", "delete:uri-1"), storage.events)
+        assertTrue(storage.deleted)
+        assertNull(storage.publishedBytes)
+    }
+
+    @Test
     fun `deletes unfinished download when writing fails`() = runBlocking {
         val source = temporaryFolder.newFile("source.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val storage = RecordingStorage(outputFactory = { FailingOutputStream() })
@@ -65,6 +80,26 @@ class FileManagerTest {
         assertEquals(listOf("insert:file.pdf", "open:uri-1", "delete:uri-1"), storage.events)
         assertTrue(storage.deleted)
         assertNull(storage.publishedBytes)
+    }
+
+    @Test
+    fun `preserves original failure when cleanup delete fails`() = runBlocking {
+        val source = temporaryFolder.newFile("source.bin").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val cleanupError = IllegalStateException("delete failed")
+        val storage = RecordingStorage(
+            outputFactory = { FailingOutputStream() },
+            deleteError = cleanupError
+        )
+
+        val result = runCatching {
+            saveToDownloadsWithStorage(storage, "file.pdf", source, "application/pdf")
+        }
+
+        val failure = result.exceptionOrNull()
+        assertTrue(failure is IOException)
+        assertEquals("disk full", failure?.message)
+        assertEquals(listOf(cleanupError), failure?.suppressedExceptions)
+        assertEquals(listOf("insert:file.pdf", "open:uri-1", "delete:uri-1"), storage.events)
     }
 
     @Test
@@ -109,9 +144,10 @@ class FileManagerTest {
     }
 
     private class RecordingStorage(
-        private val outputFactory: () -> OutputStream = { ByteArrayOutputStream() },
+        private val outputFactory: () -> OutputStream? = { ByteArrayOutputStream() },
         private val publishResult: Int = 1,
-        private val onFirstWrite: (() -> Unit)? = null
+        private val onFirstWrite: (() -> Unit)? = null,
+        private val deleteError: Throwable? = null
     ) : DownloadsStorage<String> {
         val events = mutableListOf<String>()
         var closedBytes: ByteArray? = null
@@ -123,10 +159,10 @@ class FileManagerTest {
             return "uri-1"
         }
 
-        override fun openOutputStream(target: String): OutputStream {
+        override fun openOutputStream(target: String): OutputStream? {
             events += "open:$target"
+            val delegate = outputFactory() ?: return null
             return object : OutputStream() {
-                private val delegate = outputFactory()
                 private var wroteOnce = false
 
                 override fun write(b: Int) {
@@ -167,13 +203,21 @@ class FileManagerTest {
 
         override fun delete(target: String) {
             events += "delete:$target"
+            deleteError?.let { throw it }
             deleted = true
         }
     }
 
-    private class FailingOutputStream : OutputStream() {
+    private class FailingOutputStream(
+        private val bytesBeforeFailure: Int = 2
+    ) : OutputStream() {
+        private var written = 0
+
         override fun write(b: Int) {
-            throw IOException("disk full")
+            if (written >= bytesBeforeFailure) {
+                throw IOException("disk full")
+            }
+            written++
         }
     }
 }

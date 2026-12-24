@@ -108,7 +108,12 @@ internal suspend fun <T> saveToDownloadsWithStorage(
         val updated = storage.publish(target)
         check(updated > 0) { "Не удалось опубликовать файл в Downloads" }
     } catch (e: Throwable) {
-        storage.delete(target)
+        try {
+            storage.delete(target)
+        } catch (cleanupError: Throwable) {
+            e.addSuppressed(cleanupError)
+            Log.w("FileManager", "Не удалось удалить файл в Downloads", cleanupError)
+        }
         throw e
     }
     return target
@@ -148,7 +153,10 @@ private class AndroidDownloadsStorage(private val context: Context) : DownloadsS
     }
 
     override fun delete(target: Uri) {
-        context.contentResolver.delete(target, null, null)
+        val deleted = context.contentResolver.delete(target, null, null)
+        if (deleted == 0) {
+            Log.w("FileManager", "Не удалось удалить файл в Downloads: $target")
+        }
     }
 
     private companion object {
