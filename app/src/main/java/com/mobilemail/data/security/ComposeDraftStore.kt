@@ -89,7 +89,7 @@ class SecureComposeDraftStore internal constructor(
 
     override fun clearAll(): List<StoredComposeDraft> {
         val removed = readIndex().flatMap { accountKey -> readAccount(accountKey).values }
-        secureStore.clear()
+        check(secureStore.clear()) { "Не удалось очистить черновики" }
         return removed
     }
 

@@ -110,4 +110,40 @@ class PinLockPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `shouldRedirectToPinLock does not bounce back to pin lock after lock state is cleared`() {
+        assertFalse(
+            PinLockPolicy.shouldRedirectToPinLock(
+                isPinLocked = true,
+                isLockStateActive = false,
+                currentRoute = "login",
+                pinLockRoute = "pin_lock",
+            )
+        )
+        assertFalse(
+            PinLockPolicy.shouldRedirectToPinLock(
+                isPinLocked = false,
+                isLockStateActive = true,
+                currentRoute = "login",
+                pinLockRoute = "pin_lock",
+            )
+        )
+        assertFalse(
+            PinLockPolicy.shouldRedirectToPinLock(
+                isPinLocked = true,
+                isLockStateActive = true,
+                currentRoute = "pin_lock",
+                pinLockRoute = "pin_lock",
+            )
+        )
+        assertTrue(
+            PinLockPolicy.shouldRedirectToPinLock(
+                isPinLocked = true,
+                isLockStateActive = true,
+                currentRoute = "messages",
+                pinLockRoute = "pin_lock",
+            )
+        )
+    }
 }

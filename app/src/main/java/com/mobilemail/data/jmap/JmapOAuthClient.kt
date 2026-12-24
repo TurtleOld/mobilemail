@@ -20,6 +20,7 @@ import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.OAuthTokenRefresh
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
+import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.util.LogRedactor
 import java.io.File
 import java.io.FileOutputStream
@@ -128,9 +129,16 @@ class JmapOAuthClient(
         val refreshToken = stored?.refreshToken
             ?: throw OAuthTokenExpiredException("Токен отсутствует или истёк. Требуется авторизация.")
 
+        val startEpoch = WipeEpoch.current()
         val newToken = tokenRefresh.refreshToken(refreshToken)
-        tokenStoreAccess.saveTokens(serverUrl, email, newToken)
+        saveTokensIfEpochCurrent(startEpoch, newToken)
         newToken.accessToken
+    }
+
+    private fun saveTokensIfEpochCurrent(startEpoch: Long, newToken: com.mobilemail.data.oauth.TokenResponse) {
+        WipeEpoch.withWriteGuard(startEpoch) {
+            tokenStoreAccess.saveTokens(serverUrl, email, newToken)
+        } ?: throw OAuthTokenExpiredException("Сессия сброшена во время обновления токена.")
     }
 
     private fun needsRefresh(stored: StoredToken, refreshWindowMillis: Long): Boolean {
@@ -165,9 +173,10 @@ class JmapOAuthClient(
      * хранилище и переводит приложение в состояние «нужен повторный вход».
      */
     private suspend fun refreshAndStore(refreshToken: String): String {
+        val startEpoch = WipeEpoch.current()
         try {
             val newToken = tokenRefresh.refreshToken(refreshToken)
-            tokenStoreAccess.saveTokens(serverUrl, email, newToken)
+            saveTokensIfEpochCurrent(startEpoch, newToken)
             return newToken.accessToken
         } catch (e: Exception) {
             when (val outcome = OAuthRefreshFailureClassifier.classify(e)) {

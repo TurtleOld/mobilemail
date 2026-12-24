@@ -12,6 +12,8 @@ import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
+import com.mobilemail.data.security.WipeEpoch
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 
 data class TokenRefreshSummary(
@@ -48,6 +50,7 @@ class TokenRefreshWorker(
             return TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
         }
 
+        val startEpoch = WipeEpoch.current()
         return try {
             val client = MailClientFactory.create(
                 application = applicationContext,
@@ -57,8 +60,14 @@ class TokenRefreshWorker(
             )
             client.getValidAccessToken(REFRESH_WINDOW_MILLIS)
             TokenRefreshSummary(refreshedCount = 1, failedCount = 0, skippedCount = 0)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
-            handleRefreshFailure(tokenStore, session, error)
+            if (!WipeEpoch.isCurrent(startEpoch)) {
+                TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
+            } else {
+                handleRefreshFailure(tokenStore, session, error)
+            }
         }
     }
 

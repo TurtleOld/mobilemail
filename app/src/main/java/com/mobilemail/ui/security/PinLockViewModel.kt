@@ -20,6 +20,9 @@ data class PinLockUiState(
     val remainingLockoutMillis: Long = 0L,
     val isUnlocked: Boolean = false,
     val shouldLogout: Boolean = false,
+    val isMaxAttemptsExceeded: Boolean = false,
+    val isWiping: Boolean = false,
+    val hasWipeFailed: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isBiometricAvailable: Boolean = false,
     val showBiometricPrompt: Boolean = false,
@@ -29,11 +32,15 @@ data class PinLockUiState(
 )
 
 class PinLockViewModel(
-    application: Application
+    application: Application,
+    private val pinManager: PinManager = PinManager(application),
+    private val canUseBiometric: () -> Boolean = {
+        BiometricManager.from(application).canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+        ) == BiometricManager.BIOMETRIC_SUCCESS
+    },
 ) : AndroidViewModel(application) {
-
-    private val pinManager = PinManager(application)
-    private val biometricManager = BiometricManager.from(application)
 
     private val _uiState = MutableStateFlow(PinLockUiState())
     val uiState: StateFlow<PinLockUiState> = _uiState.asStateFlow()
@@ -74,10 +81,11 @@ class PinLockViewModel(
                 }
             }
             PinConfigState.Enabled -> {
-                val canAuthenticate = biometricManager.canAuthenticate(
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
-                ) == BiometricManager.BIOMETRIC_SUCCESS
+                if (pinManager.hasExceededMaxAttempts()) {
+                    handleMaxAttemptsExceeded()
+                    return
+                }
+                val canAuthenticate = canUseBiometric()
 
                 // Отпечаток — основной способ входа: запрашиваем его сразу,
                 // если устройство поддерживает биометрию. PIN остаётся как fallback.
@@ -92,12 +100,9 @@ class PinLockViewModel(
                         showBiometricPrompt = canAuthenticate,
                         isRecoveryRequired = false,
                         recoveryError = null,
-                        showResetConfirmation = false
+                        showResetConfirmation = false,
+                        isMaxAttemptsExceeded = false
                     )
-                }
-
-                if (pinManager.hasExceededMaxAttempts()) {
-                    handleMaxAttemptsExceeded()
                 }
             }
         }
@@ -120,9 +125,22 @@ class PinLockViewModel(
             it.copy(
                 showResetConfirmation = false,
                 error = null,
-                shouldLogout = true
+                shouldLogout = true,
+                isMaxAttemptsExceeded = false
             )
         }
+    }
+
+    fun onWipeStarted(): Boolean {
+        if (_uiState.value.isWiping) return false
+        _uiState.update {
+            it.copy(
+                isWiping = true,
+                hasWipeFailed = false,
+                shouldLogout = false,
+            )
+        }
+        return true
     }
 
     fun onLogoutResetFailed() {
@@ -130,13 +148,15 @@ class PinLockViewModel(
             it.copy(
                 showResetConfirmation = false,
                 shouldLogout = false,
+                isWiping = false,
+                hasWipeFailed = true,
                 error = "Не удалось сбросить настройки PIN. Повторите попытку."
             )
         }
     }
 
     fun onPinChanged(pin: String) {
-        if (_uiState.value.isRecoveryRequired) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
         if (!canAttemptPin()) return
         if (pin.length <= PinManager.PIN_LENGTH && pin.all { it.isDigit() }) {
             _uiState.update {
@@ -150,7 +170,7 @@ class PinLockViewModel(
     }
 
     fun onPinDigitEntered(digit: String) {
-        if (_uiState.value.isRecoveryRequired) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
         if (!canAttemptPin()) return
         val currentPin = _uiState.value.pin
         if (currentPin.length < PinManager.PIN_LENGTH) {
@@ -166,7 +186,7 @@ class PinLockViewModel(
     }
 
     fun onPinDigitDeleted() {
-        if (_uiState.value.isRecoveryRequired) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
         val currentPin = _uiState.value.pin
         if (currentPin.isNotEmpty()) {
             _uiState.update {
@@ -239,17 +259,29 @@ class PinLockViewModel(
     }
 
     private fun handleMaxAttemptsExceeded() {
-        pinManager.clearPin()
         _uiState.update {
             it.copy(
+                pin = "",
                 shouldLogout = true,
-                error = "Превышено количество попыток. PIN-код сброшен."
+                isMaxAttemptsExceeded = true,
+                isWiping = false,
+                hasWipeFailed = false,
+                isBiometricEnabled = false,
+                isBiometricAvailable = false,
+                showBiometricPrompt = false,
+                error = "Превышено количество попыток. Выполняется очистка данных и выход."
             )
         }
     }
 
     fun onBiometricSuccess() {
-        if (_uiState.value.isRecoveryRequired) return
+        if (
+            _uiState.value.isRecoveryRequired ||
+            _uiState.value.isMaxAttemptsExceeded ||
+            pinManager.hasExceededMaxAttempts()
+        ) {
+            return
+        }
         pinManager.resetFailedAttempts()
         _uiState.update {
             it.copy(
@@ -276,7 +308,11 @@ class PinLockViewModel(
     }
 
     fun requestBiometric() {
-        if (!_uiState.value.isRecoveryRequired && _uiState.value.isBiometricEnabled) {
+        if (
+            !_uiState.value.isRecoveryRequired &&
+            !_uiState.value.isMaxAttemptsExceeded &&
+            _uiState.value.isBiometricEnabled
+        ) {
             _uiState.update {
                 it.copy(showBiometricPrompt = true)
             }

@@ -532,6 +532,25 @@ class MailRepositoryCacheCleanupTest {
         syncedAt = syncedAt
     )
 
+    @Test
+    fun `late response after wipe does not write stale emails back to room`() = runTest {
+        val dao = FakeStoredMessageDao(listOf(cachedMessage("old", dateMillis = 100)))
+        val api = FakeCacheJmapApi(
+            queryResult = { _, _, _ -> EmailQueryResult(ids = listOf("stale"), position = 0, total = 1) },
+            emails = mapOf("stale" to serverEmail("stale", dateMillis = 200)),
+            onGetEmails = {
+                com.mobilemail.data.security.WipeEpoch.withSuspendWipeLock {
+                    dao.messages.clear()
+                }
+            },
+        )
+        val repository = MailRepository(api, dao, localAccountId = ACCOUNT)
+
+        repository.getMessagesPage(FOLDER, position = 0, limit = 50, forceRefresh = true).getOrThrow()
+
+        assertTrue("Stale response after wipe must not persist rows", dao.messages.isEmpty())
+    }
+
     private fun serverEmail(
         id: String,
         dateMillis: Long,
@@ -552,7 +571,8 @@ class MailRepositoryCacheCleanupTest {
         private val queryResults: ((String, Int, Int) -> EmailQueryResult)? = null,
         private val emails: Map<String, JmapEmail> = emptyMap(),
         var offline: Boolean = false,
-        private val sessionOffline: Boolean = false
+        private val sessionOffline: Boolean = false,
+        private val onGetEmails: suspend () -> Unit = {}
     ) : JmapApi {
 
         override suspend fun getSession(): JmapSession {
@@ -587,6 +607,7 @@ class MailRepositoryCacheCleanupTest {
             properties: List<String>?
         ): List<JmapEmail> {
             if (offline) throw IOException("offline")
+            onGetEmails()
             return ids.mapNotNull { emails[it] }
         }
 

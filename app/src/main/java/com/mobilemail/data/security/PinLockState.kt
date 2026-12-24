@@ -25,4 +25,11 @@ object PinLockPolicy {
             PinConfigState.Enabled -> !isOAuthBrowserSessionActive
         }
     }
+
+    fun shouldRedirectToPinLock(
+        isPinLocked: Boolean,
+        isLockStateActive: Boolean,
+        currentRoute: String?,
+        pinLockRoute: String,
+    ): Boolean = isPinLocked && isLockStateActive && currentRoute != pinLockRoute
 }

@@ -11,6 +11,8 @@ import androidx.navigation.NavDeepLinkRequest
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.mobilemail.data.security.PinLockPolicy
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.notifications.PushNavigationStore
 
 private const val TAG = "AppNavigationHost"
@@ -65,7 +67,14 @@ private fun PinLockNavigationEffect(
     currentRoute: String?,
 ) {
     LaunchedEffect(isPinLocked, currentRoute) {
-        if (isPinLocked && currentRoute != AppRoutes.PinLock) {
+        if (
+            PinLockPolicy.shouldRedirectToPinLock(
+                isPinLocked = isPinLocked,
+                isLockStateActive = PinLockState.isLocked.value,
+                currentRoute = currentRoute,
+                pinLockRoute = AppRoutes.PinLock,
+            )
+        ) {
             navController.navigate(AppRoutes.PinLock) {
                 launchSingleTop = true
             }

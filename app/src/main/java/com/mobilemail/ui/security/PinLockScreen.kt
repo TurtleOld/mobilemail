@@ -65,7 +65,7 @@ private fun Context.findActivity(): FragmentActivity? {
 fun PinLockScreen(
     viewModel: PinLockViewModel,
     onUnlocked: () -> Unit,
-    onLogout: () -> Unit
+    onLogout: (forceFullWipe: Boolean) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -79,13 +79,13 @@ fun PinLockScreen(
 
     LaunchedEffect(uiState.shouldLogout) {
         if (uiState.shouldLogout) {
-            onLogout()
+            onLogout(uiState.isMaxAttemptsExceeded)
         }
     }
 
-    LaunchedEffect(uiState.showBiometricPrompt) {
+    LaunchedEffect(uiState.showBiometricPrompt, uiState.isMaxAttemptsExceeded) {
         val activity = context.findActivity()
-        if (uiState.showBiometricPrompt && activity != null) {
+        if (uiState.showBiometricPrompt && !uiState.isMaxAttemptsExceeded && activity != null) {
             val executor = ContextCompat.getMainExecutor(activity)
             val biometricPrompt = BiometricPrompt(
                 activity,
@@ -194,6 +194,13 @@ fun PinLockScreen(
                             )
                         }
 
+                        if (uiState.isMaxAttemptsExceeded && uiState.hasWipeFailed && !uiState.isWiping) {
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Button(onClick = { onLogout(true) }) {
+                                Text("Повторить очистку")
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(32.dp))
 
                         Column(
@@ -204,7 +211,7 @@ fun PinLockScreen(
                                 listOf("4", "5", "6"),
                                 listOf("7", "8", "9"),
                                 listOf(
-                                    if (uiState.isBiometricEnabled) "bio" else "",
+                                    if (uiState.isBiometricEnabled && !uiState.isMaxAttemptsExceeded) "bio" else "",
                                     "0",
                                     "del"
                                 )
