@@ -132,4 +132,143 @@ class PinManagerFailClosedTest {
 
         assertFalse(manager.clearPin())
     }
+
+    @Test
+    fun `lockout uses monotonic clock and rebases on reboot without clearing delay`() {
+        var monotonicNow = 100_000L
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(secureStore = store, monotonicTimeMillis = { monotonicNow })
+        manager.savePin("123456")
+
+        manager.incrementFailedAttempts()
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+
+        // Simulate monotonic time advancing by half the delay.
+        monotonicNow += 1_000L
+        assertEquals(1_000L, manager.getRemainingLockoutMillis())
+
+        // Simulate device reboot resetting monotonic clock to a smaller value.
+        monotonicNow = 500L
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+
+        // After the rebased full window elapses, lockout expires cleanly.
+        monotonicNow = 500L + PinLockoutPolicy.delayForAttempts(1)
+        assertEquals(0L, manager.getRemainingLockoutMillis())
+    }
+
+    @Test
+    fun `biometric flag defaults to false persists updates and clears with pin`() {
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(secureStore = store, monotonicTimeMillis = { 0L })
+        manager.savePin("123456")
+
+        assertFalse(manager.isBiometricEnabled())
+
+        manager.setBiometricEnabled(true)
+        assertTrue(manager.isBiometricEnabled())
+
+        manager.setBiometricEnabled(false)
+        assertFalse(manager.isBiometricEnabled())
+
+        manager.setBiometricEnabled(true)
+        manager.clearPin()
+        assertFalse(manager.isBiometricEnabled())
+    }
+
+    @Test
+    fun `savePin and verifyPinResult accept valid pin and reject invalid pin`() {
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(secureStore = store, monotonicTimeMillis = { 0L })
+
+        manager.savePin("482910")
+
+        assertEquals(PinVerificationResult.Valid, manager.verifyPinResult("482910"))
+        assertEquals(PinVerificationResult.Invalid, manager.verifyPinResult("482911"))
+    }
+
+    @Test
+    fun `lockout restarts full delay when boot count changes even if elapsed time is larger`() {
+        var monotonicNow = 1_000L
+        var bootCount = 7
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(
+            secureStore = store,
+            monotonicTimeMillis = { monotonicNow },
+            bootCountProvider = { bootCount },
+        )
+        manager.savePin("123456")
+
+        manager.incrementFailedAttempts()
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+
+        // Simulate reboot where new uptime is already larger than old failedAt + delay.
+        bootCount = 8
+        monotonicNow = 60_000L
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+
+        // After the full delay elapses in the new boot, lockout expires.
+        monotonicNow += PinLockoutPolicy.delayForAttempts(1)
+        assertEquals(0L, manager.getRemainingLockoutMillis())
+    }
+
+    @Test
+    fun `missing or corrupted monotonic timestamp with failed attempts rebases to full delay`() {
+        var monotonicNow = 50_000L
+        val store = InMemorySecureKeyValueStore()
+        store.putInt("failed_attempts", 3)
+        store.putLong("last_failed_attempt_at_millis", 1_000L) // legacy wall-clock key
+        val manager = PinManager(
+            secureStore = store,
+            monotonicTimeMillis = { monotonicNow },
+            bootCountProvider = { 1 },
+        )
+
+        // First read must stay fail-closed and persist a fresh monotonic anchor.
+        assertEquals(PinLockoutPolicy.delayForAttempts(3), manager.getRemainingLockoutMillis())
+
+        // Wait half the delay and confirm countdown uses the persisted anchor.
+        monotonicNow += 3_000L
+        assertEquals(PinLockoutPolicy.delayForAttempts(3) - 3_000L, manager.getRemainingLockoutMillis())
+
+        // Corrupt the monotonic timestamp and verify fail-closed rebase again.
+        store.putFailure("last_failed_attempt_elapsed_millis", reason = "Corrupted entry")
+        assertEquals(PinLockoutPolicy.delayForAttempts(3), manager.getRemainingLockoutMillis())
+    }
+
+    @Test
+    fun `savePin and clearPin update reactive PinLockState isPinEnabled`() {
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(secureStore = store, monotonicTimeMillis = { 0L })
+
+        PinLockState.updatePinEnabled(false)
+        manager.savePin("123456")
+        assertTrue(PinLockState.isPinEnabled.value)
+
+        assertTrue(manager.clearPin())
+        assertFalse(PinLockState.isPinEnabled.value)
+    }
+
+    @Test
+    fun `unavailable boot count keeps countdown within process and rebases across process restart`() {
+        var monotonicNow = 10_000L
+        val store = InMemorySecureKeyValueStore()
+        val manager = PinManager(
+            secureStore = store,
+            monotonicTimeMillis = { monotonicNow },
+            bootCountProvider = { null },
+        )
+        manager.savePin("123456")
+
+        manager.incrementFailedAttempts()
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+
+        // Within the same process session, countdown advances normally.
+        monotonicNow += 1_000L
+        assertEquals(1_000L, manager.getRemainingLockoutMillis())
+
+        // Simulate a previous process token persisted before restart (fail-closed).
+        store.putString("last_failed_attempt_boot_id", "proc:previous-process-token")
+        monotonicNow += 10_000L
+        assertEquals(PinLockoutPolicy.delayForAttempts(1), manager.getRemainingLockoutMillis())
+    }
 }

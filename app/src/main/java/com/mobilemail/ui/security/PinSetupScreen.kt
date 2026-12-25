@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,9 +45,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -114,6 +115,7 @@ fun PinSetupScreen(
             val promptInfo = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Включение биометрии")
                 .setSubtitle("Подтвердите биометрией для включения")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText("Отмена")
                 .build()
 
@@ -259,7 +261,7 @@ fun PinSetupScreen(
                                 Button(
                                     onClick = { viewModel.onConfirmPinEntered() },
                                     modifier = Modifier.weight(1f),
-                                    enabled = uiState.confirmPin.length == PinManager.PIN_LENGTH
+                                    enabled = uiState.confirmPin.length == PinManager.PIN_LENGTH && !uiState.isProcessing
                                 ) {
                                     Text("Сохранить")
                                 }
@@ -315,5 +317,43 @@ fun PinSetupScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
+
+    if (uiState.isConfirmingDisable) {
+        AlertDialog(
+            onDismissRequest = viewModel::cancelDisablePin,
+            title = { Text("Отключение PIN-кода") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Введите текущий PIN-код для отключения защиты")
+                    OutlinedTextField(
+                        value = uiState.disablePin,
+                        onValueChange = viewModel::onDisablePinChanged,
+                        label = { Text("Текущий PIN-код") },
+                        modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        isError = uiState.disablePinError != null,
+                        supportingText = uiState.disablePinError?.let { errorText ->
+                            { Text(errorText) }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmDisablePin,
+                    enabled = uiState.disablePin.length == PinManager.PIN_LENGTH && !uiState.isProcessing
+                ) {
+                    Text("Отключить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelDisablePin) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 }

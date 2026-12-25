@@ -5,13 +5,19 @@ import androidx.biometric.BiometricManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import com.mobilemail.data.security.PinConfigState
 import com.mobilemail.data.security.PinManager
 import com.mobilemail.data.security.PinVerificationResult
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class PinLockUiState(
     val pin: String = "",
@@ -26,6 +32,7 @@ data class PinLockUiState(
     val isBiometricEnabled: Boolean = false,
     val isBiometricAvailable: Boolean = false,
     val showBiometricPrompt: Boolean = false,
+    val isVerifying: Boolean = false,
     val isRecoveryRequired: Boolean = false,
     val recoveryError: String? = null,
     val showResetConfirmation: Boolean = false
@@ -36,10 +43,10 @@ class PinLockViewModel(
     private val pinManager: PinManager = PinManager(application),
     private val canUseBiometric: () -> Boolean = {
         BiometricManager.from(application).canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
         ) == BiometricManager.BIOMETRIC_SUCCESS
     },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(PinLockUiState())
@@ -85,19 +92,21 @@ class PinLockViewModel(
                     handleMaxAttemptsExceeded()
                     return
                 }
-                val canAuthenticate = canUseBiometric()
+                val isBiometricAvailable = canUseBiometric()
+                val isBiometricEnabled = pinManager.isBiometricEnabled() && isBiometricAvailable
+                val remainingLockoutMillis = pinManager.getRemainingLockoutMillis()
+                val showBiometricPrompt = isBiometricEnabled && remainingLockoutMillis <= 0L
 
-                // Отпечаток — основной способ входа: запрашиваем его сразу,
-                // если устройство поддерживает биометрию. PIN остаётся как fallback.
                 _uiState.update {
                     it.copy(
                         pin = "",
                         error = null,
                         failedAttempts = pinManager.getFailedAttempts(),
-                        remainingLockoutMillis = pinManager.getRemainingLockoutMillis(),
-                        isBiometricEnabled = canAuthenticate,
-                        isBiometricAvailable = canAuthenticate,
-                        showBiometricPrompt = canAuthenticate,
+                        remainingLockoutMillis = remainingLockoutMillis,
+                        isBiometricEnabled = isBiometricEnabled,
+                        isBiometricAvailable = isBiometricAvailable,
+                        showBiometricPrompt = showBiometricPrompt,
+                        isVerifying = false,
                         isRecoveryRequired = false,
                         recoveryError = null,
                         showResetConfirmation = false,
@@ -156,7 +165,7 @@ class PinLockViewModel(
     }
 
     fun onPinChanged(pin: String) {
-        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded || _uiState.value.isVerifying) return
         if (!canAttemptPin()) return
         if (pin.length <= PinManager.PIN_LENGTH && pin.all { it.isDigit() }) {
             _uiState.update {
@@ -170,7 +179,7 @@ class PinLockViewModel(
     }
 
     fun onPinDigitEntered(digit: String) {
-        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded || _uiState.value.isVerifying) return
         if (!canAttemptPin()) return
         val currentPin = _uiState.value.pin
         if (currentPin.length < PinManager.PIN_LENGTH) {
@@ -186,7 +195,7 @@ class PinLockViewModel(
     }
 
     fun onPinDigitDeleted() {
-        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded) return
+        if (_uiState.value.isRecoveryRequired || _uiState.value.isMaxAttemptsExceeded || _uiState.value.isVerifying) return
         val currentPin = _uiState.value.pin
         if (currentPin.isNotEmpty()) {
             _uiState.update {
@@ -195,45 +204,85 @@ class PinLockViewModel(
         }
     }
 
+    private data class PinCheckOutcome(
+        val result: PinVerificationResult,
+        val attempts: Int = 0,
+        val remainingLockoutMillis: Long = 0L,
+    )
+
     private fun verifyPin(pin: String) {
-        if (!canAttemptPin()) return
-        when (val result = pinManager.verifyPinResult(pin)) {
-            PinVerificationResult.Valid -> {
-                pinManager.resetFailedAttempts()
-                _uiState.update {
-                    it.copy(isUnlocked = true, error = null)
-                }
-            }
-            is PinVerificationResult.Unreadable -> {
-                _uiState.update {
-                    it.copy(
-                        pin = "",
-                        error = null,
-                        isBiometricEnabled = false,
-                        isBiometricAvailable = false,
-                        showBiometricPrompt = false,
-                        isRecoveryRequired = true,
-                        recoveryError = result.reason,
-                        showResetConfirmation = false
+        if (!canAttemptPin() || _uiState.value.isVerifying) return
+        _uiState.update { it.copy(isVerifying = true, showBiometricPrompt = false) }
+        viewModelScope.launch {
+            val outcome = withContext(ioDispatcher) {
+                if (pinManager.hasExceededMaxAttempts()) {
+                    return@withContext PinCheckOutcome(
+                        result = PinVerificationResult.Invalid,
+                        attempts = pinManager.getFailedAttempts(),
                     )
                 }
+                val verificationResult = pinManager.verifyPinResult(pin)
+                withContext(NonCancellable) {
+                    when (verificationResult) {
+                        PinVerificationResult.Valid -> {
+                            pinManager.resetFailedAttempts()
+                            PinCheckOutcome(result = verificationResult)
+                        }
+                        PinVerificationResult.Invalid -> {
+                            val attempts = pinManager.incrementFailedAttempts()
+                            PinCheckOutcome(
+                                result = verificationResult,
+                                attempts = attempts,
+                                remainingLockoutMillis = pinManager.getRemainingLockoutMillis(),
+                            )
+                        }
+                        is PinVerificationResult.Unreadable -> PinCheckOutcome(result = verificationResult)
+                    }
+                }
             }
-            PinVerificationResult.Invalid -> {
-                val attempts = pinManager.incrementFailedAttempts()
-                val remainingAttempts = PinManager.MAX_FAILED_ATTEMPTS - attempts
-                val remainingLockoutMillis = pinManager.getRemainingLockoutMillis()
-
-                if (pinManager.hasExceededMaxAttempts()) {
-                    handleMaxAttemptsExceeded()
-                } else {
-                    val delayText = formatDelay(remainingLockoutMillis)
+            when (val result = outcome.result) {
+                PinVerificationResult.Valid -> {
                     _uiState.update {
                         it.copy(
                             pin = "",
-                            error = "Неверный PIN-код. Повторите через $delayText. Осталось попыток: $remainingAttempts",
-                            failedAttempts = attempts,
-                            remainingLockoutMillis = remainingLockoutMillis
+                            isUnlocked = true,
+                            isVerifying = false,
+                            remainingLockoutMillis = 0L,
+                            error = null
                         )
+                    }
+                }
+                is PinVerificationResult.Unreadable -> {
+                    _uiState.update {
+                        it.copy(
+                            pin = "",
+                            error = null,
+                            isVerifying = false,
+                            isBiometricEnabled = false,
+                            isBiometricAvailable = false,
+                            showBiometricPrompt = false,
+                            isRecoveryRequired = true,
+                            recoveryError = result.reason,
+                            showResetConfirmation = false
+                        )
+                    }
+                }
+                PinVerificationResult.Invalid -> {
+                    if (outcome.attempts >= PinManager.MAX_FAILED_ATTEMPTS) {
+                        handleMaxAttemptsExceeded()
+                    } else {
+                        val remainingAttempts = PinManager.MAX_FAILED_ATTEMPTS - outcome.attempts
+                        val delayText = formatDelay(outcome.remainingLockoutMillis)
+                        _uiState.update {
+                            it.copy(
+                                pin = "",
+                                isVerifying = false,
+                                showBiometricPrompt = false,
+                                error = "Неверный PIN-код. Повторите через $delayText. Осталось попыток: $remainingAttempts",
+                                failedAttempts = outcome.attempts,
+                                remainingLockoutMillis = outcome.remainingLockoutMillis
+                            )
+                        }
                     }
                 }
             }
@@ -251,6 +300,7 @@ class PinLockViewModel(
         _uiState.update {
             it.copy(
                 pin = "",
+                showBiometricPrompt = false,
                 remainingLockoutMillis = remainingLockoutMillis,
                 error = "Слишком много быстрых попыток. Повторите через ${formatDelay(remainingLockoutMillis)}."
             )
@@ -262,6 +312,7 @@ class PinLockViewModel(
         _uiState.update {
             it.copy(
                 pin = "",
+                isVerifying = false,
                 shouldLogout = true,
                 isMaxAttemptsExceeded = true,
                 isWiping = false,
@@ -274,15 +325,28 @@ class PinLockViewModel(
         }
     }
 
+    private fun isBiometricDisallowed(): Boolean {
+        val state = _uiState.value
+        val blockedByState = state.isRecoveryRequired || state.isMaxAttemptsExceeded || !state.isBiometricEnabled
+        return blockedByState || pinManager.hasExceededMaxAttempts() || !pinManager.isBiometricEnabled()
+    }
+
     fun onBiometricSuccess() {
-        if (
-            _uiState.value.isRecoveryRequired ||
-            _uiState.value.isMaxAttemptsExceeded ||
-            pinManager.hasExceededMaxAttempts()
-        ) {
+        if (isBiometricDisallowed()) {
+            _uiState.update { it.copy(showBiometricPrompt = false) }
             return
         }
-        pinManager.resetFailedAttempts()
+        val remainingLockoutMillis = pinManager.getRemainingLockoutMillis()
+        if (remainingLockoutMillis > 0L) {
+            _uiState.update {
+                it.copy(
+                    showBiometricPrompt = false,
+                    remainingLockoutMillis = remainingLockoutMillis,
+                    error = "Слишком много быстрых попыток. Повторите через ${formatDelay(remainingLockoutMillis)}."
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 isUnlocked = true,
@@ -308,14 +372,26 @@ class PinLockViewModel(
     }
 
     fun requestBiometric() {
-        if (
-            !_uiState.value.isRecoveryRequired &&
-            !_uiState.value.isMaxAttemptsExceeded &&
-            _uiState.value.isBiometricEnabled
-        ) {
+        if (_uiState.value.isVerifying || isBiometricDisallowed()) {
+            _uiState.update { it.copy(showBiometricPrompt = false) }
+            return
+        }
+        val remainingLockoutMillis = pinManager.getRemainingLockoutMillis()
+        if (remainingLockoutMillis > 0L) {
             _uiState.update {
-                it.copy(showBiometricPrompt = true)
+                it.copy(
+                    showBiometricPrompt = false,
+                    remainingLockoutMillis = remainingLockoutMillis,
+                    error = "Слишком много быстрых попыток. Повторите через ${formatDelay(remainingLockoutMillis)}."
+                )
             }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                remainingLockoutMillis = 0L,
+                showBiometricPrompt = true
+            )
         }
     }
 

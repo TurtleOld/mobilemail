@@ -7,8 +7,15 @@ object PinLockState {
     private val _isLocked = MutableStateFlow(false)
     val isLocked: StateFlow<Boolean> = _isLocked
 
+    private val _isPinEnabled = MutableStateFlow(false)
+    val isPinEnabled: StateFlow<Boolean> = _isPinEnabled
+
     fun update(locked: Boolean) {
         _isLocked.value = locked
+    }
+
+    fun updatePinEnabled(enabled: Boolean) {
+        _isPinEnabled.value = enabled
     }
 }
 
