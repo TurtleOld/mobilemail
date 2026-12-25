@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
@@ -41,6 +42,7 @@ import com.mobilemail.ui.theme.MobileMailTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private var database: AppDatabase? = null
@@ -89,9 +91,16 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val pinConfigState = pinManager.readConfigState()
-        updatePinLocked(pinConfigState !is PinConfigState.Disabled)
+        val pinEnabled = pinConfigState !is PinConfigState.Disabled
+        PinLockState.updatePinEnabled(pinEnabled)
+        updatePinLocked(pinEnabled)
         lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
-        syncSecureWindowFlag()
+        syncSecureWindowFlag(pinEnabled)
+        lifecycleScope.launch {
+            PinLockState.isPinEnabled.collect { enabled ->
+                syncSecureWindowFlag(enabled)
+            }
+        }
         scheduleAutoLock()
         navigationIntent = intent
         publishPushNavigationFromIntentUseCase(intent)
@@ -137,7 +146,9 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         OAuthBrowserSession.onAppResumed()
-        syncSecureWindowFlag()
+        val pinEnabled = pinManager.isPinEnabled()
+        PinLockState.updatePinEnabled(pinEnabled)
+        syncSecureWindowFlag(pinEnabled)
         scheduleAutoLock()
         downloadCoordinator.reconcile(activityScope)
         installCoordinator.onAppForegrounded(activityScope, unlocked = !isPinLocked)
@@ -180,8 +191,8 @@ class MainActivity : FragmentActivity() {
         autoLockHandler.postDelayed(autoLockRunnable, remainingDelay)
     }
 
-    private fun syncSecureWindowFlag() {
-        if (pinManager.isPinEnabled()) {
+    private fun syncSecureWindowFlag(pinEnabled: Boolean) {
+        if (pinEnabled) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

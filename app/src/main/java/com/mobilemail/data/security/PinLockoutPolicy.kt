@@ -19,8 +19,11 @@ object PinLockoutPolicy {
         lastFailedAttemptAtMillis: Long?,
         nowMillis: Long,
     ): Long {
-        val failedAt = lastFailedAttemptAtMillis ?: return 0L
-        val elapsed = (nowMillis - failedAt).coerceAtLeast(0L)
-        return (delayForAttempts(attempts) - elapsed).coerceAtLeast(0L)
+        val delay = delayForAttempts(attempts)
+        if (delay <= 0L) return 0L
+        val failedAt = lastFailedAttemptAtMillis ?: return delay
+        if (nowMillis < failedAt) return delay
+        val elapsed = nowMillis - failedAt
+        return (delay - elapsed).coerceAtLeast(0L)
     }
 }
