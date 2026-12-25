@@ -1,5 +1,7 @@
 package com.mobilemail.domain.usecase
 
+import kotlinx.coroutines.CancellationException
+
 data class LogoutAllParams(
     val accountIds: List<String>,
     val unsubscribeTopic: suspend (String) -> Unit,
@@ -13,28 +15,44 @@ data class LogoutAllParams(
     val clearDatabase: suspend () -> Unit = {},
     val shouldClearLocalCache: suspend () -> Boolean = { false },
     val clearComposeDrafts: suspend () -> Unit = {},
+    val beforeLocalWipe: suspend () -> Unit = {},
 )
 
 class LogoutAllUseCase {
     suspend operator fun invoke(params: LogoutAllParams): Boolean {
-        params.accountIds.forEach { params.unsubscribeTopic(it) }
         try {
-            params.revokeAllTokens()
+            params.beforeLocalWipe()
+            params.clearAllSessions()
+            params.clearAllTokens()
+            params.clearComposeDrafts()
+            params.clearJmapCaches()
+            params.clearIncomingAttachmentCache()
+            params.clearPushState()
+            if (params.shouldClearLocalCache()) {
+                params.clearDatabase()
+            }
+            if (!params.clearPin()) {
+                return false
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            // best-effort: revocation failure must not block local session clearing
-        }
-        params.clearAllSessions()
-        params.clearAllTokens()
-        if (!params.clearPin()) {
             return false
         }
-        params.clearComposeDrafts()
-        params.clearJmapCaches()
-        params.clearIncomingAttachmentCache()
-        params.clearPushState()
-        if (params.shouldClearLocalCache()) {
-            params.clearDatabase()
+        params.accountIds.forEach { accountId ->
+            runBestEffort { params.unsubscribeTopic(accountId) }
         }
+        runBestEffort { params.revokeAllTokens() }
         return true
+    }
+
+    private suspend fun runBestEffort(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // best-effort: post-wipe external cleanup failure must not block logout
+        }
     }
 }

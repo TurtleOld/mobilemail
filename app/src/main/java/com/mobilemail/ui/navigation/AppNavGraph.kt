@@ -40,8 +40,13 @@ import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.preferences.SwipeAction
 import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.security.ComposeDraftCleanup
+import com.mobilemail.data.security.WipeEpoch
+import com.mobilemail.data.sync.MailSyncWorkPolicy
 import com.mobilemail.data.sync.OfflineAttachmentStorage
 import com.mobilemail.data.sync.OfflineQueueManager
+import com.mobilemail.data.sync.OfflineQueueWorkPolicy
+import com.mobilemail.data.sync.TokenRefreshWorkPolicy
+import androidx.work.WorkManager
 import com.mobilemail.domain.usecase.HandleMessagesStartupUseCase
 import com.mobilemail.domain.usecase.LogoutAccountUseCase
 import com.mobilemail.domain.usecase.LogoutAllParams
@@ -85,6 +90,7 @@ import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.BuildConfig
 import com.mobilemail.data.security.PinManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -157,57 +163,93 @@ fun AppNavGraph(
                         }
                     }
                 },
-                onLogout = {
+                onLogout = { forceFullWipe ->
+                    if (!viewModel.onWipeStarted()) return@PinLockScreen
                     activityScope.launch {
-                        val savedAccounts = preferencesManager.getSavedAccounts()
-                        val completed = logoutAllUseCase(LogoutAllParams(
-                            accountIds = savedAccounts.map { it.accountId },
-                            unsubscribeTopic = accountPushTopicsPort::unsubscribe,
-                            revokeAllTokens = {
-                                savedAccounts.forEach { session ->
-                                    revokeTokensBestEffort(
-                                        server = session.server,
-                                        email = session.email,
-                                        tokenStore = tokenStore,
-                                        preferencesManager = preferencesManager
+                        try {
+                            val savedAccounts = readOrDefault(emptyList()) {
+                                preferencesManager.getSavedAccounts()
+                            }
+                            val accountIds = savedAccounts.map { it.accountId }
+                            val revocationSnapshots = savedAccounts.mapNotNull { session ->
+                                readOrDefault(null) {
+                                    val stored = tokenStore.getTokens(session.server, session.email)
+                                        ?: return@readOrDefault null
+                                    val endpoint = preferencesManager.getOAuthMetadata(session.server)
+                                        ?.revocationEndpoint
+                                        ?: return@readOrDefault null
+                                    TokenRevocationSnapshot(
+                                        endpoint = endpoint,
+                                        clientId = session.server,
+                                        accessToken = stored.accessToken,
+                                        refreshToken = stored.refreshToken,
                                     )
                                 }
-                            },
-                            clearAllSessions = { preferencesManager.clearAllSessions() },
-                            clearAllTokens = { tokenStore.clearAllTokens() },
-                            clearComposeDrafts = {
-                                withContext(Dispatchers.IO) {
-                                    ComposeDraftCleanup.forApplication(application).clearAll()
-                                }
-                            },
-                            clearJmapCaches = { JmapOAuthClient.clearCache() },
-                            clearPushState = {
-                                withContext(Dispatchers.IO) {
-                                    NtfyPushStateCleaner.forContext(application).clearAll()
-                                }
-                            },
-                            clearIncomingAttachmentCache = {
-                                withContext(Dispatchers.IO) {
-                                    IncomingAttachmentStorage.forContext(application).clearAll()
-                                }
-                            },
-                            clearPin = {
-                                withContext(Dispatchers.IO) { PinManager(application).clearPin() }
-                            },
-                            clearDatabase = {
-                                withContext(Dispatchers.IO) {
-                                    database.clearAllTables()
-                                    OfflineAttachmentStorage.forContext(application).clearAll()
-                                }
-                            },
-                            shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
-                        ))
-                        if (completed) {
-                            onPinUnlocked()
-                            navController.navigate(AppRoutes.Login) {
-                                popUpTo(0) { inclusive = true }
                             }
-                        } else {
+                            PinLockWipeCoordinator(logoutAllUseCase).execute(
+                                forceFullWipe = forceFullWipe,
+                                params = LogoutAllParams(
+                                    accountIds = accountIds,
+                                    beforeLocalWipe = {
+                                        WipeEpoch.advance()
+                                        cancelBackgroundMailWorkers(application)
+                                    },
+                                    unsubscribeTopic = {},
+                                    revokeAllTokens = {},
+                                    clearAllSessions = { preferencesManager.clearAllSessions() },
+                                    clearAllTokens = {
+                                        WipeEpoch.withWipeLock {
+                                            check(tokenStore.clearAllTokens()) { "Не удалось очистить токены" }
+                                        }
+                                    },
+                                    clearComposeDrafts = {
+                                        withContext(Dispatchers.IO) {
+                                            ComposeDraftCleanup.forApplication(application).clearAll()
+                                        }
+                                    },
+                                    clearJmapCaches = { JmapOAuthClient.clearCache() },
+                                    clearPushState = {
+                                        withContext(Dispatchers.IO) {
+                                            NtfyPushStateCleaner.forContext(application).clearAll()
+                                        }
+                                    },
+                                    clearIncomingAttachmentCache = {
+                                        withContext(Dispatchers.IO) {
+                                            IncomingAttachmentStorage.forContext(application).clearAll()
+                                        }
+                                    },
+                                    clearPin = {
+                                        withContext(Dispatchers.IO) { PinManager(application).clearPin() }
+                                    },
+                                    clearDatabase = {
+                                        withContext(Dispatchers.IO) {
+                                            WipeEpoch.withSuspendWipeLock {
+                                                database.clearAllTables()
+                                                OfflineAttachmentStorage.forContext(application).clearAll()
+                                            }
+                                        }
+                                    },
+                                    shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled,
+                                ),
+                                onUnlocked = onPinUnlocked,
+                                onNavigateToLogin = {
+                                    navController.navigate(AppRoutes.Login) {
+                                        popUpTo(0) { inclusive = true }
+                                    }
+                                },
+                                onLogoutFailed = viewModel::onLogoutResetFailed,
+                                launchPostWipeNetworkCleanup = {
+                                    launchPostWipeNetworkCleanup(
+                                        scope = activityScope,
+                                        accountIds = accountIds,
+                                        unsubscribeTopic = accountPushTopicsPort::unsubscribe,
+                                        revocationSnapshots = revocationSnapshots,
+                                    )
+                                },
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             viewModel.onLogoutResetFailed()
                         }
                     }
@@ -709,6 +751,68 @@ fun AppNavGraph(
     }
 }
 
+private suspend fun <T> readOrDefault(default: T, block: suspend () -> T): T = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    default
+}
+
+private fun cancelBackgroundMailWorkers(application: Application) {
+    val workManager = WorkManager.getInstance(application)
+    workManager.cancelUniqueWork(TokenRefreshWorkPolicy.UNIQUE_PERIODIC)
+    workManager.cancelUniqueWork(MailSyncWorkPolicy.UNIQUE_PERIODIC)
+    workManager.cancelUniqueWork(MailSyncWorkPolicy.UNIQUE_ONE_TIME)
+    workManager.cancelUniqueWork(OfflineQueueWorkPolicy.UNIQUE_PERIODIC)
+    workManager.cancelUniqueWork(OfflineQueueWorkPolicy.UNIQUE_ONE_TIME)
+}
+
+private fun launchPostWipeNetworkCleanup(
+    scope: CoroutineScope,
+    accountIds: List<String>,
+    unsubscribeTopic: (String) -> Unit,
+    revocationSnapshots: List<TokenRevocationSnapshot>,
+) {
+    scope.launch(Dispatchers.IO) {
+        accountIds.forEach { accountId ->
+            try {
+                unsubscribeTopic(accountId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // best-effort: unsubscribe failure after local wipe must not crash
+            }
+        }
+        revocationSnapshots.forEach { snapshot ->
+            try {
+                revokeSnapshotBestEffort(snapshot)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // best-effort: revocation failure after local wipe must not crash
+            }
+        }
+    }
+}
+
+private data class TokenRevocationSnapshot(
+    val endpoint: String,
+    val clientId: String,
+    val accessToken: String,
+    val refreshToken: String?,
+)
+
+private suspend fun revokeSnapshotBestEffort(snapshot: TokenRevocationSnapshot) {
+    val revocation = OAuthTokenRevocation(
+        revocationEndpoint = snapshot.endpoint,
+        clientId = snapshot.clientId,
+        client = OAuthTokenRevocation.createClient()
+    )
+    snapshot.refreshToken?.let { revocation.revokeToken(it, "refresh_token") }
+    revocation.revokeToken(snapshot.accessToken, "access_token")
+}
+
 private suspend fun revokeTokensBestEffort(
     server: String,
     email: String,
@@ -719,13 +823,14 @@ private suspend fun revokeTokensBestEffort(
     val metadata = preferencesManager.getOAuthMetadata(server) ?: return
     val endpoint = metadata.revocationEndpoint ?: return
 
-    val revocation = OAuthTokenRevocation(
-        revocationEndpoint = endpoint,
-        clientId = server,
-        client = OAuthTokenRevocation.createClient()
+    revokeSnapshotBestEffort(
+        TokenRevocationSnapshot(
+            endpoint = endpoint,
+            clientId = server,
+            accessToken = stored.accessToken,
+            refreshToken = stored.refreshToken,
+        )
     )
-    stored.refreshToken?.let { revocation.revokeToken(it, "refresh_token") }
-    revocation.revokeToken(stored.accessToken, "access_token")
 }
 
 private fun replyDraftRoute(

@@ -9,6 +9,7 @@ import com.mobilemail.data.local.dao.FolderDao
 import com.mobilemail.data.local.dao.MessageDao
 import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.local.LocalAccountIdentity
+import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.data.local.entity.MessageEntity
 import com.mobilemail.data.model.Folder
 import com.mobilemail.data.model.MessageDetail
@@ -127,6 +128,7 @@ class MailRepository(
                 )
             }
 
+            val fetchStartEpoch = WipeEpoch.current()
             val emails = fetchEmailDetails(folderId, accountId, queryResult.ids)
             val serverMessages = emails.map { it.toMessageListItem(::parseAttachments) }
             val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
@@ -135,7 +137,8 @@ class MailRepository(
                 folderId = folderId,
                 accountId = accountId,
                 queryState = queryResult.queryState,
-                queriedIds = queryResult.ids
+                queriedIds = queryResult.ids,
+                expectedEpoch = fetchStartEpoch
             )
             val result = applyPendingActions(
                 serverMessages, folderId, pendingActions, position == 0, movedOnFirstPage
@@ -343,22 +346,29 @@ class MailRepository(
         folderId: String,
         accountId: String,
         queryState: String?,
-        queriedIds: List<String>
+        queriedIds: List<String>,
+        expectedEpoch: Long
     ) {
         val accountKey = localAccountId ?: return
         messageDao?.let { dao ->
             try {
-                val now = System.currentTimeMillis()
-                val messagesToSave = result.map { messageListItem ->
-                    // The cache mirrors the server. Local intents are applied when reading,
-                    // so a stale row must never win over a fresh server response.
-                    messageListItem.toMessageEntity(folderId, accountId, accountKey).copy(syncedAt = now)
+                if (!WipeEpoch.isCurrent(expectedEpoch)) return
+                val staleIds = findStaleMessageIds(dao, folderId, accountId, accountKey, queriedIds)
+                WipeEpoch.withSuspendWriteGuard(expectedEpoch) {
+                    val now = System.currentTimeMillis()
+                    val messagesToSave = result.map { messageListItem ->
+                        // The cache mirrors the server. Local intents are applied when reading,
+                        // so a stale row must never win over a fresh server response.
+                        messageListItem.toMessageEntity(folderId, accountId, accountKey).copy(syncedAt = now)
+                    }
+                    dao.upsertListMessages(messagesToSave)
+                    if (staleIds.isNotEmpty()) {
+                        dao.deleteMessagesByIds(staleIds, folderId, accountKey)
+                    }
+                    trimFolderCache(folderId, accountKey)
+                    folderDao?.updateFolderSyncState(folderId, accountKey, queryState, now)
+                    Log.d("MailRepository", "Письма сохранены в кэш: ${result.size}")
                 }
-                dao.upsertListMessages(messagesToSave)
-                pruneStaleMessages(dao, folderId, accountId, accountKey, queriedIds)
-                trimFolderCache(folderId, accountKey)
-                folderDao?.updateFolderSyncState(folderId, accountKey, queryState, now)
-                Log.d("MailRepository", "Письма сохранены в кэш: ${result.size}")
             } catch (e: Exception) {
                 Log.e("MailRepository", "Ошибка сохранения писем в кэш", e)
             }
@@ -372,28 +382,25 @@ class MailRepository(
      * in batch by requesting their mailboxIds. Rows of later pages that are still in the folder
      * stay cached, while messages deleted or moved away anywhere in the cached range are removed.
      */
-    private suspend fun pruneStaleMessages(
+    private suspend fun findStaleMessageIds(
         dao: MessageDao,
         folderId: String,
         accountId: String,
         localAccountId: String,
         queriedIds: List<String>
-    ) {
+    ): List<String> {
         val cachedIds = dao.getMessageIdsByFolder(folderId, localAccountId)
-        if (cachedIds.isEmpty()) return
+        if (cachedIds.isEmpty()) return emptyList()
         val knownIds = queriedIds.toSet()
         val candidates = cachedIds.filterNot { it in knownIds }
-        if (candidates.isEmpty()) return
+        if (candidates.isEmpty()) return emptyList()
         val stillInFolder = try {
             filterIdsStillInFolder(accountId, folderId, candidates)
         } catch (e: Exception) {
             Log.e("MailRepository", "Не удалось проверить принадлежность писем папке", e)
-            return
+            return emptyList()
         }
-        val staleIds = candidates.filterNot { it in stillInFolder }
-        if (staleIds.isNotEmpty()) {
-            dao.deleteMessagesByIds(staleIds, folderId, localAccountId)
-        }
+        return candidates.filterNot { it in stillInFolder }
     }
 
     private suspend fun filterIdsStillInFolder(

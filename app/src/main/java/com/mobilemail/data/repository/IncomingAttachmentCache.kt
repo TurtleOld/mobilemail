@@ -77,7 +77,10 @@ class IncomingAttachmentCache(
     }
 
     private fun deleteLegacyRootFiles() {
-        legacyRoot?.listFiles { file -> file.isFile }?.forEach { it.delete() }
+        legacyRoot?.listFiles { file -> file.isFile }?.forEach { file ->
+            file.delete()
+            check(!file.exists()) { "Не удалось очистить кэш вложений" }
+        }
     }
 
     private fun isTemporary(file: File): Boolean =

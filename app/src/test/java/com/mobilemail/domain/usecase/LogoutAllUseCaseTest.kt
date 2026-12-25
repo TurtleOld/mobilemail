@@ -20,27 +20,42 @@ class LogoutAllUseCaseTest {
     private val useCase = LogoutAllUseCase()
 
     @Test
-    fun `invoke unsubscribes revokes and clears state in order`() = runTest {
+    fun `invoke clears local state before clearPin and runs external cleanup after`() = runTest {
         val calls = mutableListOf<String>()
         val accountIds = listOf("acc-1", "acc-2")
 
-        useCase(LogoutAllParams(
+        val completed = useCase(LogoutAllParams(
             accountIds = accountIds,
             unsubscribeTopic = { id -> calls += "unsubscribe:$id" },
             revokeAllTokens = { calls += "revokeAll" },
             clearAllSessions = { calls += "clearSessions" },
             clearAllTokens = { calls += "clearTokens" },
+            clearComposeDrafts = { calls += "clearDrafts" },
             clearJmapCaches = { calls += "clearCaches" },
+            clearIncomingAttachmentCache = { calls += "clearIncoming" },
+            clearPushState = { calls += "clearPush" },
+            clearDatabase = { calls += "clearDatabase" },
+            shouldClearLocalCache = { true },
+            clearPin = {
+                calls += "clearPin"
+                true
+            },
         ))
 
+        assertTrue(completed)
         assertEquals(
             listOf(
+                "clearSessions",
+                "clearTokens",
+                "clearDrafts",
+                "clearCaches",
+                "clearIncoming",
+                "clearPush",
+                "clearDatabase",
+                "clearPin",
                 "unsubscribe:acc-1",
                 "unsubscribe:acc-2",
                 "revokeAll",
-                "clearSessions",
-                "clearTokens",
-                "clearCaches"
             ),
             calls
         )
@@ -50,7 +65,7 @@ class LogoutAllUseCaseTest {
     fun `invoke clears state even when revokeAllTokens throws`() = runTest {
         val calls = mutableListOf<String>()
 
-        useCase(LogoutAllParams(
+        val completed = useCase(LogoutAllParams(
             accountIds = listOf("acc-1"),
             unsubscribeTopic = { calls += "unsubscribe" },
             revokeAllTokens = { throw java.io.IOException("network error") },
@@ -59,8 +74,9 @@ class LogoutAllUseCaseTest {
             clearJmapCaches = { calls += "clearCaches" },
         ))
 
+        assertTrue(completed)
         assertEquals(
-            listOf("unsubscribe", "clearSessions", "clearTokens", "clearCaches"),
+            listOf("clearSessions", "clearTokens", "clearCaches", "unsubscribe"),
             calls
         )
     }
@@ -81,7 +97,7 @@ class LogoutAllUseCaseTest {
         ))
 
         assertEquals(
-            listOf("revokeAll", "clearSessions", "clearTokens", "clearCaches", "clearDatabase"),
+            listOf("clearSessions", "clearTokens", "clearCaches", "clearDatabase", "revokeAll"),
             calls
         )
     }
@@ -158,17 +174,17 @@ class LogoutAllUseCaseTest {
         ))
 
         assertEquals(
-            listOf("revokeAll", "clearSessions", "clearTokens", "clearCaches", "clearIncoming"),
+            listOf("clearSessions", "clearTokens", "clearCaches", "clearIncoming", "revokeAll"),
             calls
         )
     }
 
     @Test
-    fun `invoke stops before clearing mail cache when clearPin fails`() = runTest {
+    fun `invoke clears local data and skips external revocation when clearPin fails`() = runTest {
         val calls = mutableListOf<String>()
 
         val completed = useCase(LogoutAllParams(
-            accountIds = emptyList(),
+            accountIds = listOf("acc-1"),
             unsubscribeTopic = { calls += "unsubscribe" },
             revokeAllTokens = { calls += "revokeAll" },
             clearAllSessions = { calls += "clearSessions" },
@@ -187,7 +203,92 @@ class LogoutAllUseCaseTest {
 
         assertFalse(completed)
         assertEquals(
-            listOf("revokeAll", "clearSessions", "clearTokens", "clearPin"),
+            listOf(
+                "clearSessions",
+                "clearTokens",
+                "clearDrafts",
+                "clearCaches",
+                "clearIncoming",
+                "clearPush",
+                "clearDatabase",
+                "clearPin",
+            ),
+            calls
+        )
+    }
+
+    @Test
+    fun `invoke returns false and does not clearPin when mandatory local cleanup throws`() = runTest {
+        val calls = mutableListOf<String>()
+
+        val completed = useCase(LogoutAllParams(
+            accountIds = listOf("acc-1"),
+            beforeLocalWipe = { calls += "beforeLocalWipe" },
+            unsubscribeTopic = { calls += "unsubscribe" },
+            revokeAllTokens = { calls += "revokeAll" },
+            clearAllSessions = { calls += "clearSessions" },
+            clearAllTokens = {
+                calls += "clearTokens"
+                error("token store clear failed")
+            },
+            clearComposeDrafts = { calls += "clearDrafts" },
+            clearJmapCaches = { calls += "clearCaches" },
+            clearIncomingAttachmentCache = { calls += "clearIncoming" },
+            clearPushState = { calls += "clearPush" },
+            clearDatabase = { calls += "clearDatabase" },
+            shouldClearLocalCache = { true },
+            clearPin = {
+                calls += "clearPin"
+                true
+            },
+        ))
+
+        assertFalse(completed)
+        assertEquals(listOf("beforeLocalWipe", "clearSessions", "clearTokens"), calls)
+    }
+
+    @Test(expected = kotlinx.coroutines.CancellationException::class)
+    fun `invoke rethrows CancellationException from revokeAllTokens`() = runTest {
+        useCase(LogoutAllParams(
+            accountIds = emptyList(),
+            unsubscribeTopic = {},
+            revokeAllTokens = { throw kotlinx.coroutines.CancellationException("cancelled") },
+            clearAllSessions = {},
+            clearAllTokens = {},
+            clearJmapCaches = {},
+        ))
+    }
+
+    @Test
+    fun `invoke runs beforeLocalWipe before local cleanup and invalidates WipeEpoch`() = runTest {
+        val calls = mutableListOf<String>()
+        val inFlightEpoch = com.mobilemail.data.security.WipeEpoch.current()
+        var epochValidDuringTokenClear = true
+
+        val completed = useCase(LogoutAllParams(
+            accountIds = listOf("acc-1"),
+            beforeLocalWipe = {
+                calls += "beforeLocalWipe"
+                com.mobilemail.data.security.WipeEpoch.advance()
+            },
+            clearAllSessions = { calls += "clearSessions" },
+            clearAllTokens = {
+                epochValidDuringTokenClear = com.mobilemail.data.security.WipeEpoch.isCurrent(inFlightEpoch)
+                calls += "clearTokens"
+            },
+            clearJmapCaches = { calls += "clearCaches" },
+            clearPin = {
+                calls += "clearPin"
+                true
+            },
+            unsubscribeTopic = { calls += "unsubscribe:$it" },
+            revokeAllTokens = { calls += "revokeAll" },
+        ))
+
+        assertTrue(completed)
+        assertFalse(epochValidDuringTokenClear)
+        assertEquals(
+            listOf("beforeLocalWipe", "clearSessions", "clearTokens", "clearCaches", "clearPin", "unsubscribe:acc-1", "revokeAll"),
             calls
         )
     }
@@ -208,7 +309,7 @@ class LogoutAllUseCaseTest {
         ))
 
         assertEquals(
-            listOf("revokeAll", "clearSessions", "clearTokens", "clearDrafts", "clearCaches"),
+            listOf("clearSessions", "clearTokens", "clearDrafts", "clearCaches", "revokeAll"),
             calls
         )
     }

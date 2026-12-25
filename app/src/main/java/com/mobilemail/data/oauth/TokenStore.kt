@@ -90,9 +90,10 @@ class TokenStore(private val context: Context) {
         ))
     }
     
-    fun clearAllTokens() {
-        secureStore.clear()
-        Log.d("TokenStore", "Все токены удалены")
+    fun clearAllTokens(): Boolean {
+        val cleared = secureStore.clear()
+        Log.d("TokenStore", "Все токены удалены: success=$cleared")
+        return cleared
     }
     
     fun hasValidTokens(server: String, email: String): Boolean {

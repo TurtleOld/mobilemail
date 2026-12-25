@@ -52,6 +52,7 @@ class AttachmentFileStore(private val root: File) {
     /** Удаляет копии всех аккаунтов. */
     fun clearAll() {
         root.deleteRecursively()
+        check(!root.exists()) { "Не удалось очистить хранилище вложений" }
     }
 
     /**
