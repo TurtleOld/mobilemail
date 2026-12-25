@@ -25,7 +25,7 @@ class PinLockoutPolicyTest {
     }
 
     @Test
-    fun `remaining delay is zero when delay elapsed or timestamp absent`() {
+    fun `remaining delay is zero when delay elapsed`() {
         assertEquals(
             0L,
             PinLockoutPolicy.remainingDelayMillis(
@@ -34,12 +34,47 @@ class PinLockoutPolicyTest {
                 nowMillis = 20_000L,
             )
         )
+    }
+
+    @Test
+    fun `remaining delay stays fail-closed when timestamp is absent for failed attempts`() {
         assertEquals(
-            0L,
+            PinLockoutPolicy.delayForAttempts(2),
             PinLockoutPolicy.remainingDelayMillis(
                 attempts = 2,
                 lastFailedAttemptAtMillis = null,
                 nowMillis = 20_000L,
+            )
+        )
+    }
+
+    @Test
+    fun `remaining delay stays fail-closed when monotonic clock resets after reboot`() {
+        val remainingDelay = PinLockoutPolicy.remainingDelayMillis(
+            attempts = 3,
+            lastFailedAttemptAtMillis = 50_000L,
+            nowMillis = 1_000L,
+        )
+
+        assertEquals(PinLockoutPolicy.delayForAttempts(3), remainingDelay)
+    }
+
+    @Test
+    fun `remaining delay is zero when attempts are non-positive`() {
+        assertEquals(
+            0L,
+            PinLockoutPolicy.remainingDelayMillis(
+                attempts = 0,
+                lastFailedAttemptAtMillis = 10_000L,
+                nowMillis = 10_500L,
+            )
+        )
+        assertEquals(
+            0L,
+            PinLockoutPolicy.remainingDelayMillis(
+                attempts = -1,
+                lastFailedAttemptAtMillis = 10_000L,
+                nowMillis = 10_500L,
             )
         )
     }

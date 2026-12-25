@@ -2,6 +2,8 @@ package com.mobilemail.ui.security
 
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.activity.compose.BackHandler
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -71,6 +73,9 @@ fun PinLockScreen(
     val context = LocalContext.current
     val isExpandedLayout = isExpandedWindowWidth()
 
+    // Prevent dismissing the lock screen with the system Back button to avoid exposing mail content.
+    BackHandler(enabled = true) { }
+
     LaunchedEffect(uiState.isUnlocked) {
         if (uiState.isUnlocked) {
             onUnlocked()
@@ -83,9 +88,13 @@ fun PinLockScreen(
         }
     }
 
-    LaunchedEffect(uiState.showBiometricPrompt, uiState.isMaxAttemptsExceeded) {
+    LaunchedEffect(uiState.showBiometricPrompt, uiState.isMaxAttemptsExceeded, uiState.remainingLockoutMillis) {
         val activity = context.findActivity()
-        if (uiState.showBiometricPrompt && !uiState.isMaxAttemptsExceeded && activity != null) {
+        val canLaunchBiometric = uiState.showBiometricPrompt &&
+            uiState.isBiometricEnabled &&
+            !uiState.isMaxAttemptsExceeded &&
+            uiState.remainingLockoutMillis <= 0L
+        if (canLaunchBiometric && activity != null) {
             val executor = ContextCompat.getMainExecutor(activity)
             val biometricPrompt = BiometricPrompt(
                 activity,
@@ -113,6 +122,7 @@ fun PinLockScreen(
             val promptInfo = BiometricPrompt.PromptInfo.Builder()
                 .setTitle("Вход в MobileMail")
                 .setSubtitle("Используйте биометрию для входа")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
                 .setNegativeButtonText("Использовать PIN")
                 .build()
 

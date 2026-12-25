@@ -1,9 +1,12 @@
 package com.mobilemail.data.security
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
@@ -20,15 +23,19 @@ sealed interface PinVerificationResult {
 }
 
 class PinManager(
-    private val secureStore: SecureKeyValueStore
+    private val secureStore: SecureKeyValueStore,
+    private val monotonicTimeMillis: () -> Long = SystemClock::elapsedRealtime,
+    private val bootCountProvider: () -> Int? = { null },
 ) {
 
     constructor(context: Context) : this(
-        KeystoreSecureStore(
+        secureStore = KeystoreSecureStore(
             context = context,
             prefsName = "${PREFS_NAME}_v2",
             keyAlias = "mobilemail_pin_key"
-        )
+        ),
+        monotonicTimeMillis = SystemClock::elapsedRealtime,
+        bootCountProvider = { readBootCount(context.applicationContext) },
     )
 
     companion object {
@@ -39,22 +46,42 @@ class PinManager(
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LAST_FAILED_ATTEMPT_AT_MILLIS = "last_failed_attempt_at_millis"
+        private const val KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS = "last_failed_attempt_elapsed_millis"
+        private const val KEY_LAST_FAILED_ATTEMPT_BOOT_COUNT = "last_failed_attempt_boot_count"
+        private const val KEY_LAST_FAILED_ATTEMPT_BOOT_ID = "last_failed_attempt_boot_id"
         private const val PIN_VERSION_PBKDF2 = 2
         private const val PBKDF2_ITERATIONS = 120_000
         private const val PBKDF2_KEY_LENGTH = 256
         private const val SALT_LENGTH = 16
         const val PIN_LENGTH = 6
         const val MAX_FAILED_ATTEMPTS = 10
+
+        private val processSessionToken: String = UUID.randomUUID().toString()
+
+        private fun readBootCount(context: Context): Int? =
+            runCatching {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
+            }.getOrNull()
     }
 
     fun savePin(pin: String) {
         val salt = ByteArray(SALT_LENGTH).also { SecureRandom().nextBytes(it) }
-        val hash = hashPinPbkdf2(pin, salt)
-        secureStore.putString(KEY_PIN_HASH, hash)
-        secureStore.putString(KEY_PIN_SALT, Base64.getEncoder().encodeToString(salt))
-        secureStore.putInt(KEY_PIN_VERSION, PIN_VERSION_PBKDF2)
-        secureStore.putInt(KEY_FAILED_ATTEMPTS, 0)
-        secureStore.remove(KEY_LAST_FAILED_ATTEMPT_AT_MILLIS)
+        try {
+            val hash = hashPinPbkdf2(pin, salt)
+            secureStore.putString(KEY_PIN_HASH, hash)
+            secureStore.putString(KEY_PIN_SALT, Base64.getEncoder().encodeToString(salt))
+            secureStore.putInt(KEY_PIN_VERSION, PIN_VERSION_PBKDF2)
+            secureStore.putInt(KEY_FAILED_ATTEMPTS, 0)
+            secureStore.remove(
+                KEY_LAST_FAILED_ATTEMPT_AT_MILLIS,
+                KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS,
+                KEY_LAST_FAILED_ATTEMPT_BOOT_COUNT,
+                KEY_LAST_FAILED_ATTEMPT_BOOT_ID
+            )
+            PinLockState.updatePinEnabled(true)
+        } finally {
+            salt.fill(0)
+        }
     }
 
     fun readConfigState(): PinConfigState {
@@ -145,12 +172,20 @@ class PinManager(
             KEY_PIN_VERSION,
             KEY_BIOMETRIC_ENABLED,
             KEY_FAILED_ATTEMPTS,
-            KEY_LAST_FAILED_ATTEMPT_AT_MILLIS
+            KEY_LAST_FAILED_ATTEMPT_AT_MILLIS,
+            KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS,
+            KEY_LAST_FAILED_ATTEMPT_BOOT_COUNT,
+            KEY_LAST_FAILED_ATTEMPT_BOOT_ID
         )
-        if (wasUnreadable) {
-            return secureStore.clear()
+        val cleared = if (wasUnreadable) {
+            secureStore.clear()
+        } else {
+            readConfigState() is PinConfigState.Disabled
         }
-        return readConfigState() is PinConfigState.Disabled
+        if (cleared) {
+            PinLockState.updatePinEnabled(false)
+        }
+        return cleared
     }
 
     fun isBiometricEnabled(): Boolean {
@@ -165,29 +200,52 @@ class PinManager(
         return (secureStore.readInt(KEY_FAILED_ATTEMPTS) as? SecureReadResult.Value)?.value ?: 0
     }
 
-    fun incrementFailedAttempts(nowMillis: Long = System.currentTimeMillis()): Int {
+    fun incrementFailedAttempts(nowMillis: Long = monotonicTimeMillis()): Int {
         val attempts = getFailedAttempts() + 1
         secureStore.putInt(KEY_FAILED_ATTEMPTS, attempts)
-        secureStore.putLong(KEY_LAST_FAILED_ATTEMPT_AT_MILLIS, nowMillis)
+        persistLockoutAnchor(nowMillis)
         return attempts
     }
 
     fun resetFailedAttempts() {
         secureStore.putInt(KEY_FAILED_ATTEMPTS, 0)
-        secureStore.remove(KEY_LAST_FAILED_ATTEMPT_AT_MILLIS)
+        secureStore.remove(
+            KEY_LAST_FAILED_ATTEMPT_AT_MILLIS,
+            KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS,
+            KEY_LAST_FAILED_ATTEMPT_BOOT_COUNT,
+            KEY_LAST_FAILED_ATTEMPT_BOOT_ID
+        )
     }
 
     fun hasExceededMaxAttempts(): Boolean {
         return getFailedAttempts() >= MAX_FAILED_ATTEMPTS
     }
 
-    fun getRemainingLockoutMillis(nowMillis: Long = System.currentTimeMillis()): Long {
-        val lastFailedAt = (secureStore.readLong(KEY_LAST_FAILED_ATTEMPT_AT_MILLIS) as? SecureReadResult.Value)?.value
+    fun getRemainingLockoutMillis(nowMillis: Long = monotonicTimeMillis()): Long {
+        val attempts = getFailedAttempts()
+        if (attempts <= 0) return 0L
+        val lastFailedAt = (secureStore.readLong(KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS) as? SecureReadResult.Value)?.value
+        val storedBootId = (secureStore.readString(KEY_LAST_FAILED_ATTEMPT_BOOT_ID) as? SecureReadResult.Value)?.value
+        val currentBootId = currentBootId()
+        val mustRebase = lastFailedAt == null || nowMillis < lastFailedAt || storedBootId != currentBootId
+        if (mustRebase) {
+            persistLockoutAnchor(nowMillis, currentBootId)
+            return PinLockoutPolicy.delayForAttempts(attempts)
+        }
         return PinLockoutPolicy.remainingDelayMillis(
-            attempts = getFailedAttempts(),
+            attempts = attempts,
             lastFailedAttemptAtMillis = lastFailedAt,
             nowMillis = nowMillis,
         )
+    }
+
+    private fun currentBootId(): String =
+        bootCountProvider()?.let { "boot:$it" } ?: "proc:$processSessionToken"
+
+    private fun persistLockoutAnchor(nowMillis: Long, bootId: String = currentBootId()) {
+        secureStore.putLong(KEY_LAST_FAILED_ATTEMPT_ELAPSED_MILLIS, nowMillis)
+        secureStore.putString(KEY_LAST_FAILED_ATTEMPT_BOOT_ID, bootId)
+        secureStore.remove(KEY_LAST_FAILED_ATTEMPT_AT_MILLIS, KEY_LAST_FAILED_ATTEMPT_BOOT_COUNT)
     }
 
     private fun verifyPbkdf2Result(pin: String, storedHash: String): PinVerificationResult {
@@ -199,18 +257,41 @@ class PinManager(
                 error = saltResult.error
             )
         }
-        val inputHash = hashPinPbkdf2(pin, salt)
-        return if (MessageDigest.isEqual(storedHash.toByteArray(), inputHash.toByteArray())) {
-            PinVerificationResult.Valid
-        } else {
-            PinVerificationResult.Invalid
+        var storedHashBytes: ByteArray? = null
+        var inputHashBytes: ByteArray? = null
+        return try {
+            val inputHash = hashPinPbkdf2(pin, salt)
+            storedHashBytes = storedHash.toByteArray()
+            inputHashBytes = inputHash.toByteArray()
+            if (MessageDigest.isEqual(storedHashBytes, inputHashBytes)) {
+                PinVerificationResult.Valid
+            } else {
+                PinVerificationResult.Invalid
+            }
+        } finally {
+            salt.fill(0)
+            storedHashBytes?.fill(0)
+            inputHashBytes?.fill(0)
         }
     }
 
     private fun verifyLegacy(pin: String, storedHash: String): Boolean {
-        val inputHash = MessageDigest.getInstance("SHA-256").digest(pin.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        val matches = MessageDigest.isEqual(storedHash.toByteArray(), inputHash.toByteArray())
+        val pinBytes = pin.toByteArray()
+        var digest: ByteArray? = null
+        var storedHashBytes: ByteArray? = null
+        var inputHashBytes: ByteArray? = null
+        val matches = try {
+            digest = MessageDigest.getInstance("SHA-256").digest(pinBytes)
+            val inputHash = digest.joinToString("") { "%02x".format(it) }
+            storedHashBytes = storedHash.toByteArray()
+            inputHashBytes = inputHash.toByteArray()
+            MessageDigest.isEqual(storedHashBytes, inputHashBytes)
+        } finally {
+            pinBytes.fill(0)
+            digest?.fill(0)
+            storedHashBytes?.fill(0)
+            inputHashBytes?.fill(0)
+        }
         if (matches) {
             savePin(pin)
         }
@@ -218,8 +299,17 @@ class PinManager(
     }
 
     private fun hashPinPbkdf2(pin: String, salt: ByteArray): String {
-        val spec = PBEKeySpec(pin.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_LENGTH)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return Base64.getEncoder().encodeToString(factory.generateSecret(spec).encoded)
+        val passwordChars = pin.toCharArray()
+        val spec = PBEKeySpec(passwordChars, salt, PBKDF2_ITERATIONS, PBKDF2_KEY_LENGTH)
+        var encoded: ByteArray? = null
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            encoded = factory.generateSecret(spec).encoded
+            Base64.getEncoder().encodeToString(encoded)
+        } finally {
+            spec.clearPassword()
+            passwordChars.fill('\u0000')
+            encoded?.fill(0)
+        }
     }
 }
