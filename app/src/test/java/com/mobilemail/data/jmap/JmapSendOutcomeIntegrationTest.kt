@@ -3,6 +3,7 @@ package com.mobilemail.data.jmap
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -19,7 +20,7 @@ class JmapSendOutcomeIntegrationTest {
 
     @Test
     fun `sendEmail reports unknown outcome when the submission request fails on the server`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         enqueueSendSequence(server, MockResponse().setResponseCode(502).setBody("""{"error":"bad_gateway"}"""))
         try {
@@ -38,7 +39,7 @@ class JmapSendOutcomeIntegrationTest {
 
     @Test
     fun `sendEmail keeps a confirmed rejection distinct from an unknown outcome`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         enqueueSendSequence(
             server,
@@ -69,7 +70,7 @@ class JmapSendOutcomeIntegrationTest {
 
     @Test
     fun `sendEmail reports unknown outcome when the response has no submission id`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         enqueueSendSequence(
             server,
@@ -99,7 +100,7 @@ class JmapSendOutcomeIntegrationTest {
 
     @Test
     fun `sendEmail notifies the checkpoint right before the submission request`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         enqueueSendSequence(server, MockResponse().setResponseCode(502).setBody("""{"error":"bad_gateway"}"""))
         try {
@@ -145,7 +146,8 @@ class JmapSendOutcomeIntegrationTest {
                 )
             ),
             metadata = metadata(server),
-            clientId = "mobilemail-test"
+            clientId = "mobilemail-test",
+            baseHttpClient = TestTls.trustedClient()
         )
     }
 
@@ -189,7 +191,7 @@ class JmapSendOutcomeIntegrationTest {
 
     private fun metadata(server: MockWebServer): OAuthServerMetadata {
         return OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,

@@ -4,6 +4,7 @@ import android.content.Context
 import com.mobilemail.BuildConfig
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
+import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
@@ -58,14 +59,21 @@ class NtfyClient private constructor(
     suspend fun fetchPendingMessages(topic: String): List<NtfyEnvelope> = withContext(Dispatchers.IO) {
         val since = dependencies.cursorStore.get(topic) ?: INITIAL_SINCE
         val session = dependencies.resolveSession(topic)
+        val pollUrl = buildUrl(topic, since)
+        validatePollTarget(pollUrl, session.server)
         val accessToken = dependencies.resolveAccessToken(session)
         val request = Request.Builder()
-            .url(buildUrl(topic, since))
+            .url(pollUrl)
             .header("Authorization", "Bearer $accessToken")
             .get()
             .build()
 
-        dependencies.httpClient.newCall(request).execute().use { response ->
+        val httpClient = dependencies.httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 error("ntfy fetch failed: ${response.code}")
             }
@@ -73,6 +81,11 @@ class NtfyClient private constructor(
             val body = response.body?.string().orEmpty()
             NtfyEnvelopeParser.parse(body)
         }
+    }
+
+    private fun validatePollTarget(pollUrl: String, serverUrl: String) {
+        val expectedOrigin = OAuthOriginValidator.requireHttpsOrigin(serverUrl, "session.server")
+        OAuthOriginValidator.requireSameOriginHttps(pollUrl, expectedOrigin, "MOBILE_PUSH_PROXY_URL")
     }
 
     suspend fun acknowledge(topic: String, messageId: String) {
