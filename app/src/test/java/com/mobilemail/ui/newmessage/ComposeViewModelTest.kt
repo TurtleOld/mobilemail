@@ -2,6 +2,7 @@
 
 package com.mobilemail.ui.newmessage
 
+import android.net.TestUri
 import android.app.Application
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.security.ComposeDraftStore
@@ -21,6 +22,7 @@ import com.mobilemail.domain.model.MessageFlags
 import com.mobilemail.domain.repository.IComposeRepository
 import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -137,15 +139,16 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
             attachmentStore = attachmentStore,
             draftStore = draftStore
         )
-        val addJob = async(Dispatchers.Default) {
-            viewModel.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
-        }
+        viewModel.addAttachment(
+            fakeAttachmentContentResolver("report.pdf", "application/pdf", "payload".toByteArray()),
+            TestUri("content://mobilemail.test/report.pdf")
+        )
         try {
             assertTrue(withContext(Dispatchers.IO) { saveEntered.await(5, TimeUnit.SECONDS) })
             val path = viewModel.uiState.value.attachments.single().localFilePath!!
             assertTrue(File(path).isFile)
             val providerCalled = AtomicBoolean(false)
-            val cleanupJob = async(Dispatchers.Default) {
+            val cleanupJob = async(start = CoroutineStart.UNDISPATCHED) {
                 QueuedAttachmentCleanup.cleanupOrphans(
                     dao = FakePendingOperationDao(emptyList()),
                     store = attachmentStore,
@@ -156,20 +159,19 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
                 )
             }
 
-            delay(100)
-            assertFalse("cleanup must wait until draft reference is saved", providerCalled.get())
+            assertFalse("cleanup must wait until draft reference is saved", cleanupJob.isCompleted)
+            assertFalse("cleanup must not read draft paths before the attachment reference is saved", providerCalled.get())
             assertTrue(File(path).isFile)
 
             allowSave.countDown()
-            addJob.await()
+            viewModel.awaitAttachmentOutcome("report.pdf")
             cleanupJob.await()
 
             assertTrue(providerCalled.get())
             assertTrue(File(path).isFile)
-            assertEquals(path, innerDraftStore.attachmentPaths().single())
+            assertEquals(path, draftStore.attachmentPaths().single())
         } finally {
             allowSave.countDown()
-            addJob.cancel()
         }
     }
 
@@ -199,7 +201,11 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
 
         val notification = viewModel.uiState.value.notification
         assertTrue(notification is NotificationState.Snackbar)
-        assertTrue((notification as NotificationState.Snackbar).message.isNotBlank())
+        val message = (notification as NotificationState.Snackbar).message
+        assertTrue(
+            "Ожидалась ошибка записи в хранилище вложений, а не чтения: $message",
+            message.contains(notDirectory.name)
+        )
         assertTrue(viewModel.uiState.value.attachments.isEmpty())
         assertEquals(0, repository.uploadAttempts)
         assertEquals(0, repository.saveCalls.size)

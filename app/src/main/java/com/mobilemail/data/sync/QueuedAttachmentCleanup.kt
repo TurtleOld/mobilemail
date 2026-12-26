@@ -83,22 +83,25 @@ internal object QueuedAttachmentCleanup {
      */
     suspend fun releaseOrphans(application: Application) {
         runCatching {
-            withAttachmentStorageLock {
-                withContext(Dispatchers.IO) {
-                    val draftPaths = runCatching {
-                        ComposeDraftStore.forContext(application).attachmentPaths()
-                    }.getOrElse { error ->
-                        Log.w(TAG, "Не удалось прочитать вложения черновиков: очистка отложена", error)
-                        return@withContext
+            withContext(Dispatchers.IO) {
+                cleanupOrphans(
+                    dao = pendingOperationDao(application),
+                    store = OfflineAttachmentStorage.forContext(application),
+                    readDraftAttachmentPaths = {
+                        try {
+                            ComposeDraftStore.forContext(application).attachmentPaths()
+                        } catch (error: Throwable) {
+                            Log.w(TAG, "Не удалось прочитать вложения черновиков: очистка отложена", error)
+                            throw DraftAttachmentPathsUnavailableException(error)
+                        }
                     }
-                    deleteOrphansLocked(
-                        pendingOperationDao(application),
-                        OfflineAttachmentStorage.forContext(application),
-                        draftPaths
-                    )
-                }
+                )
             }
-        }.onFailure { Log.w(TAG, "Не удалось убрать неиспользуемые копии вложений", it) }
+        }.onFailure { error ->
+            if (error !is DraftAttachmentPathsUnavailableException) {
+                Log.w(TAG, "Не удалось убрать неиспользуемые копии вложений", error)
+            }
+        }
     }
 
     /**
@@ -112,9 +115,7 @@ internal object QueuedAttachmentCleanup {
         dao: PendingOperationDao,
         store: AttachmentFileStore,
         draftAttachmentPaths: Set<String>
-    ) = withAttachmentStorageLock {
-        deleteOrphansLocked(dao, store, draftAttachmentPaths)
-    }
+    ) = cleanupOrphans(dao, store) { draftAttachmentPaths }
 
     /**
      * Читает пути черновиков под общей блокировкой и удаляет неиспользуемые копии.
@@ -164,6 +165,8 @@ internal object QueuedAttachmentCleanup {
 
     private fun pendingOperationDao(application: Application): PendingOperationDao =
         AppDatabase.getInstance(application).pendingOperationDao()
+
+    private class DraftAttachmentPathsUnavailableException(cause: Throwable) : Exception(cause)
 
     private fun PendingOperationEntity.attachmentPaths(): List<String> =
         if (type == OfflineQueueManager.TYPE_SEND) sendAttachmentPaths(payload) else emptyList()

@@ -2,14 +2,13 @@
 
 package com.mobilemail.ui.newmessage
 
+import android.net.TestUri
 import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.domain.common.Result
 import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -35,7 +34,8 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             uploadFailure = IOException("нет сети")
             sendResult = Result.Error(IllegalStateException("сервер недоступен"))
         }
-        val viewModel = createViewModel(repository, draftStore = openDraftStore(storeFile))
+        val store = SignallingDraftStore(openDraftStore(storeFile))
+        val viewModel = createViewModel(repository, draftStore = store)
         viewModel.updateTo("recipient@example.com")
         viewModel.updateSubject("Тема")
         viewModel.updateBody("Текст")
@@ -76,7 +76,7 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
         val sent = repository.sendCalls.single()
         assertEquals(listOf("report.pdf"), sent.attachments.map { it.filename })
         assertEquals(path, sent.attachments.single().localFilePath)
-        val snapshot = viewModel.awaitPersistedSnapshot(storeFile)
+        val snapshot = viewModel.awaitPersistedSnapshot(store)
         assertEquals(listOf("report.pdf"), snapshot.attachments.map { it.filename })
         assertEquals(path, snapshot.attachments.single().localFilePath)
         assertTrue(File(path).isFile)
@@ -89,7 +89,8 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             uploadFailure = IOException("нет сети")
             sendResult = Result.Error(IllegalStateException("сервер недоступен"))
         }
-        val viewModel = createViewModel(repository, draftStore = openDraftStore(storeFile))
+        val store = SignallingDraftStore(openDraftStore(storeFile))
+        val viewModel = createViewModel(repository, draftStore = store)
         viewModel.updateTo("recipient@example.com")
         viewModel.updateSubject("Тема")
         viewModel.updateBody("Текст")
@@ -125,7 +126,7 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             sendCalled.await()
             saveCalled.await()
         }
-        viewModel.awaitPersistedSnapshot(storeFile)
+        viewModel.awaitPersistedSnapshot(store)
 
         assertEquals(1, repository.sendCalls.size)
         assertFalse(viewModel.uiState.value.isSending)
@@ -146,17 +147,20 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             onSend = { sendCalled.complete(Unit) }
             onSave = { saveCalled.complete(Unit) }
         }
-        val viewModel = createViewModel(repository, draftStore = openDraftStore(storeFile))
+        val store = SignallingDraftStore(openDraftStore(storeFile))
+        val viewModel = createViewModel(repository, draftStore = store)
         viewModel.updateTo("recipient@example.com")
         viewModel.updateSubject("Тема")
         viewModel.updateBody("Текст")
 
-        val firstAdd = launch {
-            viewModel.addAttachmentContent("first.pdf", "application/pdf", "one".toByteArray())
-        }
-        val secondAdd = launch {
-            viewModel.addAttachmentContent("second.pdf", "application/pdf", "two".toByteArray())
-        }
+        viewModel.addAttachment(
+            fakeAttachmentContentResolver("first.pdf", "application/pdf", "one".toByteArray()),
+            TestUri("content://mobilemail.test/first.pdf")
+        )
+        viewModel.addAttachment(
+            fakeAttachmentContentResolver("second.pdf", "application/pdf", "two".toByteArray()),
+            TestUri("content://mobilemail.test/second.pdf")
+        )
         withTimeout(5_000) { uploadStarted.await() }
 
         viewModel.sendMessage(
@@ -170,8 +174,6 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
         withTimeout(5_000) {
             sendCalled.await()
             saveCalled.await()
-            firstAdd.join()
-            secondAdd.join()
         }
 
         val sent = repository.sendCalls.single()
@@ -181,7 +183,7 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             sent.attachments.map { it.filename }.toSet()
         )
         assertTrue(sent.attachments.all { it.isUploaded })
-        val snapshot = viewModel.awaitPersistedSnapshot(storeFile)
+        val snapshot = viewModel.awaitPersistedSnapshot(store)
         assertEquals(2, snapshot.attachments.size)
         assertEquals(
             setOf("first.pdf", "second.pdf"),
@@ -318,16 +320,8 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
      * идентификатор черновика в [ComposeViewModel.onDraftIdChanged] и запишет снимок,
      * поэтому читать файл сразу после этого сигнала нельзя.
      */
-    private suspend fun ComposeViewModel.awaitPersistedSnapshot(storeFile: File): StoredComposeDraft {
+    private suspend fun ComposeViewModel.awaitPersistedSnapshot(store: SignallingDraftStore): StoredComposeDraft {
         awaitSendFinished()
-        val store = openDraftStore(storeFile)
-        return withTimeout(5_000) {
-            var snapshot = store.snapshot()
-            while (snapshot?.draftId == null) {
-                delay(1)
-                snapshot = store.snapshot()
-            }
-            checkNotNull(snapshot) { "Черновик не сохранился локально" }
-        }
+        return store.awaitSavedDraftId()
     }
 }

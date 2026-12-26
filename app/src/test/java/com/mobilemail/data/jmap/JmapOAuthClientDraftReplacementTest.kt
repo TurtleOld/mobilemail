@@ -4,6 +4,7 @@ import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.testing.TestTls
+import com.mobilemail.testing.takeRequestOrFail
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -146,6 +147,7 @@ class JmapOAuthClientDraftReplacementTest {
             )
 
             assertEquals("newDraft", savedId)
+            assertTrue("previous draft must be destroyed", destroyRequested(server, "oldDraft"))
         } finally {
             server.shutdown()
         }
@@ -177,6 +179,7 @@ class JmapOAuthClientDraftReplacementTest {
             )
 
             assertEquals("newDraft", savedId)
+            assertTrue("previous draft destroy must still be attempted", destroyRequested(server, "oldDraft"))
         } finally {
             server.shutdown()
         }
@@ -216,7 +219,21 @@ class JmapOAuthClientDraftReplacementTest {
     }
 
     private fun requestBodies(server: MockWebServer): List<String> =
-        (0 until server.requestCount).map { server.takeRequest().body.readUtf8() }
+        (0 until server.requestCount).map { server.takeRequestOrFail(timeoutSeconds = 5).body.readUtf8() }
+
+    private fun destroyRequested(server: MockWebServer, draftId: String): Boolean =
+        requestBodies(server).mapNotNull { body ->
+            runCatching { JSONObject(body) }.getOrNull()
+        }.any { json ->
+            val calls = json.optJSONArray("methodCalls") ?: return@any false
+            (0 until calls.length()).any { index ->
+                val call = calls.getJSONArray(index)
+                val args = call.optJSONObject(1) ?: return@any false
+                val destroy = args.optJSONArray("destroy") ?: return@any false
+                call.optString(0) == "Email/set" &&
+                    (0 until destroy.length()).any { destroy.optString(it) == draftId }
+            }
+        }
 
     private fun jmapClient(server: MockWebServer): JmapOAuthClient = JmapOAuthClient(
         baseUrl = server.url("/").toString(),

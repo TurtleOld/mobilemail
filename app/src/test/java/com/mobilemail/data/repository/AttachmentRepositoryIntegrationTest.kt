@@ -10,11 +10,13 @@ import com.mobilemail.testing.TestTls
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse as MockResponse3
@@ -65,7 +67,7 @@ class AttachmentRepositoryIntegrationTest {
                         .write(firstBytes)
                         .writeUtf8("\r\n")
                     sink.flush()
-                    releaseLastChunk.await(5, TimeUnit.SECONDS)
+                    releaseLastChunk.await()
                     val lastBytes = lastPart.toByteArray()
                     sink.writeUtf8(lastBytes.size.toString(16))
                         .writeUtf8("\r\n")
@@ -91,15 +93,15 @@ class AttachmentRepositoryIntegrationTest {
                 accountKey = ACCOUNT_A
             )
             val progress = CopyOnWriteArrayList<Pair<Long, Long?>>()
+            val firstBytesWritten = CompletableDeferred<Unit>()
 
             val download = async(Dispatchers.Default) {
                 repository.downloadAttachment("blob-1", "report.pdf") { downloaded, total ->
                     progress += downloaded to total
+                    if (downloaded > 0) firstBytesWritten.complete(Unit)
                 }
             }
-            withTimeout(5000) {
-                while (progress.none { it.first > 0 }) delay(5)
-            }
+            withTimeout(5000) { firstBytesWritten.await() }
 
             val temporary = root.walkTopDown().firstOrNull { it.isFile && it.name.startsWith(".download-") }
             assertNotNull("временный файл должен существовать во время загрузки", temporary)
@@ -283,65 +285,127 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `overlapping downloads of the same blob share one request and cache result`() = runTest {
-        val server = TestTls.httpsServer()
+        val server = MockWebServer3().apply {
+            protocols = listOf(Protocol.HTTP_1_1)
+            useHttps(TestTls.serverSocketFactory)
+        }
         server.start()
+        val firstResponseStarted = CountDownLatch(1)
+        val releaseFirstResponse = CountDownLatch(1)
+        val payload = "shared-payload"
+        val payloadBytes = payload.toByteArray()
+        val firstPart = payloadBytes.copyOfRange(0, payloadBytes.size / 2)
+        val lastPart = payloadBytes.copyOfRange(payloadBytes.size / 2, payloadBytes.size)
         try {
-            server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
-            val payload = "shared-payload"
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(200)
-                    .setBodyDelay(200, TimeUnit.MILLISECONDS)
-                    .setBody(payload)
-            )
-            server.enqueue(MockResponse().setResponseCode(200).setBody(payload))
+            server.enqueue(MockResponse3.Builder().code(200).body(sessionResponse(server)).build())
+            val responseBody = object : MockResponseBody {
+                override val contentLength: Long = payloadBytes.size.toLong()
+
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(firstPart)
+                    sink.flush()
+                    firstResponseStarted.countDown()
+                    releaseFirstResponse.await()
+                    sink.write(lastPart)
+                    sink.flush()
+                }
+            }
+            server.enqueue(MockResponse3.Builder().code(200).body(responseBody).build())
+            server.enqueue(MockResponse3.Builder().code(200).body(payload).build())
 
             val cache = IncomingAttachmentCache(temporaryFolder.newFolder("cache"))
             val client = client(server)
             val firstRepository = AttachmentRepository(client, cache, ACCOUNT_A)
             val secondRepository = AttachmentRepository(client, cache, ACCOUNT_A)
 
-            val (first, second) = coroutineScope {
-                val firstDeferred = async(Dispatchers.Default) {
-                    firstRepository.downloadAttachment("shared-blob", "one.pdf") { _, _ -> }.getOrThrow()
-                }
-                val secondDeferred = async(Dispatchers.Default) {
-                    secondRepository.downloadAttachment("shared-blob", "two.pdf") { _, _ -> }.getOrThrow()
-                }
-                firstDeferred.await() to secondDeferred.await()
+            val firstDeferred = async(Dispatchers.Default) {
+                firstRepository.downloadAttachment("shared-blob", "one.pdf") { _, _ -> }.getOrThrow()
             }
+            assertTrue(withContext(Dispatchers.IO) { firstResponseStarted.await(5, TimeUnit.SECONDS) })
+            val secondDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+                secondRepository.downloadAttachment("shared-blob", "two.pdf") { _, _ -> }.getOrThrow()
+            }
+            try {
+                assertFalse("второй вызов должен войти в загрузку до завершения первого", secondDeferred.isCompleted)
+                releaseFirstResponse.countDown()
+                val first = firstDeferred.await()
+                val second = secondDeferred.await()
 
-            assertEquals(first, second)
-            assertEquals(payload, first.readText())
-            assertEquals(2, server.requestCount)
+                assertEquals(first, second)
+                assertEquals(payload, first.readText())
+                assertEquals(2, server.requestCount)
+            } finally {
+                releaseFirstResponse.countDown()
+            }
         } finally {
-            server.shutdown()
+            releaseFirstResponse.countDown()
+            server.close()
         }
     }
 
     @Test
     fun `cancelled download aborts request and leaves no cached or temporary file`() = kotlinx.coroutines.runBlocking {
-        val server = TestTls.httpsServer()
+        val server = MockWebServer3().apply {
+            protocols = listOf(Protocol.HTTP_1_1)
+            useHttps(TestTls.serverSocketFactory)
+        }
         server.start()
+        val releaseRest = CountDownLatch(1)
+        val firstChunk = "partial-chunk".toByteArray()
         try {
-            server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
+            server.enqueue(MockResponse3.Builder().code(200).body(sessionResponse(server)).build())
+            val responseBody = object : MockResponseBody {
+                override val contentLength: Long = -1L
+
+                override fun writeTo(sink: BufferedSink) {
+                    try {
+                        sink.writeUtf8(firstChunk.size.toString(16))
+                            .writeUtf8("\r\n")
+                            .write(firstChunk)
+                            .writeUtf8("\r\n")
+                        sink.flush()
+                        releaseRest.await()
+                        sink.writeUtf8("0\r\n")
+                        sink.flush()
+                    } catch (_: java.io.IOException) {
+                        // Клиент отменил загрузку и закрыл соединение.
+                    }
+                }
+            }
             server.enqueue(
-                MockResponse()
-                    .setResponseCode(200)
-                    .setBodyDelay(5, TimeUnit.SECONDS)
-                    .setBody("delayed")
+                MockResponse3.Builder()
+                    .code(200)
+                    .addHeader("Transfer-Encoding", "chunked")
+                    .body(responseBody)
+                    .build()
             )
 
             val root = temporaryFolder.newFolder("cache")
             val cache = IncomingAttachmentCache(root)
             val repository = AttachmentRepository(client(server), cache, ACCOUNT_A)
+            val firstBytesReceived = CompletableDeferred<Unit>()
 
             val job = launch(Dispatchers.Default) {
-                repository.downloadAttachment("slow-blob", "slow.pdf") { _, _ -> }
+                repository.downloadAttachment("slow-blob", "slow.pdf") { downloaded, _ ->
+                    if (downloaded > 0) firstBytesReceived.complete(Unit)
+                }
             }
-            server.takeRequest(5, TimeUnit.SECONDS)
-            server.takeRequest(5, TimeUnit.SECONDS)
-            withTimeout(2000) {
+            val sessionRequest = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull("запрос сессии не получен", sessionRequest)
+            assertEquals("GET", sessionRequest!!.method)
+            assertEquals("/.well-known/jmap", sessionRequest.url.encodedPath)
+            val downloadRequest = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull("запрос вложения не получен", downloadRequest)
+            assertEquals("GET", downloadRequest!!.method)
+            assertEquals("/jmap/download", downloadRequest.url.encodedPath)
+
+            withTimeout(5_000) { firstBytesReceived.await() }
+            val temporary = root.walkTopDown().firstOrNull { it.isFile && it.name.startsWith(".download-") }
+            assertNotNull("временный файл должен существовать во время загрузки", temporary)
+            assertEquals(firstChunk.size.toLong(), temporary!!.length())
+            assertFalse("загрузка ещё не должна завершиться", job.isCompleted)
+
+            withTimeout(5_000) {
                 job.cancel()
                 job.join()
             }
@@ -349,7 +413,8 @@ class AttachmentRepositoryIntegrationTest {
             assertNull(cache.cachedFile(ACCOUNT_A, "slow-blob"))
             assertTrue(root.walkTopDown().none { it.isFile })
         } finally {
-            server.shutdown()
+            releaseRest.countDown()
+            server.close()
         }
     }
 

@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class NtfyClientTest {
     private val topic = NtfyTopics.forAccount("acc-1")
@@ -38,7 +39,7 @@ class NtfyClientTest {
             assertEquals(listOf("e-1", "e-2"), events.map { it.id })
             assertNull("Fetching must not confirm events before they are published", cursorStore.get(topic))
             assertTrue("Fetching must not write any cursor state", preferences.snapshot.isEmpty())
-            val firstRequest = server.takeRequest()
+            val firstRequest = server.takeRequestOrFail()
             assertTrue(firstRequest.path.orEmpty().contains("/api/mobile/ntfy/poll"))
             assertTrue(firstRequest.path.orEmpty().contains("since=all"))
             assertEquals("Bearer test-token", firstRequest.getHeader("Authorization"))
@@ -47,7 +48,7 @@ class NtfyClientTest {
             assertEquals("e-2", cursorStore.get(topic))
 
             client.fetchPendingMessages(topic)
-            val secondRequest = server.takeRequest()
+            val secondRequest = server.takeRequestOrFail()
             assertTrue(secondRequest.path.orEmpty().contains("since=e-2"))
         } finally {
             server.shutdown()
@@ -163,7 +164,7 @@ class NtfyClientTest {
 
             assertTrue(result.isFailure)
             assertEquals("e-previous", cursorStore.get(topic))
-            assertTrue(server.takeRequest().path.orEmpty().contains("since=e-previous"))
+            assertTrue(server.takeRequestOrFail().path.orEmpty().contains("since=e-previous"))
         } finally {
             server.shutdown()
         }

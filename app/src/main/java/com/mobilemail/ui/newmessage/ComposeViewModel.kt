@@ -519,14 +519,6 @@ class ComposeViewModel(
         }
     }
 
-    internal suspend fun addAttachmentContent(name: String, type: String, bytes: ByteArray) {
-        if (!canEditDraft) return
-        attachmentMutationMutex.withLock {
-            if (isComposeTerminal) return@withLock
-            addAcceptedAttachmentContent(name, type, bytes)
-        }
-    }
-
     private suspend fun addAcceptedAttachmentContent(name: String, type: String, bytes: ByteArray) {
         val pending = withAttachmentStorageLock {
             val persisted = withContext(Dispatchers.IO) {

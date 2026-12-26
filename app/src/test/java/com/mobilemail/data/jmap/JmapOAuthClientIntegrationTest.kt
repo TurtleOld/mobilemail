@@ -19,6 +19,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class JmapOAuthClientIntegrationTest {
 
@@ -66,15 +67,15 @@ class JmapOAuthClientIntegrationTest {
             assertEquals("new_access", tokenAccess.currentToken?.accessToken)
             assertEquals(1, tokenAccess.savedTokens.size)
 
-            val firstRequest = server.takeRequest()
+            val firstRequest = server.takeRequestOrFail()
             assertEquals("/.well-known/jmap", firstRequest.path)
             assertEquals("Bearer old_access", firstRequest.getHeader("Authorization"))
 
-            val refreshRequest = server.takeRequest()
+            val refreshRequest = server.takeRequestOrFail()
             assertEquals("/token", refreshRequest.path)
             assertTrue(refreshRequest.body.readUtf8().contains("refresh_token=old_refresh"))
 
-            val retryRequest = server.takeRequest()
+            val retryRequest = server.takeRequestOrFail()
             assertEquals("/.well-known/jmap", retryRequest.path)
             assertEquals("Bearer new_access", retryRequest.getHeader("Authorization"))
         } finally {
@@ -189,19 +190,19 @@ class JmapOAuthClientIntegrationTest {
             assertEquals("Inbox", mailboxes.first().name)
             assertEquals("new_access", tokenAccess.currentToken?.accessToken)
 
-            val sessionRequest = server.takeRequest()
+            val sessionRequest = server.takeRequestOrFail()
             assertEquals("/.well-known/jmap", sessionRequest.path)
             assertEquals("Bearer old_access", sessionRequest.getHeader("Authorization"))
 
-            val firstApiRequest = server.takeRequest()
+            val firstApiRequest = server.takeRequestOrFail()
             assertEquals("/jmap/api", firstApiRequest.path)
             assertEquals("Bearer old_access", firstApiRequest.getHeader("Authorization"))
 
-            val refreshRequest = server.takeRequest()
+            val refreshRequest = server.takeRequestOrFail()
             assertEquals("/token", refreshRequest.path)
             assertTrue(refreshRequest.body.readUtf8().contains("refresh_token=old_refresh"))
 
-            val retryApiRequest = server.takeRequest()
+            val retryApiRequest = server.takeRequestOrFail()
             assertEquals("/jmap/api", retryApiRequest.path)
             assertEquals("Bearer new_access", retryApiRequest.getHeader("Authorization"))
         } finally {
@@ -412,7 +413,7 @@ class JmapOAuthClientIntegrationTest {
                 // Expected: the server may have accepted the submission, the response never arrived.
             }
 
-            val requests = (0 until server.requestCount).map { server.takeRequest() }
+            val requests = (0 until server.requestCount).map { server.takeRequestOrFail() }
             val submissionRequests = requests.filter { it.body.readUtf8().contains("EmailSubmission/set") }
             assertEquals(1, submissionRequests.size)
         } finally {
@@ -475,10 +476,10 @@ class JmapOAuthClientIntegrationTest {
 
             assertTrue(moved)
 
-            val sessionRequest = server.takeRequest()
+            val sessionRequest = server.takeRequestOrFail()
             assertEquals("/.well-known/jmap", sessionRequest.path)
 
-            val setRequest = server.takeRequest()
+            val setRequest = server.takeRequestOrFail()
             assertEquals("/jmap/api", setRequest.path)
             assertEquals(2, server.requestCount)
 
@@ -579,12 +580,12 @@ class JmapOAuthClientIntegrationTest {
             )
             client.getEmails(ids = listOf("email1"), accountId = "acc1")
 
-            server.takeRequest() // session request
-            val listParams = emailGetParams(server.takeRequest().body.readUtf8())
+            server.takeRequestOrFail() // session request
+            val listParams = emailGetParams(server.takeRequestOrFail().body.readUtf8())
             assertFalse(listParams.has("fetchTextBodyValues"))
             assertFalse(listParams.has("fetchHTMLBodyValues"))
 
-            val detailParams = emailGetParams(server.takeRequest().body.readUtf8())
+            val detailParams = emailGetParams(server.takeRequestOrFail().body.readUtf8())
             assertTrue(detailParams.getBoolean("fetchTextBodyValues"))
             assertTrue(detailParams.getBoolean("fetchHTMLBodyValues"))
         } finally {

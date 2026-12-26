@@ -218,6 +218,7 @@ dependencies {
     baselineProfile(project(":baseline-profile"))
 
     testImplementation(libs.junit4)
+    testImplementation("org.mockito:mockito-core:5.14.2")
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)

@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class OAuthTokenRefreshIntegrationTest {
 
@@ -51,7 +52,7 @@ class OAuthTokenRefreshIntegrationTest {
             // Server did not return refresh_token, so old one must be reused.
             assertEquals("old_refresh", token.refreshToken)
 
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("/token", request.path)
             val body = request.body.readUtf8()
             assertTrue(body.contains("grant_type=refresh_token"))
