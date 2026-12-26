@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.6.2](https://github.com/TurtleOld/mobilemail/compare/v1.6.1...v1.6.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **attachments:** загружать входящие вложения потоком ([#208](https://github.com/TurtleOld/mobilemail/issues/208)) ([7c79025](https://github.com/TurtleOld/mobilemail/commit/7c7902554fca220434c3e71d105743585c0a6c12)), refs [#169](https://github.com/TurtleOld/mobilemail/issues/169)
+* **auth:** restore single-account sessions on startup ([#221](https://github.com/TurtleOld/mobilemail/issues/221)) ([2a25799](https://github.com/TurtleOld/mobilemail/commit/2a257996c462e1823298650685d7e8f54e90279c)), refs [#189](https://github.com/TurtleOld/mobilemail/issues/189)
+* **cache:** сохранять содержимое писем для офлайн-просмотра ([#207](https://github.com/TurtleOld/mobilemail/issues/207)) ([b88cc3d](https://github.com/TurtleOld/mobilemail/commit/b88cc3d989e3e187e5f714684afb2dc7878f503c)), refs [#168](https://github.com/TurtleOld/mobilemail/issues/168)
+* **cache:** удалять устаревшие письма из локального кеша ([#206](https://github.com/TurtleOld/mobilemail/issues/206)) ([1163a94](https://github.com/TurtleOld/mobilemail/commit/1163a944b4d4b88104adb603fdadfa54579320ad))
+* **compose:** сохранять изменения вложений в черновике ([#182](https://github.com/TurtleOld/mobilemail/issues/182)) ([159d35a](https://github.com/TurtleOld/mobilemail/commit/159d35af9fd6538b052e0635e9e44801fce22124)), refs [#165](https://github.com/TurtleOld/mobilemail/issues/165)
+* **deps:** update all non-major dependencies ([#177](https://github.com/TurtleOld/mobilemail/issues/177)) ([c7e237b](https://github.com/TurtleOld/mobilemail/commit/c7e237bec992a82498f9acdb66d9a8af5f146df4))
+* **deps:** update dependency androidx.compose:compose-bom to v2026.12.00 ([#181](https://github.com/TurtleOld/mobilemail/issues/181)) ([e12cdb5](https://github.com/TurtleOld/mobilemail/commit/e12cdb5095f01b51700274d221895890aa4fc1b5))
+* **deps:** update dependency com.google.firebase:firebase-bom to v35.3.0 ([#180](https://github.com/TurtleOld/mobilemail/issues/180)) ([9f42e05](https://github.com/TurtleOld/mobilemail/commit/9f42e05fda86ecfe0e29bb421a4752011c2b82d8))
+* **jmap:** привести клиент к RFC 8620/8621 для Stalwart ([#225](https://github.com/TurtleOld/mobilemail/issues/225)) ([754989a](https://github.com/TurtleOld/mobilemail/commit/754989aac129cec847d430ff92956fc1e7a1a907)), refs [#193](https://github.com/TurtleOld/mobilemail/issues/193)
+* **notifications:** подтверждать ntfy-события после публикации ([#212](https://github.com/TurtleOld/mobilemail/issues/212)) ([58f8d1c](https://github.com/TurtleOld/mobilemail/commit/58f8d1c2c6221a086c1acefb9b3db6285fbafc38)), refs [#174](https://github.com/TurtleOld/mobilemail/issues/174)
+* **oauth:** protect Stalwart refresh token rotation ([#226](https://github.com/TurtleOld/mobilemail/issues/226)) ([52b1823](https://github.com/TurtleOld/mobilemail/commit/52b18238dbce462e109ebd078bd2589e1c86eba6)), refs [#194](https://github.com/TurtleOld/mobilemail/issues/194)
+* **outbox:** expose queue and make retries safe ([#222](https://github.com/TurtleOld/mobilemail/issues/222)) ([8106d56](https://github.com/TurtleOld/mobilemail/commit/8106d563a30a563ae3c42ee6d38e906bb3fd2e17)), refs [#190](https://github.com/TurtleOld/mobilemail/issues/190)
+* **search:** исправить границу фильтра «Сегодня» ([#209](https://github.com/TurtleOld/mobilemail/issues/209)) ([a730617](https://github.com/TurtleOld/mobilemail/commit/a730617b22a5df8e041eb7adb40fcf11411f5148))
+* **security:** защитить HTML WebView, вложения и отображение адреса отправителя ([#219](https://github.com/TurtleOld/mobilemail/issues/219)) ([6a37cc8](https://github.com/TurtleOld/mobilemail/commit/6a37cc87d7c4ee14db34241b6c60ae7346474194)), refs [#187](https://github.com/TurtleOld/mobilemail/issues/187)
+* **security:** защитить push-навигацию, приватность уведомлений, D2D-бэкап и релизные логи ([#220](https://github.com/TurtleOld/mobilemail/issues/220)) ([f565057](https://github.com/TurtleOld/mobilemail/commit/f5650577272e9d223e15f0b981bc075d2e1524a5))
+* **security:** очищать локальные данные до удаления PIN ([#216](https://github.com/TurtleOld/mobilemail/issues/216)) ([8322401](https://github.com/TurtleOld/mobilemail/commit/832240178c77df0b11105669626ddc759b8074e0)), refs [#184](https://github.com/TurtleOld/mobilemail/issues/184)
+* **security:** привязать OAuth-токены к доверенному origin ([#218](https://github.com/TurtleOld/mobilemail/issues/218)) ([86738a8](https://github.com/TurtleOld/mobilemail/commit/86738a80a5598f666dce92cf54819a8f15597fb9)), refs [#186](https://github.com/TurtleOld/mobilemail/issues/186)
+* **security:** сохранять PIN-блокировку при ошибке чтения ([#213](https://github.com/TurtleOld/mobilemail/issues/213)) ([726c434](https://github.com/TurtleOld/mobilemail/commit/726c4349cadd3fde484bcc7d32fdbb76ecccdb24)), refs [#175](https://github.com/TurtleOld/mobilemail/issues/175)
+* **ui:** исправить удаление писем, черновики, поиск и настройки ([#224](https://github.com/TurtleOld/mobilemail/issues/224)) ([c1d17e8](https://github.com/TurtleOld/mobilemail/commit/c1d17e8c225d437e6cb28a0148e52f3fecde82d7)), refs [#191](https://github.com/TurtleOld/mobilemail/issues/191)
+* **update:** защитить установку APK и обработать завершение загрузки ([#223](https://github.com/TurtleOld/mobilemail/issues/223)) ([1b65954](https://github.com/TurtleOld/mobilemail/commit/1b65954b4c482c000c1b59179ea1035b22791522)), refs [#192](https://github.com/TurtleOld/mobilemail/issues/192)
+
 ## [1.6.1](https://github.com/TurtleOld/mobilemail/compare/v1.6.0...v1.6.1) (2026-11-04)
 
 
