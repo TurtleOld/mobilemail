@@ -6,10 +6,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.mobilemail.data.jmap.MailClientFactory
+import com.mobilemail.data.jmap.SessionResetDuringRefreshException
 import com.mobilemail.data.oauth.OAuthRefreshFailure
 import com.mobilemail.data.oauth.OAuthRefreshFailureClassifier
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
+import com.mobilemail.data.oauth.isAmbiguousRefreshTransportFailure
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.security.WipeEpoch
@@ -61,30 +63,31 @@ class TokenRefreshWorker(
             TokenRefreshSummary(refreshedCount = 1, failedCount = 0, skippedCount = 0)
         } catch (error: CancellationException) {
             throw error
+        } catch (_: SessionResetDuringRefreshException) {
+            TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
         } catch (error: Exception) {
             if (!WipeEpoch.isCurrent(startEpoch)) {
                 TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
             } else {
-                handleRefreshFailure(tokenStore, session, error)
+                handleRefreshFailure(error)
             }
         }
     }
 
     /**
-     * Тот же шов классификации, что использует [com.mobilemail.data.jmap.JmapOAuthClient]:
-     * только подтверждённый терминальный отказ сервера авторизации очищает
-     * токены. Транзиентный сбой (таймаут, 5xx, 429/408) считается ретраибл —
-     * WorkManager повторит попытку по [TokenRefreshWorkPolicy] backoff.
+     * Тот же шов классификации, что использует [com.mobilemail.data.jmap.JmapOAuthClient].
+     * Удаление токенов выполняется централизованно в [com.mobilemail.data.jmap.JmapOAuthClient]
+     * внутри `WipeEpoch.withWriteGuard`. При потере ответа уже отправленного refresh
+     * (неоднозначный [IOException]) слепой `Result.retry()` не выполняется, чтобы не
+     * спровоцировать повторную отправку ротированного refresh-токена.
      */
-    private fun handleRefreshFailure(
-        tokenStore: TokenStore,
-        session: SavedSession,
-        error: Exception
-    ): TokenRefreshSummary {
+    private fun handleRefreshFailure(error: Exception): TokenRefreshSummary {
         Log.e("TokenRefreshWorker", "Failed to refresh OAuth token", error)
+        if (isAmbiguousRefreshFailure(error)) {
+            return TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
+        }
         return when (OAuthRefreshFailureClassifier.classify(error)) {
             is OAuthRefreshFailure.TerminalAuthFailure -> {
-                tokenStore.clearTokens(session.server, session.email)
                 TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 1)
             }
             is OAuthRefreshFailure.Transient -> {
@@ -94,11 +97,15 @@ class TokenRefreshWorker(
     }
 
     companion object {
-        private val REFRESH_WINDOW_MILLIS = TimeUnit.HOURS.toMillis(TokenRefreshWorkPolicy.REFRESH_WINDOW_HOURS)
+        private val REFRESH_WINDOW_MILLIS = TimeUnit.MINUTES.toMillis(TokenRefreshWorkPolicy.REFRESH_WINDOW_MINUTES)
+
+        internal fun isAmbiguousRefreshFailure(error: Throwable): Boolean =
+            isAmbiguousRefreshTransportFailure(error)
 
         internal fun shouldRefresh(stored: StoredToken?, nowMillis: Long): Boolean {
-            val expiresAt = stored?.expiresAt ?: return false
-            return stored.refreshToken != null && expiresAt - nowMillis <= REFRESH_WINDOW_MILLIS
+            if (stored == null || stored.refreshToken.isNullOrBlank() || stored.refreshOutcomeUnknown) return false
+            val expiresAt = stored.expiresAt ?: return true
+            return expiresAt - nowMillis <= REFRESH_WINDOW_MILLIS
         }
 
         internal fun resolveResult(summary: TokenRefreshSummary): Result {

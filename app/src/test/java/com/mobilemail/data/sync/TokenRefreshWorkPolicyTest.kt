@@ -16,11 +16,16 @@ class TokenRefreshWorkPolicyTest {
     }
 
     @Test
-    fun `periodic policy keeps existing schedule`() {
+    fun `periodic policy updates existing schedule`() {
         assertEquals(
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             TokenRefreshWorkPolicy.periodicExistingWorkPolicy()
         )
+    }
+
+    @Test
+    fun `refresh window covers periodic interval with margin`() {
+        assertTrue(TokenRefreshWorkPolicy.REFRESH_WINDOW_MINUTES >= TokenRefreshWorkPolicy.PERIODIC_INTERVAL_MINUTES)
     }
 
     @Test
@@ -30,6 +35,13 @@ class TokenRefreshWorkPolicyTest {
         assertTrue(request.tags.contains(TokenRefreshWorkPolicy.TAG_PERIODIC))
         assertEquals(NetworkType.CONNECTED, request.workSpec.constraints.requiredNetworkType)
         assertEquals(BackoffPolicy.EXPONENTIAL, request.workSpec.backoffPolicy)
-        assertEquals(TimeUnit.SECONDS.toMillis(TokenRefreshWorkPolicy.BACKOFF_DELAY_SECONDS), request.workSpec.backoffDelayDuration)
+        assertEquals(
+            TimeUnit.SECONDS.toMillis(TokenRefreshWorkPolicy.BACKOFF_DELAY_SECONDS),
+            request.workSpec.backoffDelayDuration
+        )
+        assertEquals(
+            TimeUnit.MINUTES.toMillis(TokenRefreshWorkPolicy.PERIODIC_INTERVAL_MINUTES),
+            request.workSpec.intervalDuration
+        )
     }
 }

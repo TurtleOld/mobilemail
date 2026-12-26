@@ -20,8 +20,11 @@ import com.mobilemail.data.oauth.OAuthRefreshFailure
 import com.mobilemail.data.oauth.OAuthRefreshFailureClassifier
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.OAuthTokenRefresh
+import com.mobilemail.data.oauth.OAuthTransientRefreshException
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
+import com.mobilemail.data.oauth.asOneShot
+import com.mobilemail.data.oauth.isAmbiguousRefreshTransportFailure
 import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.util.LogRedactor
 import com.mobilemail.util.normalizeServerUrl
@@ -30,6 +33,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +55,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
-@Suppress("TooManyFunctions", "LargeClass")
+@Suppress("TooManyFunctions", "LargeClass", "LongParameterList")
 class JmapOAuthClient(
     private val baseUrl: String,
     private val email: String,
@@ -59,17 +63,26 @@ class JmapOAuthClient(
     private val tokenStoreAccess: TokenStoreAccess,
     private val metadata: OAuthServerMetadata,
     private val clientId: String,
-    baseHttpClient: OkHttpClient = OAuthHttpClientFactory.sharedClient
+    baseHttpClient: OkHttpClient = OAuthHttpClientFactory.sharedClient,
+    private val onMetadataInvalidated: (suspend (failedTokenEndpoint: String) -> Unit)? = null
 ) : JmapApi {
     companion object {
         private const val HTTP_SERVER_ERROR = 500
         private const val HTTP_OK = 200
+        private const val HTTP_NOT_FOUND = 404
+        private val AUTH_ERROR_STATUS_CODES = setOf(400, 401, 403)
         private const val CAPABILITY_CORE = "urn:ietf:params:jmap:core"
         private const val CAPABILITY_MAIL = "urn:ietf:params:jmap:mail"
         private const val CAPABILITY_SUBMISSION = "urn:ietf:params:jmap:submission"
         private val clientCache = mutableMapOf<String, JmapOAuthClient>()
+        private val accountTokenMutexes = ConcurrentHashMap<String, Mutex>()
         private val lock = Any()
         private val BODY_PROPERTIES = setOf("bodyStructure", "bodyValues", "textBody", "htmlBody")
+
+        private fun tokenMutexFor(serverUrl: String, email: String): Mutex {
+            val key = "${serverUrl.normalizeServerUrl()}:$email"
+            return accountTokenMutexes.getOrPut(key) { Mutex() }
+        }
 
         fun getOrCreate(
             serverUrl: String,
@@ -77,21 +90,25 @@ class JmapOAuthClient(
             accountId: String,
             tokenStore: TokenStore,
             metadata: OAuthServerMetadata,
-            clientId: String
+            clientId: String,
+            onMetadataInvalidated: (suspend (failedTokenEndpoint: String) -> Unit)? = null
         ): JmapOAuthClient {
             val normalizedServer = serverUrl.normalizeServerUrl()
             val key = "$normalizedServer:$email"
             synchronized(lock) {
-                return clientCache.getOrPut(key) {
-                    JmapOAuthClient(
-                        normalizedServer,
-                        email,
-                        accountId,
-                        AndroidTokenStoreAccess(tokenStore),
-                        metadata,
-                        clientId
-                    )
+                val existing = clientCache[key]
+                if (existing != null && existing.metadata == metadata) {
+                    return existing
                 }
+                return JmapOAuthClient(
+                    normalizedServer,
+                    email,
+                    accountId,
+                    AndroidTokenStoreAccess(tokenStore),
+                    metadata,
+                    clientId,
+                    onMetadataInvalidated = onMetadataInvalidated
+                ).also { clientCache[key] = it }
             }
         }
 
@@ -101,21 +118,25 @@ class JmapOAuthClient(
             accountId: String,
             tokenStore: TokenStoreAccess,
             metadata: OAuthServerMetadata,
-            clientId: String
+            clientId: String,
+            onMetadataInvalidated: (suspend (failedTokenEndpoint: String) -> Unit)? = null
         ): JmapOAuthClient {
             val normalizedServer = serverUrl.normalizeServerUrl()
             val key = "$normalizedServer:$email"
             synchronized(lock) {
-                return clientCache.getOrPut(key) {
-                    JmapOAuthClient(
-                        normalizedServer,
-                        email,
-                        accountId,
-                        tokenStore,
-                        metadata,
-                        clientId
-                    )
+                val existing = clientCache[key]
+                if (existing != null && existing.metadata == metadata) {
+                    return existing
                 }
+                return JmapOAuthClient(
+                    normalizedServer,
+                    email,
+                    accountId,
+                    tokenStore,
+                    metadata,
+                    clientId,
+                    onMetadataInvalidated = onMetadataInvalidated
+                ).also { clientCache[key] = it }
             }
         }
 
@@ -123,6 +144,15 @@ class JmapOAuthClient(
             val key = "${serverUrl.normalizeServerUrl()}:$email"
             synchronized(lock) {
                 clientCache.remove(key)
+            }
+        }
+
+        private fun evictIfSame(serverUrl: String, email: String, instance: JmapOAuthClient) {
+            val key = "${serverUrl.normalizeServerUrl()}:$email"
+            synchronized(lock) {
+                if (clientCache[key] === instance) {
+                    clientCache.remove(key)
+                }
             }
         }
 
@@ -146,11 +176,12 @@ class JmapOAuthClient(
         trustedOrigin = trustedOrigin,
         baseClient = baseHttpClient
     )
+    private val sendClient = OAuthHttpClientFactory.forSend(client)
 
     private var session: JmapSession? = null
 
     private val sessionMutex = Mutex()
-    private val tokenMutex = Mutex()
+    private val tokenMutex = tokenMutexFor(serverUrl, email)
     private val requestSemaphore = Semaphore(permits = 2)
 
     private suspend fun resolveAccessToken(): String = tokenMutex.withLock {
@@ -179,21 +210,18 @@ class JmapOAuthClient(
         val refreshToken = stored?.refreshToken
             ?: throw OAuthTokenExpiredException("Токен отсутствует или истёк. Требуется авторизация.")
 
-        val startEpoch = WipeEpoch.current()
-        val newToken = tokenRefresh.refreshToken(refreshToken)
-        saveTokensIfEpochCurrent(startEpoch, newToken)
-        newToken.accessToken
+        refreshAndStore(refreshToken)
     }
 
     private fun saveTokensIfEpochCurrent(startEpoch: Long, newToken: com.mobilemail.data.oauth.TokenResponse) {
         WipeEpoch.withWriteGuard(startEpoch) {
             tokenStoreAccess.saveTokens(serverUrl, email, newToken)
-        } ?: throw OAuthTokenExpiredException("Сессия сброшена во время обновления токена.")
+        } ?: throw SessionResetDuringRefreshException("Сессия сброшена во время обновления токена.")
     }
 
     private fun needsRefresh(stored: StoredToken, refreshWindowMillis: Long): Boolean {
         if (stored.isExpired()) return true
-        val expiresAt = stored.expiresAt ?: return false
+        val expiresAt = stored.expiresAt ?: return refreshWindowMillis > 0
         return refreshWindowMillis > 0 && expiresAt - System.currentTimeMillis() <= refreshWindowMillis
     }
 
@@ -223,20 +251,87 @@ class JmapOAuthClient(
      * хранилище и переводит приложение в состояние «нужен повторный вход».
      */
     private suspend fun refreshAndStore(refreshToken: String): String {
+        val current = tokenStoreAccess.getTokens(serverUrl, email)
+        if (current?.refreshToken == refreshToken && current.refreshOutcomeUnknown) {
+            throw OAuthTransientRefreshException(
+                "Предыдущая попытка обновления токена завершилась с неизвестным исходом; повтор заблокирован."
+            )
+        }
         val startEpoch = WipeEpoch.current()
+        markRefreshInFlightOrThrow(startEpoch, refreshToken)
         try {
             val newToken = tokenRefresh.refreshToken(refreshToken)
             saveTokensIfEpochCurrent(startEpoch, newToken)
             return newToken.accessToken
+        } catch (e: com.mobilemail.data.oauth.OAuthException) {
+            if (e.statusCode == HTTP_NOT_FOUND) {
+                onMetadataInvalidated?.invoke(metadata.tokenEndpoint)
+                evictIfSame(serverUrl, email, this)
+            }
+            handleRefreshFailure(e, startEpoch, refreshToken)
         } catch (e: Exception) {
-            when (val outcome = OAuthRefreshFailureClassifier.classify(e)) {
+            handleRefreshFailure(e, startEpoch, refreshToken)
+        }
+    }
+
+    private fun markRefreshInFlightOrThrow(startEpoch: Long, refreshToken: String) {
+        // WAL: persist unknown-outcome marker before sending POST so a process kill in-flight
+        // cannot cause the same rotated refresh token to be re-sent later.
+        val marked = WipeEpoch.withWriteGuard(startEpoch) {
+            tokenStoreAccess.markRefreshOutcomeUnknown(serverUrl, email, refreshToken)
+        } ?: throw SessionResetDuringRefreshException("Сессия сброшена перед обновлением токена.")
+        if (!marked) {
+            throw OAuthTransientRefreshException(
+                "Не удалось зафиксировать состояние обновления токена перед отправкой."
+            )
+        }
+    }
+
+    private fun handleRefreshFailure(
+        error: Exception,
+        startEpoch: Long,
+        rejectedRefreshToken: String
+    ): Nothing {
+        val toThrow: Throwable = when {
+            error is SessionResetDuringRefreshException -> error
+            !WipeEpoch.isCurrent(startEpoch) ->
+                SessionResetDuringRefreshException("Сессия сброшена во время обновления токена.", error)
+            else -> when (val outcome = OAuthRefreshFailureClassifier.classify(error)) {
                 is OAuthRefreshFailure.TerminalAuthFailure -> {
-                    tokenStoreAccess.clearTokens(serverUrl, email)
-                    throw OAuthTokenExpiredException("Не удалось обновить токен: ${outcome.reason}", outcome.cause)
+                    if (error is com.mobilemail.data.oauth.OAuthException) {
+                        WipeEpoch.withWriteGuard(startEpoch) {
+                            tokenStoreAccess.clearTokensIfRefreshTokenMatches(
+                                serverUrl,
+                                email,
+                                rejectedRefreshToken
+                            )
+                        }
+                    }
+                    OAuthTokenExpiredException("Не удалось обновить токен: ${outcome.reason}", outcome.cause)
                 }
-                is OAuthRefreshFailure.Transient -> throw outcome.cause
+                is OAuthRefreshFailure.Transient -> {
+                    if (!isAmbiguousRefreshTransportFailure(outcome.cause)) {
+                        WipeEpoch.withWriteGuard(startEpoch) {
+                            tokenStoreAccess.clearRefreshOutcomeUnknown(serverUrl, email, rejectedRefreshToken)
+                        }
+                    }
+                    wrapIfTransientAuthStatus(outcome.cause)
+                }
             }
         }
+        throw toThrow
+    }
+
+    private fun wrapIfTransientAuthStatus(cause: Throwable): Throwable {
+        if (cause is com.mobilemail.data.oauth.OAuthException &&
+            cause.statusCode in AUTH_ERROR_STATUS_CODES
+        ) {
+            return OAuthTransientRefreshException(
+                "Временная ошибка обновления OAuth-токена: ${cause.message}",
+                cause
+            )
+        }
+        return cause
     }
 
     private inner class JmapAccessTokenProvider : OAuthAccessTokenProvider {
@@ -653,8 +748,9 @@ class JmapOAuthClient(
         ambiguousOnTransportFailure: Boolean = false,
         validateMethodErrors: Boolean = true
     ): JSONObject = requestSemaphore.withPermit {
-        val requestBody = requestJson.toString().replace("\\/", "/")
+        val rawBody = requestJson.toString().replace("\\/", "/")
             .toRequestBody("application/json".toMediaType())
+        val requestBody = if (ambiguousOnTransportFailure) rawBody.asOneShot() else rawBody
 
         val request = Request.Builder()
             .url(url)
@@ -662,9 +758,10 @@ class JmapOAuthClient(
             .post(requestBody)
             .build()
 
+        val requestClient = if (ambiguousOnTransportFailure) sendClient else client
         val httpResponse = try {
             withContext(Dispatchers.IO) {
-                client.newCall(request).execute().use { resp ->
+                requestClient.newCall(request).execute().use { resp ->
                     HttpTextResponse(
                         code = resp.code,
                         isSuccessful = resp.isSuccessful,
@@ -1574,3 +1671,5 @@ private data class DraftSaveResult(
 )
 
 class OAuthTokenExpiredException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+class SessionResetDuringRefreshException(message: String, cause: Throwable? = null) : Exception(message, cause)

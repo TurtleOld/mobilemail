@@ -34,7 +34,10 @@ object MailClientFactory {
             accountId = accountId,
             tokenStore = tokenStore,
             metadata = metadata,
-            clientId = BuildConfig.OAUTH_CLIENT_ID
+            clientId = BuildConfig.OAUTH_CLIENT_ID,
+            onMetadataInvalidated = { failedTokenEndpoint ->
+                preferencesManager.clearOAuthMetadata(normalizedServer, failedTokenEndpoint)
+            }
         )
     }
 }

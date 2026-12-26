@@ -276,9 +276,12 @@ class JmapOAuthClientIntegrationTest {
 
             try {
                 client.getMailboxes("acc1")
-                fail("Expected exception when refresh token is rejected")
+                fail("Expected OAuthTokenExpiredException when refresh token is rejected")
             } catch (error: Exception) {
-                // ожидаемо: терминальный отказ сервера авторизации
+                assertTrue(
+                    "Expected OAuthTokenExpiredException, got ${error::class.java.simpleName}: ${error.message}",
+                    error is OAuthTokenExpiredException
+                )
             }
 
             assertEquals(null, tokenAccess.currentToken)

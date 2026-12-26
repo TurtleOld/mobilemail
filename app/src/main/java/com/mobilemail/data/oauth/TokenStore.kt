@@ -10,17 +10,28 @@ data class StoredToken(
     val accessToken: String,
     val tokenType: String,
     val expiresAt: Long?,
-    val refreshToken: String?
+    val refreshToken: String?,
+    val refreshOutcomeUnknown: Boolean = false
 ) {
-    fun isExpired(): Boolean {
-        return expiresAt != null && System.currentTimeMillis() >= expiresAt
+    fun isExpired(
+        nowMillis: Long = System.currentTimeMillis(),
+        clockSkewMillis: Long = DEFAULT_CLOCK_SKEW_MILLIS
+    ): Boolean {
+        return expiresAt != null && nowMillis + clockSkewMillis >= expiresAt
     }
-    
-    fun isValid(): Boolean {
-        return !isExpired()
+
+    fun isValid(
+        nowMillis: Long = System.currentTimeMillis(),
+        clockSkewMillis: Long = DEFAULT_CLOCK_SKEW_MILLIS
+    ): Boolean {
+        return !isExpired(nowMillis = nowMillis, clockSkewMillis = clockSkewMillis)
     }
 
     fun canRestoreSession(): Boolean = isValid() || !refreshToken.isNullOrBlank()
+
+    companion object {
+        const val DEFAULT_CLOCK_SKEW_MILLIS = 30_000L
+    }
 }
 
 class TokenStore(private val context: Context) {
@@ -30,7 +41,7 @@ class TokenStore(private val context: Context) {
         keyAlias = "mobilemail_oauth_tokens_key"
     )
     
-    fun saveTokens(server: String, email: String, tokenResponse: TokenResponse) {
+    fun saveTokens(server: String, email: String, tokenResponse: TokenResponse) = synchronized(lock) {
         val normalizedServer = server.normalizeServerUrl()
         val expiresAt = tokenResponse.expiresIn?.let {
             System.currentTimeMillis() + (it * 1000L)
@@ -42,6 +53,7 @@ class TokenStore(private val context: Context) {
         secureStore.putString("token_type_${normalizedServer}_$email", tokenResponse.tokenType)
         secureStore.putLong("expires_at_${normalizedServer}_$email", expiresAt)
         secureStore.putString("refresh_token_${normalizedServer}_$email", tokenResponse.refreshToken)
+        secureStore.putBoolean("refresh_outcome_unknown_${normalizedServer}_$email", false)
         
         Log.d("TokenStore", LogRedactor.redact(
             "Токены сохранены для $email на $normalizedServer: expires_in=${tokenResponse.expiresIn}s " +
@@ -59,13 +71,17 @@ class TokenStore(private val context: Context) {
         val tokenType = storedServer?.let { secureStore.getString("token_type_${it}_$email") } ?: "Bearer"
         val expiresAt = storedServer?.let { secureStore.getLong("expires_at_${it}_$email") }
         val refreshToken = storedServer?.let { secureStore.getString("refresh_token_${it}_$email") }
+        val refreshOutcomeUnknown = storedServer?.let {
+            secureStore.getBoolean("refresh_outcome_unknown_${it}_$email")
+        } ?: false
         
         return if (accessToken != null) {
             val token = StoredToken(
                 accessToken = accessToken,
                 tokenType = tokenType,
                 expiresAt = expiresAt,
-                refreshToken = refreshToken
+                refreshToken = refreshToken,
+                refreshOutcomeUnknown = refreshOutcomeUnknown
             )
             
             val expiresAtDays = expiresAt?.let { (it - System.currentTimeMillis()) / (1000L * 60 * 60 * 24) }
@@ -82,7 +98,45 @@ class TokenStore(private val context: Context) {
         }
     }
     
-    fun clearTokens(server: String, email: String) {
+    fun markRefreshOutcomeUnknown(
+        server: String,
+        email: String,
+        refreshToken: String
+    ): Boolean = setRefreshOutcomeUnknown(server, email, refreshToken, unknown = true)
+
+    fun clearRefreshOutcomeUnknown(
+        server: String,
+        email: String,
+        refreshToken: String
+    ): Boolean = setRefreshOutcomeUnknown(server, email, refreshToken, unknown = false)
+
+    private fun setRefreshOutcomeUnknown(
+        server: String,
+        email: String,
+        refreshToken: String,
+        unknown: Boolean
+    ): Boolean = synchronized(lock) {
+        val normalizedServer = server.normalizeServerUrl()
+        val storedServer = tokenKeyCandidates(server, normalizedServer).firstOrNull { candidate ->
+            secureStore.getString("access_token_${candidate}_$email") != null
+        } ?: return@synchronized false
+        val currentRefresh = secureStore.getString("refresh_token_${storedServer}_$email")
+        if (currentRefresh != refreshToken) return@synchronized false
+        secureStore.putBooleanSync("refresh_outcome_unknown_${storedServer}_$email", unknown)
+    }
+
+    fun clearTokensIfRefreshTokenMatches(
+        server: String,
+        email: String,
+        rejectedRefreshToken: String
+    ): Boolean = synchronized(lock) {
+        val current = getTokens(server, email) ?: return@synchronized false
+        if (current.refreshToken != rejectedRefreshToken) return@synchronized false
+        clearTokens(server, email)
+        true
+    }
+
+    fun clearTokens(server: String, email: String) = synchronized(lock) {
         val normalizedServer = server.normalizeServerUrl()
         val candidates = tokenKeyCandidates(server, normalizedServer)
         val hadAccessToken = candidates.any { secureStore.contains("access_token_${it}_$email") }
@@ -92,7 +146,8 @@ class TokenStore(private val context: Context) {
                 "access_token_${candidate}_$email",
                 "token_type_${candidate}_$email",
                 "expires_at_${candidate}_$email",
-                "refresh_token_${candidate}_$email"
+                "refresh_token_${candidate}_$email",
+                "refresh_outcome_unknown_${candidate}_$email"
             )
         }
         
@@ -114,14 +169,18 @@ class TokenStore(private val context: Context) {
         ).filter { it.isNotBlank() }.distinct()
     }
     
-    fun clearAllTokens(): Boolean {
+    fun clearAllTokens(): Boolean = synchronized(lock) {
         val cleared = secureStore.clear()
         Log.d("TokenStore", "Все токены удалены: success=$cleared")
-        return cleared
+        cleared
     }
-    
+
     fun hasValidTokens(server: String, email: String): Boolean {
         val tokens = getTokens(server, email)
         return tokens != null && tokens.isValid()
+    }
+
+    companion object {
+        private val lock = Any()
     }
 }

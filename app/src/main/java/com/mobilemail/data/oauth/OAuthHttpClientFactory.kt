@@ -1,5 +1,6 @@
 package com.mobilemail.data.oauth
 
+import com.mobilemail.data.jmap.OAuthTokenExpiredException
 import okhttp3.Authenticator
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
@@ -7,10 +8,48 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
 import okhttp3.Route
+import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+class OAuthTransientRefreshException(message: String, cause: Throwable? = null) :
+    IOException(message, cause)
+
+internal fun isSafeToClearRefreshOutcomeUnknown(error: Throwable): Boolean {
+    val target = if (error is OAuthTransientRefreshException) error.cause ?: error else error
+    if (target is OAuthException) {
+        return target.statusCode in SAFE_RETRY_HTTP_CODES
+    }
+    var current: Throwable? = target
+    while (current != null) {
+        when (current) {
+            is java.net.ConnectException,
+            is java.net.UnknownHostException,
+            is java.net.NoRouteToHostException,
+            is javax.net.ssl.SSLHandshakeException -> return true
+            else -> current = current.cause
+        }
+    }
+    return false
+}
+
+internal fun isAmbiguousRefreshTransportFailure(error: Throwable): Boolean =
+    !isSafeToClearRefreshOutcomeUnknown(error)
+
+private val SAFE_RETRY_HTTP_CODES = setOf(400, 401, 403, 404, 429)
+
+internal fun RequestBody.asOneShot(): RequestBody {
+    val delegate = this
+    return object : RequestBody() {
+        override fun contentType() = delegate.contentType()
+        override fun contentLength(): Long = delegate.contentLength()
+        override fun isOneShot(): Boolean = true
+        override fun writeTo(sink: BufferedSink) = delegate.writeTo(sink)
+    }
+}
 
 interface OAuthAccessTokenProvider {
     fun getAccessToken(): String
@@ -64,15 +103,24 @@ object OAuthHttpClientFactory {
         followRedirects = false
     )
 
-    /** Обновление access token: сервер авторизации может отвечать медленнее GitHub API. */
+    /** Обновление access token: не повторяем автоматически при обрыве соединения,
+     * чтобы не спровоцировать повторное использование ротированного refresh token. */
     fun forTokenRefresh(baseClient: OkHttpClient = sharedClient): OkHttpClient = sharedClient(
         connectTimeoutSeconds = 30,
         readTimeoutSeconds = 30,
         writeTimeoutSeconds = 30,
-        retryOnConnectionFailure = true,
+        retryOnConnectionFailure = false,
         baseClient = baseClient,
         followRedirects = false
     )
+
+    /** Неидемпотентная отправка писем: отключаем автоповтор при обрыве соединения,
+     * сохраняя остальные настройки (таймауты, авторизацию) из [baseClient]. */
+    fun forSend(baseClient: OkHttpClient = sharedClient): OkHttpClient = baseClient.newBuilder()
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     /** Отзыв токена при выходе — best-effort, не должен надолго блокировать logout. */
     fun forRevocation(baseClient: OkHttpClient = sharedClient): OkHttpClient = sharedClient(
@@ -134,9 +182,16 @@ class OAuthRefreshAuthenticator(
             ?.removePrefix(BEARER_PREFIX)
             ?.takeIf { it != response.request.header(AUTHORIZATION) }
 
-        val refreshedToken = runCatching {
+        val refreshedToken = try {
             tokenProvider.refreshAccessToken(staleToken)
-        }.getOrNull() ?: return null
+        } catch (e: OAuthTokenExpiredException) {
+            throw e
+        } catch (e: Exception) {
+            throw OAuthTransientRefreshException(
+                "Временная ошибка обновления OAuth-токена: ${e.message}",
+                e
+            )
+        }
 
         return response.request.newBuilder()
             .header(AUTHORIZATION, bearer(refreshedToken))

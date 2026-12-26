@@ -19,6 +19,7 @@ import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
+@Suppress("TooManyFunctions")
 class PreferencesManager(private val context: Context) {
     companion object {
         private val SERVER_URL_KEY = stringPreferencesKey("server_url")
@@ -33,6 +34,7 @@ class PreferencesManager(private val context: Context) {
         private val CLEAR_CACHE_ON_LOGOUT_KEY = booleanPreferencesKey("clear_cache_on_logout")
         private val SWIPE_RIGHT_ACTION_KEY = stringPreferencesKey("swipe_right_action")
         private val SWIPE_LEFT_ACTION_KEY  = stringPreferencesKey("swipe_left_action")
+        const val OAUTH_METADATA_TTL_MILLIS = 24 * 60 * 60 * 1000L
     }
 
     private fun signatureKey(server: String, email: String) =
@@ -45,6 +47,10 @@ class PreferencesManager(private val context: Context) {
     suspend fun saveServerUrl(url: String) {
         val normalized = url.normalizeServerUrl()
         context.dataStore.edit { preferences ->
+            val previous = preferences[SERVER_URL_KEY]?.normalizeServerUrl()
+            if (!previous.isNullOrBlank() && previous != normalized) {
+                preferences.remove(stringPreferencesKey("oauth_metadata_$previous"))
+            }
             if (normalized.isBlank()) {
                 preferences.remove(SERVER_URL_KEY)
             } else {
@@ -278,66 +284,50 @@ class PreferencesManager(private val context: Context) {
         return context.dataStore.data.first()[signatureKey(server, email)]
     }
 
-    suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata) {
+    suspend fun saveOAuthMetadata(
+        server: String,
+        metadata: OAuthServerMetadata,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
         val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
-        val json = JSONObject().apply {
-            put("issuer", metadata.issuer)
-            put("deviceAuthorizationEndpoint", metadata.deviceAuthorizationEndpoint)
-            put("tokenEndpoint", metadata.tokenEndpoint)
-            put("authorizationEndpoint", metadata.authorizationEndpoint)
-            put("registrationEndpoint", metadata.registrationEndpoint)
-            put("introspectionEndpoint", metadata.introspectionEndpoint)
-            put("revocationEndpoint", metadata.revocationEndpoint)
-            put("grantTypesSupported", metadata.grantTypesSupported.joinToString(","))
-            put("responseTypesSupported", metadata.responseTypesSupported?.joinToString(","))
-            put("scopesSupported", metadata.scopesSupported?.joinToString(","))
-        }.toString()
+        val json = serializeOAuthMetadata(metadata, nowMillis)
         context.dataStore.edit { preferences ->
             preferences[key] = json
         }
     }
 
-    suspend fun getOAuthMetadata(server: String): OAuthServerMetadata? {
+    suspend fun getOAuthMetadata(
+        server: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        maxAgeMillis: Long = OAUTH_METADATA_TTL_MILLIS
+    ): OAuthServerMetadata? {
         val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
-        val jsonStr = context.dataStore.data.first()[key] ?: run {
-            return null
+        val jsonStr = context.dataStore.data.first()[key] ?: return null
+        val metadata = deserializeOAuthMetadata(jsonStr, server, nowMillis, maxAgeMillis)
+        if (metadata == null) {
+            context.dataStore.edit { preferences ->
+                if (preferences[key] == jsonStr) {
+                    preferences.remove(key)
+                }
+            }
         }
+        return metadata
+    }
 
-        return try {
-            val json = JSONObject(jsonStr)
-            val issuer = json.getString("issuer")
-            val deviceAuthorizationEndpoint = json.getString("deviceAuthorizationEndpoint")
-            val tokenEndpoint = json.getString("tokenEndpoint")
-            val authorizationEndpoint = json.optNullableString("authorizationEndpoint")
-            val registrationEndpoint = json.optNullableString("registrationEndpoint")
-            val introspectionEndpoint = json.optNullableString("introspectionEndpoint")
-            val revocationEndpoint = json.optNullableString("revocationEndpoint")
-            val grantTypesSupported = json.optString("grantTypesSupported", "").split(",").filter { it.isNotBlank() }
-            val responseTypesSupported = json.optNullableString("responseTypesSupported")?.split(",")?.filter { it.isNotBlank() }
-            val scopesSupported = json.optNullableString("scopesSupported")?.split(",")?.filter { it.isNotBlank() }
-
-            // Validate that critical endpoints are present
-            if (deviceAuthorizationEndpoint.isBlank() || tokenEndpoint.isBlank()) {
-                return null
+    suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String? = null) {
+        val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
+        context.dataStore.edit { preferences ->
+            if (expectedTokenEndpoint == null) {
+                preferences.remove(key)
+                return@edit
             }
-            val metadata = OAuthServerMetadata(
-                issuer = issuer,
-                deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
-                tokenEndpoint = tokenEndpoint,
-                authorizationEndpoint = authorizationEndpoint,
-                registrationEndpoint = registrationEndpoint,
-                introspectionEndpoint = introspectionEndpoint,
-                revocationEndpoint = revocationEndpoint,
-                grantTypesSupported = grantTypesSupported,
-                responseTypesSupported = responseTypesSupported,
-                scopesSupported = scopesSupported
-            )
-            if (!OAuthOriginValidator.isMetadataValid(metadata, server)) {
-                return null
+            val jsonStr = preferences[key] ?: return@edit
+            val storedEndpoint = runCatching {
+                JSONObject(jsonStr).optString("tokenEndpoint")
+            }.getOrNull()
+            if (storedEndpoint == expectedTokenEndpoint) {
+                preferences.remove(key)
             }
-            metadata
-        } catch (e: Exception) {
-            null
         }
     }
 }
@@ -364,6 +354,72 @@ private fun parseAccounts(raw: String?): List<SavedSession> {
             }
         }
     }.getOrDefault(emptyList())
+}
+
+internal fun serializeOAuthMetadata(
+    metadata: OAuthServerMetadata,
+    cachedAtMillis: Long
+): String = JSONObject().apply {
+    put("issuer", metadata.issuer)
+    put("deviceAuthorizationEndpoint", metadata.deviceAuthorizationEndpoint)
+    put("tokenEndpoint", metadata.tokenEndpoint)
+    put("authorizationEndpoint", metadata.authorizationEndpoint)
+    put("registrationEndpoint", metadata.registrationEndpoint)
+    put("introspectionEndpoint", metadata.introspectionEndpoint)
+    put("revocationEndpoint", metadata.revocationEndpoint)
+    put("grantTypesSupported", metadata.grantTypesSupported.joinToString(","))
+    put("responseTypesSupported", metadata.responseTypesSupported?.joinToString(","))
+    put("scopesSupported", metadata.scopesSupported?.joinToString(","))
+    put("cachedAt", cachedAtMillis)
+}.toString()
+
+internal fun deserializeOAuthMetadata(
+    jsonStr: String,
+    server: String,
+    nowMillis: Long,
+    maxAgeMillis: Long = PreferencesManager.OAUTH_METADATA_TTL_MILLIS
+): OAuthServerMetadata? = try {
+    val json = JSONObject(jsonStr)
+    val cachedAt = if (json.has("cachedAt") && !json.isNull("cachedAt")) {
+        json.getLong("cachedAt")
+    } else {
+        return null
+    }
+    if (cachedAt <= 0L || nowMillis - cachedAt > maxAgeMillis) {
+        return null
+    }
+    val issuer = json.getString("issuer")
+    val deviceAuthorizationEndpoint = json.getString("deviceAuthorizationEndpoint")
+    val tokenEndpoint = json.getString("tokenEndpoint")
+    val authorizationEndpoint = json.optNullableString("authorizationEndpoint")
+    val registrationEndpoint = json.optNullableString("registrationEndpoint")
+    val introspectionEndpoint = json.optNullableString("introspectionEndpoint")
+    val revocationEndpoint = json.optNullableString("revocationEndpoint")
+    val grantTypesSupported = json.optString("grantTypesSupported", "").split(",").filter { it.isNotBlank() }
+    val responseTypesSupported = json.optNullableString("responseTypesSupported")?.split(",")?.filter { it.isNotBlank() }
+    val scopesSupported = json.optNullableString("scopesSupported")?.split(",")?.filter { it.isNotBlank() }
+
+    if (deviceAuthorizationEndpoint.isBlank() || tokenEndpoint.isBlank()) {
+        return null
+    }
+    val metadata = OAuthServerMetadata(
+        issuer = issuer,
+        deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
+        tokenEndpoint = tokenEndpoint,
+        authorizationEndpoint = authorizationEndpoint,
+        registrationEndpoint = registrationEndpoint,
+        introspectionEndpoint = introspectionEndpoint,
+        revocationEndpoint = revocationEndpoint,
+        grantTypesSupported = grantTypesSupported,
+        responseTypesSupported = responseTypesSupported,
+        scopesSupported = scopesSupported
+    )
+    if (!OAuthOriginValidator.isMetadataValid(metadata, server)) {
+        return null
+    }
+    metadata
+} catch (_: Exception) {
+    null
 }
 
 private fun JSONObject.optNullableString(key: String): String? {
