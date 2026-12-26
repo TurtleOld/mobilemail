@@ -17,3 +17,5 @@ Before committing or after completing a task, always run:
 ```
 
 All four checks must pass before the work is considered done.
+
+When verifying a fix for a flaky test, do not run dozens of repeated Gradle runs with `--rerun-tasks` (each reruns build tasks). Check stability with a loop inside JUnit or with at most 3–5 `--rerun-tasks` runs for the specific test class.
