@@ -32,7 +32,15 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.Color
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -263,6 +271,74 @@ fun SearchScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.toQuery,
+                                onValueChange = { viewModel.updateToQuery(it) },
+                                label = { Text(stringResource(R.string.search_to_label)) },
+                                placeholder = { Text(stringResource(R.string.search_to_placeholder)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = uiState.ccQuery,
+                                onValueChange = { viewModel.updateCcQuery(it) },
+                                label = { Text(stringResource(R.string.search_cc_label)) },
+                                placeholder = { Text(stringResource(R.string.search_cc_placeholder)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = uiState.subjectQuery,
+                            onValueChange = { viewModel.updateSubjectQuery(it) },
+                            label = { Text(stringResource(R.string.search_subject_label)) },
+                            placeholder = { Text(stringResource(R.string.search_subject_placeholder)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        var afterText by remember(uiState.dateAfterMillis) {
+                            mutableStateOf(formatIsoDate(uiState.dateAfterMillis))
+                        }
+                        var beforeText by remember(uiState.dateBeforeMillis) {
+                            mutableStateOf(formatIsoDate(uiState.dateBeforeMillis))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = afterText,
+                                onValueChange = { raw ->
+                                    afterText = raw
+                                    val parsed = parseIsoDateStartMillis(raw)
+                                    if (raw.isBlank() || parsed != null) {
+                                        viewModel.setDateAfterMillis(parsed)
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.search_date_after_label)) },
+                                placeholder = { Text(stringResource(R.string.search_date_iso_placeholder)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = beforeText,
+                                onValueChange = { raw ->
+                                    beforeText = raw
+                                    val parsed = parseIsoDateEndMillis(raw)
+                                    if (raw.isBlank() || parsed != null) {
+                                        viewModel.setDateBeforeMillis(parsed)
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.search_date_before_label)) },
+                                placeholder = { Text(stringResource(R.string.search_date_iso_placeholder)) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
 
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -564,8 +640,11 @@ fun MessageItem(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            val highlightBg = MaterialTheme.colorScheme.primaryContainer
+            val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+
             Text(
-                text = message.subject,
+                text = buildHighlightedSnippet(message.subject, highlightBg, highlightFg),
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -574,7 +653,7 @@ fun MessageItem(
             if (message.snippet.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = message.snippet,
+                    text = buildHighlightedSnippet(message.snippet, highlightBg, highlightFg),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -613,4 +692,65 @@ fun MessageItem(
             }
         }
     }
+}
+
+private val MARK_REGEX = Regex("<mark>(.*?)</mark>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+
+internal fun buildHighlightedSnippet(
+    rawText: String,
+    highlightBackground: Color,
+    highlightColor: Color
+): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    MARK_REGEX.findAll(rawText).forEach { match ->
+        if (match.range.first > cursor) {
+            append(rawText.substring(cursor, match.range.first))
+        }
+        val start = length
+        append(match.groupValues[1])
+        addStyle(
+            style = SpanStyle(
+                background = highlightBackground,
+                color = highlightColor,
+                fontWeight = FontWeight.SemiBold
+            ),
+            start = start,
+            end = length
+        )
+        cursor = match.range.last + 1
+    }
+    if (cursor < rawText.length) {
+        append(rawText.substring(cursor))
+    }
+}
+
+private fun formatIsoDate(millis: Long?): String {
+    if (millis == null) return ""
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .toLocalDate()
+        .format(DateTimeFormatter.ISO_LOCAL_DATE)
+}
+
+internal fun parseIsoDateStartMillis(raw: String): Long? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching {
+        LocalDate.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE)
+            .atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+    }.getOrNull()
+}
+
+internal fun parseIsoDateEndMillis(raw: String): Long? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching {
+        LocalDate.parse(trimmed, DateTimeFormatter.ISO_LOCAL_DATE)
+            .plusDays(1)
+            .atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli() - 1L
+    }.getOrNull()
 }

@@ -15,6 +15,8 @@ import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.security.PinLockPolicy
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.notifications.PushNavigationStore
+import com.mobilemail.ui.newmessage.ComposePrefillStore
+import com.mobilemail.ui.newmessage.ExternalComposeIntentStore
 import com.mobilemail.util.LogRedactor
 import kotlinx.coroutines.flow.combine
 
@@ -33,6 +35,7 @@ fun AppNavigationHost(
     val isPinLocked by PinLockState.isLocked.collectAsStateWithLifecycle()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val pendingPushTarget by PushNavigationStore.pendingTarget.collectAsStateWithLifecycle()
+    val pendingExternalCompose by ExternalComposeIntentStore.pendingDraft.collectAsStateWithLifecycle()
 
     LaunchedEffect(hasRestorableSession, currentBackStackEntry != null) {
         if (
@@ -87,6 +90,44 @@ fun AppNavigationHost(
         intent = intent,
         isPinLocked = isPinLocked,
     )
+
+    ExternalComposeNavigationEffect(
+        navController = navController,
+        pendingExternalCompose = pendingExternalCompose,
+        currentRoute = currentBackStackEntry?.destination?.route,
+        isPinLocked = isPinLocked,
+        getActiveSession = {
+            val savedSession = dependencies.preferencesManager.getSavedSession()
+            dependencies.resolveValidSessionUseCase(savedSession) { session ->
+                dependencies.tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
+            }
+        },
+    )
+}
+
+@Composable
+private fun ExternalComposeNavigationEffect(
+    navController: NavHostController,
+    pendingExternalCompose: com.mobilemail.ui.newmessage.ExternalComposeDraft?,
+    currentRoute: String?,
+    isPinLocked: Boolean,
+    getActiveSession: suspend () -> com.mobilemail.data.preferences.SavedSession?,
+) {
+    LaunchedEffect(pendingExternalCompose, currentRoute, isPinLocked) {
+        val readyToConsume = pendingExternalCompose != null && !isPinLocked
+        val hasUsableRoute = currentRoute != null && currentRoute != AppRoutes.PinLock
+        if (!readyToConsume || !hasUsableRoute) {
+            return@LaunchedEffect
+        }
+        val activeSession = getActiveSession() ?: return@LaunchedEffect
+        val draft = ExternalComposeIntentStore.consumeIfUnlocked(isPinLocked = isPinLocked) ?: return@LaunchedEffect
+        val token = ComposePrefillStore.createExternalDraft(draft)
+        navController.navigate(
+            AppRoutes.compose(activeSession.server, activeSession.email, activeSession.accountId, token)
+        ) {
+            launchSingleTop = true
+        }
+    }
 }
 
 @Composable

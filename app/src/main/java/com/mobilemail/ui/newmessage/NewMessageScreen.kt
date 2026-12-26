@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ScheduleSend
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -257,6 +258,19 @@ fun NewMessageScreen(
                 onPostSendWarning = onPostSendWarning
             )
         },
+        onScheduleSend = { sendAtIso ->
+            val current = viewModel.draft.value
+            viewModel.sendMessage(
+                to = parseRecipients(current.to),
+                cc = parseRecipients(current.cc),
+                bcc = parseRecipients(current.bcc),
+                subject = current.subject,
+                body = current.body,
+                onSuccess = onBack,
+                onPostSendWarning = onPostSendWarning,
+                sendAt = sendAtIso
+            )
+        },
         onRemoveAttachment = { attachment ->
             if (!exiting && editable) viewModel.removeAttachment(attachment)
         },
@@ -290,6 +304,7 @@ internal fun NewMessageScreenContent(
     onBack: () -> Unit,
     onPickAttachments: () -> Unit,
     onSend: () -> Unit,
+    onScheduleSend: (String) -> Unit = {},
     onRemoveAttachment: (Attachment) -> Unit,
     onDiscard: () -> Unit = {},
     onIdentitySelected: (String) -> Unit = {},
@@ -301,6 +316,18 @@ internal fun NewMessageScreenContent(
     ccController: RecipientFieldController = remember { RecipientFieldController() },
     bccController: RecipientFieldController = remember { RecipientFieldController() }
 ) {
+    var showScheduleDialog by remember { mutableStateOf(false) }
+
+    if (showScheduleDialog) {
+        ScheduleSendDialog(
+            onDismiss = { showScheduleDialog = false },
+            onSelectSendAt = { sendAtIso ->
+                showScheduleDialog = false
+                onScheduleSend(sendAtIso)
+            }
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -326,6 +353,22 @@ internal fun NewMessageScreenContent(
                         enabled = editable
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.compose_delete_draft))
+                    }
+                    IconButton(
+                        onClick = {
+                            val toError = toController.commit(to, onToChange)
+                            val ccError = ccController.commit(cc, onCcChange)
+                            val bccError = bccController.commit(bcc, onBccChange)
+                            if (toError == null && ccError == null && bccError == null) {
+                                showScheduleDialog = true
+                            }
+                        },
+                        enabled = editable
+                    ) {
+                        Icon(
+                            Icons.Filled.ScheduleSend,
+                            contentDescription = stringResource(R.string.compose_schedule_send)
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -649,4 +692,61 @@ internal fun RecipientField(
             colors = colors
         )
     }
+}
+
+@Composable
+private fun ScheduleSendDialog(
+    onDismiss: () -> Unit,
+    onSelectSendAt: (String) -> Unit
+) {
+    val now = remember { java.time.Instant.now() }
+    val zone = remember { java.time.ZoneId.systemDefault() }
+    val inOneHour = remember(now) { now.plusSeconds(3_600L).truncatedTo(java.time.temporal.ChronoUnit.SECONDS) }
+    val tomorrowMorning = remember(now, zone) {
+        java.time.LocalDate.now(zone)
+            .plusDays(1)
+            .atTime(9, 0)
+            .atZone(zone)
+            .toInstant()
+    }
+    val nextWeek = remember(now, zone) {
+        java.time.LocalDate.now(zone)
+            .plusDays(7)
+            .atTime(9, 0)
+            .atZone(zone)
+            .toInstant()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.compose_schedule_send_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { onSelectSendAt(inOneHour.toString()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.compose_schedule_in_1_hour))
+                }
+                TextButton(
+                    onClick = { onSelectSendAt(tomorrowMorning.toString()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.compose_schedule_tomorrow_morning))
+                }
+                TextButton(
+                    onClick = { onSelectSendAt(nextWeek.toString()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.compose_schedule_next_week))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        }
+    )
 }

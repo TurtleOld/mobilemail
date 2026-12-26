@@ -96,7 +96,7 @@ class SearchRepository(
             filter = filter,
             searchText = null,
             properties = listOf(
-                "id", "threadId", "mailboxIds", "from", "to", "subject",
+                "id", "threadId", "mailboxIds", "from", "to", "cc", "subject",
                 "receivedAt", "preview", "hasAttachment",
                 "size", "keywords"
             )
@@ -106,7 +106,16 @@ class SearchRepository(
             return@runCatchingSuspend SearchPage(emptyList(), null, false)
         }
 
-        val items = mapEmailsToSearchItems(emails, searchQuery, dateFromMillis)
+        val snippetsById = if (filter != null && hasTextualSearchCriteria(searchQuery)) {
+            runCatching {
+                jmapClient.getSearchSnippets(queryResult.ids, filter, accountId)
+                    .associateBy { it.emailId }
+            }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+
+        val items = mapEmailsToSearchItems(emails, searchQuery, dateFromMillis, snippetsById)
         SearchPage(
             items = items.map { it.toDomain() },
             nextPosition = (position + queryResult.ids.size).takeIf { queryResult.ids.size >= limit },
@@ -255,12 +264,16 @@ class SearchRepository(
         item: MessageListItem,
         searchQuery: SearchQuery,
         dateFromMillis: Long?
-    ): Boolean =
-        (!searchQuery.unreadOnly || item.flags.unread) &&
+    ): Boolean {
+        val effectiveAfter = searchQuery.dateAfterMillis ?: dateFromMillis
+        return (!searchQuery.unreadOnly || item.flags.unread) &&
             (!searchQuery.starredOnly || item.flags.starred) &&
             (!searchQuery.importantOnly || item.flags.important) &&
             matchesSender(item, searchQuery.senderQuery) &&
-            matchesDateRange(item.date, dateFromMillis)
+            matchesDateRange(item.date, effectiveAfter, searchQuery.dateBeforeMillis) &&
+            (searchQuery.subjectQuery.isBlank() ||
+                item.subject.contains(searchQuery.subjectQuery.trim(), ignoreCase = true))
+    }
 
     private suspend fun pendingMovedIdsForFirstPage(
         dao: MessageDao,
@@ -335,6 +348,13 @@ class SearchRepository(
         target.sortByDescending { it.date }
     }
 
+    private fun hasTextualSearchCriteria(searchQuery: SearchQuery): Boolean =
+        searchQuery.query.isNotBlank() ||
+            searchQuery.subjectQuery.isNotBlank() ||
+            searchQuery.senderQuery.isNotBlank() ||
+            searchQuery.toQuery.isNotBlank() ||
+            searchQuery.ccQuery.isNotBlank()
+
     private fun buildFilter(searchQuery: SearchQuery, dateFromMillis: Long?): Map<String, Any>? {
         val trimmedQuery = searchQuery.query.trim()
         val conditions = mutableListOf<Map<String, Any>>()
@@ -345,7 +365,14 @@ class SearchRepository(
         if (searchQuery.importantOnly) conditions += mapOf("hasKeyword" to "\$important")
         if (trimmedQuery.isNotBlank()) conditions += mapOf("text" to trimmedQuery)
         if (searchQuery.senderQuery.isNotBlank()) conditions += mapOf("from" to searchQuery.senderQuery.trim())
-        if (dateFromMillis != null) conditions += mapOf("after" to Instant.ofEpochMilli(dateFromMillis).toString())
+        if (searchQuery.toQuery.isNotBlank()) conditions += mapOf("to" to searchQuery.toQuery.trim())
+        if (searchQuery.ccQuery.isNotBlank()) conditions += mapOf("cc" to searchQuery.ccQuery.trim())
+        if (searchQuery.subjectQuery.isNotBlank()) conditions += mapOf("subject" to searchQuery.subjectQuery.trim())
+        val effectiveAfter = searchQuery.dateAfterMillis ?: dateFromMillis
+        if (effectiveAfter != null) conditions += mapOf("after" to Instant.ofEpochMilli(effectiveAfter).toString())
+        if (searchQuery.dateBeforeMillis != null) {
+            conditions += mapOf("before" to Instant.ofEpochMilli(searchQuery.dateBeforeMillis).toString())
+        }
         return when (conditions.size) {
             0 -> null
             1 -> conditions.first()
@@ -356,8 +383,10 @@ class SearchRepository(
     private fun mapEmailsToSearchItems(
         emails: List<com.mobilemail.data.model.JmapEmail>,
         searchQuery: SearchQuery,
-        dateFromMillis: Long?
+        dateFromMillis: Long?,
+        snippetsById: Map<String, com.mobilemail.data.model.JmapSearchSnippet> = emptyMap()
     ): List<MessageListItem> {
+        val effectiveAfter = searchQuery.dateAfterMillis ?: dateFromMillis
         return emails.map { email ->
             val from = email.from?.firstOrNull() ?: EmailAddress(email = "unknown")
             val isUnread = email.keywords?.get("\$seen") != true
@@ -368,13 +397,16 @@ class SearchRepository(
             } catch (e: Exception) {
                 Date()
             }
+            val snippet = snippetsById[email.id]
+            val subjectText = snippet?.subject?.takeIf { it.isNotBlank() } ?: (email.subject ?: "(без темы)")
+            val previewText = snippet?.preview?.takeIf { it.isNotBlank() } ?: (email.preview ?: "")
 
             MessageListItem(
                 id = email.id,
                 threadId = email.threadId,
                 from = from,
-                subject = email.subject ?: "(без темы)",
-                snippet = email.preview ?: "",
+                subject = subjectText,
+                snippet = previewText,
                 date = receivedDate,
                 flags = MessageFlags(
                     unread = isUnread,
@@ -386,7 +418,7 @@ class SearchRepository(
             )
         }.filter { message ->
             matchesSender(message, searchQuery.senderQuery) &&
-                matchesDateRange(message.date, dateFromMillis) &&
+                matchesDateRange(message.date, effectiveAfter, searchQuery.dateBeforeMillis) &&
                 (!searchQuery.starredOnly || message.flags.starred) &&
                 (!searchQuery.importantOnly || message.flags.important)
         }
@@ -426,8 +458,13 @@ class SearchRepository(
         }
     }
 
-    private fun matchesDateRange(date: Date, dateFromMillis: Long?): Boolean =
-        dateFromMillis == null || date.time >= dateFromMillis
+    private fun matchesDateRange(
+        date: Date,
+        dateFromMillis: Long?,
+        dateBeforeMillis: Long? = null
+    ): Boolean =
+        (dateFromMillis == null || date.time >= dateFromMillis) &&
+            (dateBeforeMillis == null || date.time <= dateBeforeMillis)
 
     override suspend fun searchMessages(searchQuery: SearchQuery): Result<List<DomainMessageListItem>> =
         searchMessagesPage(searchQuery, limit = searchQuery.limit).map { it.items }

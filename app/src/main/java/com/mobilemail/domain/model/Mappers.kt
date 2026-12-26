@@ -107,7 +107,8 @@ fun DataMessageDetail.toDomain() = MessageDetail(
     messageId = messageId,
     inReplyTo = inReplyTo,
     references = references,
-    inlineResources = inlineResources.map { it.toDomain() }
+    inlineResources = inlineResources.map { it.toDomain() },
+    headers = headers
 )
 
 fun DataEmailSubmissionStatus.toDomain() = EmailSubmissionStatus(

@@ -703,6 +703,11 @@ fun AppNavGraph(
                     initialDraftId = existingDraftId
                 )
             )
+            LaunchedEffect(draftToken, prefill) {
+                prefill?.pendingAttachmentUris.orEmpty().forEach { uri ->
+                    viewModel.addAttachment(application.contentResolver, uri)
+                }
+            }
             NewMessageScreen(
                 viewModel = viewModel,
                 server = server,

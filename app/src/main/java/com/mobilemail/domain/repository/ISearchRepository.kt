@@ -19,7 +19,12 @@ data class SearchQuery(
     val starredOnly: Boolean = false,
     val importantOnly: Boolean = false,
     val senderQuery: String = "",
+    val toQuery: String = "",
+    val ccQuery: String = "",
+    val subjectQuery: String = "",
     val dateRange: DateRange = DateRange.ANY,
+    val dateAfterMillis: Long? = null,
+    val dateBeforeMillis: Long? = null,
     val limit: Int = 50
 )
 

@@ -30,7 +30,8 @@ data class MessageDetail(
     val messageId: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList(),
-    val inlineResources: List<InlineResource> = emptyList()
+    val inlineResources: List<InlineResource> = emptyList(),
+    val headers: Map<String, String> = emptyMap()
 )
 
 data class InlineResource(

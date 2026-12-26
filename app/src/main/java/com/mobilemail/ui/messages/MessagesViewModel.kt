@@ -18,6 +18,7 @@ import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.domain.model.MessageListItem
+import com.mobilemail.data.model.BatchEmailSetResult
 import com.mobilemail.data.repository.MessageActionsRepository
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.sync.OfflineQueueManager
@@ -109,9 +110,10 @@ class MessagesViewModel(
     private data class PendingFolderAction(
         val id: String,
         val restoreState: MessagesUiState,
+        val targetIds: Set<String>,
         val job: Job,
-        val commit: suspend () -> com.mobilemail.domain.common.Result<Unit>,
-        val onQueued: suspend () -> Unit
+        val commit: suspend () -> Result<BatchEmailSetResult>,
+        val onQueued: suspend (Set<String>) -> Unit
     )
 
     private val _uiState = MutableStateFlow(MessagesUiState())
@@ -492,8 +494,69 @@ class MessagesViewModel(
     fun markSelectedReadStatus(isUnread: Boolean) {
         val ids = _uiState.value.selectedMessageIds.toList()
         if (ids.isEmpty()) return
-        ids.forEach { updateMessageReadStatus(it, isUnread = isUnread) }
-        clearSelection()
+        val actionsRepo = messageActionsRepository
+        if (ids.size == 1 || actionsRepo == null) {
+            ids.forEach { updateMessageReadStatus(it, isUnread = isUnread) }
+            clearSelection()
+            return
+        }
+        val currentState = _uiState.value
+        val updatedMessages = currentState.messages.map { message ->
+            if (message.id in ids) message.copy(flags = message.flags.copy(unread = isUnread)) else message
+        }
+        val updatedOverrides = currentState.readStatusOverrides.toMutableMap().apply {
+            ids.forEach { id -> this[id] = isUnread }
+        }
+        _uiState.value = currentState.copy(
+            messages = updatedMessages,
+            readStatusOverrides = updatedOverrides,
+            selectedMessageIds = emptySet()
+        )
+        viewModelScope.launch {
+            actionsRepo.updateKeywordsBatchResult(ids, mapOf("\$seen" to !isUnread)).fold(
+                onSuccess = { batchResult ->
+                    val succeeded = batchResult.succeeded
+                    val failedIds = batchResult.failed.keys
+                    val remainingOverrides = _uiState.value.readStatusOverrides - succeeded - failedIds
+                    val restoredMessages = if (failedIds.isEmpty()) {
+                        _uiState.value.messages
+                    } else {
+                        val originalById = currentState.messages.associateBy { it.id }
+                        _uiState.value.messages.map { msg ->
+                            if (msg.id in failedIds) originalById[msg.id] ?: msg else msg
+                        }
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        messages = restoredMessages,
+                        readStatusOverrides = remainingOverrides,
+                        notification = if (failedIds.isEmpty()) {
+                            _uiState.value.notification
+                        } else {
+                            NotificationState.Snackbar(
+                                message = "Не удалось обновить писем: ${failedIds.size}",
+                                duration = SnackbarDuration.Long
+                            )
+                        }
+                    )
+                },
+                onError = { error ->
+                    if (OfflineQueueManager.shouldQueue(error)) {
+                        ids.forEach { id ->
+                            OfflineQueueManager.enqueueMarkRead(app, server, email, accountId, id, isRead = !isUnread)
+                        }
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            messages = currentState.messages,
+                            readStatusOverrides = currentState.readStatusOverrides,
+                            notification = NotificationState.Snackbar(
+                                message = ErrorMapper.mapException(error).getUserMessage(),
+                                duration = SnackbarDuration.Long
+                            )
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun updateVisibleMessages(messages: List<MessageListItem>) {
@@ -566,7 +629,7 @@ class MessagesViewModel(
             scheduleFolderAction(
                 messageIds = ids.toSet(),
                 pendingMessage = if (ids.size == 1) "Письмо удалено" else "Удалено писем: ${ids.size}",
-                commitAction = { messageId -> actionsRepo.deleteMessage(messageId) },
+                commitAction = { batchIds -> actionsRepo.deleteMessagesBatchResult(batchIds.toList()) },
                 enqueueAction = { messageId ->
                     OfflineQueueManager.enqueueDelete(app, server, email, accountId, messageId)
                 },
@@ -604,8 +667,8 @@ class MessagesViewModel(
             } else {
                 "Подготовлено к перемещению: ${selectedIds.size}"
             },
-            commitAction = { messageId ->
-                actionsRepo.moveMessage(messageId, fromFolderId, toFolderId)
+            commitAction = { batchIds ->
+                actionsRepo.moveMessagesBatchResult(batchIds.toList(), fromFolderId, toFolderId)
             },
             enqueueAction = { messageId ->
                 OfflineQueueManager.enqueueMove(app, server, email, accountId, messageId, fromFolderId, toFolderId)
@@ -638,7 +701,7 @@ class MessagesViewModel(
                 scheduleFolderAction(
                     messageIds = messageIds,
                     pendingMessage = pendingMessage,
-                    commitAction = { id -> actionsRepo.deleteMessage(id) },
+                    commitAction = { batchIds -> actionsRepo.deleteMessagesBatchResult(batchIds.toList()) },
                     enqueueAction = { id ->
                         OfflineQueueManager.enqueueDelete(app, server, email, accountId, id)
                     }
@@ -653,8 +716,8 @@ class MessagesViewModel(
                     } else {
                         "Перемещено в Корзину: ${messageIds.size}"
                     },
-                    commitAction = { id ->
-                        actionsRepo.moveMessage(id, sourceFolderId, destination.trashFolderId)
+                    commitAction = { batchIds ->
+                        actionsRepo.moveMessagesBatchResult(batchIds.toList(), sourceFolderId, destination.trashFolderId)
                     },
                     enqueueAction = { id ->
                         OfflineQueueManager.enqueueMove(
@@ -689,8 +752,8 @@ class MessagesViewModel(
                 FolderRole.INBOX -> "Письмо возвращено во Входящие"
                 else -> "Письмо перемещено"
             },
-            commitAction = { id ->
-                actionsRepo.moveMessage(id, currentFolderId, targetFolder.id)
+            commitAction = { batchIds ->
+                actionsRepo.moveMessagesBatchResult(batchIds.toList(), currentFolderId, targetFolder.id)
             },
             enqueueAction = { id ->
                 OfflineQueueManager.enqueueMove(app, server, email, accountId, id, currentFolderId, targetFolder.id)
@@ -716,7 +779,7 @@ class MessagesViewModel(
     private fun scheduleFolderAction(
         messageIds: Set<String>,
         pendingMessage: String,
-        commitAction: suspend (String) -> com.mobilemail.domain.common.Result<Boolean>,
+        commitAction: suspend (Set<String>) -> Result<BatchEmailSetResult>,
         enqueueAction: suspend (String) -> Unit,
         allowUndo: Boolean = true,
         commitDelayMs: Long = 5000L
@@ -747,30 +810,16 @@ class MessagesViewModel(
         pendingFolderAction = PendingFolderAction(
             id = actionId,
             restoreState = restoreState,
+            targetIds = messageIds,
             job = viewModelScope.launch(start = CoroutineStart.LAZY) {
                 if (commitDelayMs > 0) {
                     delay(commitDelayMs)
                 }
                 pendingFolderAction?.takeIf { it.id == actionId }?.let { finalizePendingAction(it) }
             },
-            commit = {
-                var failure: Throwable? = null
-                messageIds.forEach { messageId ->
-                    commitAction(messageId).fold(
-                        onError = { error ->
-                            if (failure == null) failure = error
-                        },
-                        onSuccess = {}
-                    )
-                }
-                if (failure != null) {
-                    Result.Error(failure)
-                } else {
-                    Result.Success(Unit)
-                }
-            },
-            onQueued = {
-                messageIds.forEach { enqueueAction(it) }
+            commit = { commitAction(messageIds) },
+            onQueued = { idsToQueue ->
+                idsToQueue.forEach { enqueueAction(it) }
             }
         )
         pendingFolderAction?.job?.start()
@@ -801,14 +850,31 @@ class MessagesViewModel(
     private suspend fun finalizePendingAction(action: PendingFolderAction) {
         pendingFolderAction = null
         when (val result = action.commit()) {
-            is Result.Success<*> -> {
-                refreshFoldersPreservingSelection()
-                _uiState.value.selectedFolder?.let { folder -> loadMessages(folder.id, reset = true) }
+            is Result.Success -> {
+                val batchResult = result.data
+                if (batchResult.allSucceeded) {
+                    refreshFoldersPreservingSelection()
+                    _uiState.value.selectedFolder?.let { folder -> loadMessages(folder.id, reset = true) }
+                } else {
+                    val failedIds = batchResult.failed.keys
+                    val restoredMessages = action.restoreState.messages.filter { it.id in failedIds }
+                    val current = _uiState.value
+                    _uiState.value = current.copy(
+                        messages = (current.messages + restoredMessages).distinctBy { it.id }
+                            .sortedByDescending { it.date },
+                        hiddenMessageIds = current.hiddenMessageIds - failedIds,
+                        notification = NotificationState.Snackbar(
+                            message = "Не удалось обработать писем: ${failedIds.size}",
+                            duration = SnackbarDuration.Long
+                        )
+                    )
+                    refreshFoldersPreservingSelection()
+                }
             }
             is Result.Error -> {
                 android.util.Log.e("MessagesViewModel", "Не удалось синхронизировать действие с сервером", result.exception)
                 if (OfflineQueueManager.shouldQueue(result.exception)) {
-                    action.onQueued()
+                    action.onQueued(action.targetIds)
                     refreshFoldersPreservingSelection()
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(

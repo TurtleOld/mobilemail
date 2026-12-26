@@ -137,7 +137,8 @@ object Mappers {
             messageId = messageId,
             inReplyTo = inReplyTo,
             references = references,
-            inlineResources = inlineResources
+            inlineResources = inlineResources,
+            headers = headers
         )
     }
 

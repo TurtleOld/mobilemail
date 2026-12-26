@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.preferences.ThemeMode
 import com.mobilemail.data.security.PinConfigState
 import com.mobilemail.data.security.PinLockPolicy
 import com.mobilemail.data.security.PinLockState
@@ -44,6 +46,7 @@ import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.ui.login.OAuthBrowserSession
 import com.mobilemail.ui.login.OAuthCallbackStore
+import com.mobilemail.ui.newmessage.ExternalComposeIntentStore
 import com.mobilemail.ui.theme.MobileMailTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -99,7 +102,9 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         navigationIntent = intent
         if (!OAuthCallbackStore.publishFromIntent(intent)) {
-            publishPushNavigationFromIntentUseCase(intent)
+            if (!ExternalComposeIntentStore.publishFromIntent(intent, packageName)) {
+                publishPushNavigationFromIntentUseCase(intent)
+            }
         }
     }
 
@@ -113,12 +118,23 @@ class MainActivity : FragmentActivity() {
         }
         navigationIntent = intent
         if (!OAuthCallbackStore.publishFromIntent(intent)) {
-            publishPushNavigationFromIntentUseCase(intent)
+            val handledExternal = savedInstanceState == null &&
+                ExternalComposeIntentStore.publishFromIntent(intent, packageName)
+            if (!handledExternal) {
+                publishPushNavigationFromIntentUseCase(intent)
+            }
         }
         openDatabase()
         setContent {
             val isPinLocked by PinLockState.isLocked.collectAsStateWithLifecycle()
-            MobileMailTheme {
+            val themeMode by preferencesManager.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.SYSTEM)
+            val dynamicColor by preferencesManager.dynamicColor.collectAsStateWithLifecycle(initialValue = true)
+            val useDarkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            MobileMailTheme(darkTheme = useDarkTheme, dynamicColor = dynamicColor) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background

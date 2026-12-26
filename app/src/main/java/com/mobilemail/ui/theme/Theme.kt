@@ -80,7 +80,7 @@ object ExtendedTheme {
 @Composable
 fun MobileMailTheme(  // @OptIn требуется для MaterialExpressiveTheme в 1.5.x alpha
     darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = false,
+    dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
