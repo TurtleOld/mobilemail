@@ -178,9 +178,9 @@ fun AppNavGraph(
                                     val endpoint = preferencesManager.getOAuthMetadata(session.server)
                                         ?.revocationEndpoint
                                         ?: return@readOrDefault null
-                                    TokenRevocationSnapshot(
+                                    buildTokenRevocationSnapshot(
+                                        server = session.server,
                                         endpoint = endpoint,
-                                        clientId = session.server,
                                         accessToken = stored.accessToken,
                                         refreshToken = stored.refreshToken,
                                     )
@@ -796,18 +796,37 @@ private fun launchPostWipeNetworkCleanup(
     }
 }
 
-private data class TokenRevocationSnapshot(
+internal data class TokenRevocationSnapshot(
+    val server: String,
     val endpoint: String,
     val clientId: String,
     val accessToken: String,
     val refreshToken: String?,
 )
 
-private suspend fun revokeSnapshotBestEffort(snapshot: TokenRevocationSnapshot) {
+internal fun buildTokenRevocationSnapshot(
+    server: String,
+    endpoint: String,
+    accessToken: String,
+    refreshToken: String?,
+    clientId: String = BuildConfig.OAUTH_CLIENT_ID,
+): TokenRevocationSnapshot = TokenRevocationSnapshot(
+    server = server,
+    endpoint = endpoint,
+    clientId = clientId,
+    accessToken = accessToken,
+    refreshToken = refreshToken,
+)
+
+internal suspend fun revokeSnapshotBestEffort(
+    snapshot: TokenRevocationSnapshot,
+    client: okhttp3.OkHttpClient = OAuthTokenRevocation.createClient(),
+) {
     val revocation = OAuthTokenRevocation(
         revocationEndpoint = snapshot.endpoint,
         clientId = snapshot.clientId,
-        client = OAuthTokenRevocation.createClient()
+        client = client,
+        expectedServerUrl = snapshot.server,
     )
     snapshot.refreshToken?.let { revocation.revokeToken(it, "refresh_token") }
     revocation.revokeToken(snapshot.accessToken, "access_token")
@@ -824,9 +843,9 @@ private suspend fun revokeTokensBestEffort(
     val endpoint = metadata.revocationEndpoint ?: return
 
     revokeSnapshotBestEffort(
-        TokenRevocationSnapshot(
+        buildTokenRevocationSnapshot(
+            server = server,
             endpoint = endpoint,
-            clientId = server,
             accessToken = stored.accessToken,
             refreshToken = stored.refreshToken,
         )

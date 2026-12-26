@@ -8,6 +8,7 @@ import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.repository.ComposeRepository
+import com.mobilemail.testing.TestTls
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -31,7 +32,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
 
     @Test
     fun `lost submission response leaves the send unconfirmed and is not resent`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         enqueueSendSequence(server, MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         try {
@@ -57,7 +58,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
 
     @Test
     fun `send interrupted after the submission request is reported as unknown on restart`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             val repository = ComposeRepository(client(server))
@@ -77,7 +78,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
 
     @Test
     fun `failure before the submission request keeps the send in the offline queue`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(
@@ -117,7 +118,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
     }
 
     private fun client(server: MockWebServer): JmapOAuthClient {
-        val client = JmapOAuthClient(
+        return JmapOAuthClient(
             baseUrl = server.url("/").toString(),
             email = EMAIL,
             accountId = "acc1",
@@ -130,10 +131,11 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
                 )
             ),
             metadata = metadata(server),
-            clientId = "mobilemail-test"
+            clientId = "mobilemail-test",
+            baseHttpClient = TestTls.trustedClient().newBuilder()
+                .readTimeout(200, TimeUnit.MILLISECONDS)
+                .build()
         )
-        client.withReadTimeout(200)
-        return client
     }
 
     private fun enqueueSendSequence(server: MockWebServer, submission: MockResponse) {
@@ -199,16 +201,9 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
         updatedAt = 1
     )
 
-    private fun JmapOAuthClient.withReadTimeout(millis: Long) {
-        val field = JmapOAuthClient::class.java.getDeclaredField("client")
-        field.isAccessible = true
-        val current = field.get(this) as OkHttpClient
-        field.set(this, current.newBuilder().readTimeout(millis, TimeUnit.MILLISECONDS).build())
-    }
-
     private fun metadata(server: MockWebServer): OAuthServerMetadata {
         return OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,

@@ -2,8 +2,8 @@ package com.mobilemail.notifications
 
 import com.mobilemail.data.preferences.NotificationPrivacyMode
 import com.mobilemail.data.preferences.SavedSession
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -18,7 +18,7 @@ class NtfyClientTest {
 
     @Test
     fun `fetch does not advance cursor until events are acknowledged`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         val preferences = InMemoryNtfyCursorPreferences()
         val cursorStore = NtfyCursorStore(preferences)
         server.enqueue(
@@ -62,7 +62,7 @@ class NtfyClientTest {
             CachedEvent("e-a", eventJson("e-a", "m-a"))
         )
         val requestedSince = mutableListOf<String>()
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val since = request.path.orEmpty()
@@ -128,15 +128,15 @@ class NtfyClientTest {
 
     @Test
     fun `acknowledge does not save cursor after session is logged out`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
         server.start()
         try {
             val client = NtfyClient(
                 baseUrl = server.url("/").toString(),
-                httpClient = OkHttpClient(),
+                httpClient = TestTls.trustedClient(),
                 cursorStore = cursorStore,
-                resolveSession = { SavedSession("https://mail.example.com", "user@example.com", "acc-1") },
+                resolveSession = { SavedSession(server.url("/").toString(), "user@example.com", "acc-1") },
                 resolveAccessToken = { "test-token" },
                 isSessionActive = { false }
             )
@@ -151,7 +151,7 @@ class NtfyClientTest {
 
     @Test
     fun `failed fetch keeps previous cursor`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
         cursorStore.save(topic, "e-previous")
         server.enqueue(MockResponse().setResponseCode(503))
@@ -172,9 +172,9 @@ class NtfyClientTest {
     private fun newClient(server: MockWebServer, cursorStore: NtfyCursorStore): NtfyClient {
         return NtfyClient(
             baseUrl = server.url("/").toString(),
-            httpClient = OkHttpClient(),
+            httpClient = TestTls.trustedClient(),
             cursorStore = cursorStore,
-            resolveSession = { SavedSession("https://mail.example.com", "user@example.com", "acc-1") },
+            resolveSession = { SavedSession(server.url("/").toString(), "user@example.com", "acc-1") },
             resolveAccessToken = { "test-token" },
             isSessionActive = { true }
         )

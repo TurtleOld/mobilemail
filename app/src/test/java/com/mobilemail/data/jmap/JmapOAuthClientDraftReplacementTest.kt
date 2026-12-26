@@ -3,6 +3,7 @@ package com.mobilemail.data.jmap
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -19,7 +20,7 @@ class JmapOAuthClientDraftReplacementTest {
 
     @Test
     fun `saveDraft keeps previous draft when creation of the new version is rejected`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(draftsMailboxResponse))
@@ -65,7 +66,7 @@ class JmapOAuthClientDraftReplacementTest {
 
     @Test
     fun `saveDraft destroys previous draft only after the new version is confirmed`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(draftsMailboxResponse))
@@ -107,7 +108,7 @@ class JmapOAuthClientDraftReplacementTest {
 
     @Test
     fun `saveDraft reports success when the previous draft cannot be destroyed`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(draftsMailboxResponse))
@@ -148,7 +149,7 @@ class JmapOAuthClientDraftReplacementTest {
 
     @Test
     fun `saveDraft reports success when the destroy request itself fails`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(draftsMailboxResponse))
@@ -186,7 +187,7 @@ class JmapOAuthClientDraftReplacementTest {
         accountId = "acc1",
         tokenStoreAccess = DraftTestTokenStore(),
         metadata = OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,
@@ -197,7 +198,8 @@ class JmapOAuthClientDraftReplacementTest {
             responseTypesSupported = null,
             scopesSupported = null
         ),
-        clientId = "mobilemail-test"
+        clientId = "mobilemail-test",
+        baseHttpClient = TestTls.trustedClient()
     )
 
     private fun sessionResponse(server: MockWebServer): String {

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -310,7 +311,7 @@ class PreferencesManager(private val context: Context) {
             if (deviceAuthorizationEndpoint.isBlank() || tokenEndpoint.isBlank()) {
                 return null
             }
-            OAuthServerMetadata(
+            val metadata = OAuthServerMetadata(
                 issuer = issuer,
                 deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
                 tokenEndpoint = tokenEndpoint,
@@ -322,6 +323,10 @@ class PreferencesManager(private val context: Context) {
                 responseTypesSupported = responseTypesSupported,
                 scopesSupported = scopesSupported
             )
+            if (!OAuthOriginValidator.isMetadataValid(metadata, server)) {
+                return null
+            }
+            metadata
         } catch (e: Exception) {
             null
         }

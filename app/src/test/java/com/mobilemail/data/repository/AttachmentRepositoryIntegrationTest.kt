@@ -6,6 +6,7 @@ import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.jmap.TokenStoreAccess
 import com.mobilemail.domain.common.Result
+import com.mobilemail.testing.TestTls
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse as MockResponse3
 import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer as MockWebServer3
+import okhttp3.Protocol
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -41,7 +43,10 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `downloads chunked attachment to cache with progress and unknown total size`() = kotlinx.coroutines.runBlocking {
-        val server = MockWebServer3()
+        val server = MockWebServer3().apply {
+            protocols = listOf(Protocol.HTTP_1_1)
+            useHttps(TestTls.serverSocketFactory)
+        }
         server.start()
         val releaseLastChunk = CountDownLatch(1)
         try {
@@ -116,7 +121,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `downloads attachment with content length and complete progress`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -142,7 +147,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `repeated open reuses local cache by blob id and isolates accounts`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -184,7 +189,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `failed download leaves no cached or temporary file`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -206,7 +211,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `interrupted download does not leave a broken cached file`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -234,7 +239,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `partial content response is rejected and not cached`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -256,7 +261,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `empty no content response is rejected and not cached`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -278,7 +283,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `overlapping downloads of the same blob share one request and cache result`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -316,7 +321,7 @@ class AttachmentRepositoryIntegrationTest {
 
     @Test
     fun `cancelled download aborts request and leaves no cached or temporary file`() = kotlinx.coroutines.runBlocking {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         try {
             server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -375,7 +380,7 @@ class AttachmentRepositoryIntegrationTest {
             accountId = "acc1",
             tokenStoreAccess = tokenAccess,
             metadata = OAuthServerMetadata(
-                issuer = "test",
+                issuer = baseUrl.trimEnd('/'),
                 deviceAuthorizationEndpoint = deviceUrl,
                 tokenEndpoint = tokenUrl,
                 authorizationEndpoint = null,
@@ -386,7 +391,8 @@ class AttachmentRepositoryIntegrationTest {
                 responseTypesSupported = null,
                 scopesSupported = null
             ),
-            clientId = "mobilemail-test"
+            clientId = "mobilemail-test",
+            baseHttpClient = TestTls.trustedClient()
         )
     }
 

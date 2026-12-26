@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mobilemail.util.LogRedactor
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -47,7 +48,12 @@ data class OAuthServerMetadata(
  *
  * @sample com.mobilemail.data.oauth.OAuthDiscoveryExample.discover
  */
-class OAuthDiscovery(private val client: OkHttpClient) {
+class OAuthDiscovery(client: OkHttpClient) {
+    private val httpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     /**
      * Получает метаданные OAuth сервера из discovery endpoint.
      *
@@ -62,8 +68,19 @@ class OAuthDiscovery(private val client: OkHttpClient) {
 
         return withContext(Dispatchers.IO) {
             Log.d("OAuthDiscovery", "Inside coroutine, starting discovery process")
-            val normalizedUrl = serverUrl.trimEnd('/')
+            val trimmedServerUrl = serverUrl.trim()
+            val normalizedUrl = trimmedServerUrl.trimEnd('/')
             Log.d("OAuthDiscovery", "Normalized URL: $normalizedUrl")
+
+            val expectedOrigin = try {
+                OAuthOriginValidator.requireHttpsOrigin(trimmedServerUrl, "serverUrl")
+            } catch (e: IllegalArgumentException) {
+                throw OAuthException(
+                    message = "Недопустимый URL сервера для OAuth discovery: ${e.message}",
+                    statusCode = null,
+                    cause = e
+                )
+            }
 
             val urlsToTry = buildDiscoveryUrls(normalizedUrl)
             Log.d("OAuthDiscovery", "Discovery endpoints to try:")
@@ -72,7 +89,7 @@ class OAuthDiscovery(private val client: OkHttpClient) {
             var lastException: Exception? = null
 
             for (url in urlsToTry) {
-                val result = tryDiscoveryUrl(url)
+                val result = tryDiscoveryUrl(url, expectedOrigin)
                 when {
                     result.metadata != null -> return@withContext result.metadata
                     result.terminalError != null -> {
@@ -102,14 +119,14 @@ class OAuthDiscovery(private val client: OkHttpClient) {
         val terminalError: Exception? = null
     )
 
-    private suspend fun tryDiscoveryUrl(url: String): UrlAttemptResult {
+    private suspend fun tryDiscoveryUrl(url: String, expectedOrigin: HttpUrl): UrlAttemptResult {
         Log.d("OAuthDiscovery", "Запрос discovery: $url")
         val request = buildDiscoveryRequest(url)
         var lastException: Exception? = null
 
         repeat(3) { attempt ->
             try {
-                val metadata = attemptSingleRequest(request, attempt)
+                val metadata = attemptSingleRequest(request, attempt, expectedOrigin)
                 return UrlAttemptResult(metadata = metadata)
             } catch (e: OAuthException) {
                 if (e.statusCode == null) {
@@ -143,8 +160,12 @@ class OAuthDiscovery(private val client: OkHttpClient) {
         .get()
         .build()
 
-    private suspend fun attemptSingleRequest(request: Request, attempt: Int): OAuthServerMetadata {
-        val response = client.newCall(request).execute()
+    private suspend fun attemptSingleRequest(
+        request: Request,
+        attempt: Int,
+        expectedOrigin: HttpUrl
+    ): OAuthServerMetadata {
+        val response = httpClient.newCall(request).execute()
         val body = try {
             response.body?.string() ?: ""
         } catch (e: java.io.EOFException) {
@@ -164,10 +185,10 @@ class OAuthDiscovery(private val client: OkHttpClient) {
             )
         }
 
-        return parseDiscoveryResponse(body)
+        return parseDiscoveryResponse(body, expectedOrigin)
     }
 
-    private fun parseDiscoveryResponse(body: String): OAuthServerMetadata {
+    private fun parseDiscoveryResponse(body: String, expectedOrigin: HttpUrl): OAuthServerMetadata {
         try {
             Log.d("OAuthDiscovery", "Raw discovery response body: ${LogRedactor.redact(body.take(1000))}")
             val json = JSONObject(body)
@@ -175,13 +196,32 @@ class OAuthDiscovery(private val client: OkHttpClient) {
 
             validateRequiredFields(json)
 
-            val issuer = json.getString("issuer")
-            val deviceAuthorizationEndpoint = json.getString("device_authorization_endpoint")
-            val tokenEndpoint = json.getString("token_endpoint")
-            val authorizationEndpoint = json.optNonBlankString("authorization_endpoint")
-            val registrationEndpoint = json.optNonBlankString("registration_endpoint")
-            val introspectionEndpoint = json.optNonBlankString("introspection_endpoint")
-            val revocationEndpoint = json.optNonBlankString("revocation_endpoint")
+            val issuer = OAuthOriginValidator.requireMatchingIssuer(
+                json.getString("issuer"),
+                expectedOrigin
+            )
+            val deviceAuthorizationEndpoint = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("device_authorization_endpoint"),
+                expectedOrigin,
+                "device_authorization_endpoint"
+            )
+            val tokenEndpoint = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("token_endpoint"),
+                expectedOrigin,
+                "token_endpoint"
+            )
+            val authorizationEndpoint = json.optNonBlankString("authorization_endpoint")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, expectedOrigin, "authorization_endpoint")
+            }
+            val registrationEndpoint = json.optNonBlankString("registration_endpoint")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, expectedOrigin, "registration_endpoint")
+            }
+            val introspectionEndpoint = json.optNonBlankString("introspection_endpoint")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, expectedOrigin, "introspection_endpoint")
+            }
+            val revocationEndpoint = json.optNonBlankString("revocation_endpoint")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, expectedOrigin, "revocation_endpoint")
+            }
             val grantTypesSupported = json.optJsonArrayToList("grant_types_supported") ?: emptyList()
             val responseTypesSupported = json.optJsonArrayToList("response_types_supported")
             val scopesSupported = json.optJsonArrayToList("scopes_supported")

@@ -14,6 +14,7 @@ import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.PrimaryAccounts
 import com.mobilemail.data.oauth.OAuthAccessTokenProvider
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
+import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthRefreshFailure
 import com.mobilemail.data.oauth.OAuthRefreshFailureClassifier
 import com.mobilemail.data.oauth.OAuthServerMetadata
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -52,7 +54,8 @@ class JmapOAuthClient(
     private val accountId: String,
     private val tokenStoreAccess: TokenStoreAccess,
     private val metadata: OAuthServerMetadata,
-    private val clientId: String
+    private val clientId: String,
+    baseHttpClient: OkHttpClient = OAuthHttpClientFactory.sharedClient
 ) : JmapApi {
     companion object {
         private const val HTTP_SERVER_ERROR = 500
@@ -91,17 +94,25 @@ class JmapOAuthClient(
         }
     }
 
-    private val tokenRefresh = OAuthTokenRefresh(metadata, clientId, OAuthHttpClientFactory.forTokenRefresh())
+    private val serverUrl = baseUrl.trim().trimEnd('/')
+    private val trustedOrigin = OAuthOriginValidator.requireHttpsOrigin(serverUrl, "serverUrl")
+    private val tokenRefresh = OAuthTokenRefresh(
+        metadata,
+        clientId,
+        OAuthHttpClientFactory.forTokenRefresh(baseHttpClient)
+    )
     private val accessTokenProvider = JmapAccessTokenProvider()
-    private val client = OAuthHttpClientFactory.authorizedClient(accessTokenProvider)
+    private val client = OAuthHttpClientFactory.authorizedClient(
+        tokenProvider = accessTokenProvider,
+        trustedOrigin = trustedOrigin,
+        baseClient = baseHttpClient
+    )
 
     private var session: JmapSession? = null
 
     private val sessionMutex = Mutex()
     private val tokenMutex = Mutex()
     private val requestSemaphore = Semaphore(permits = 2)
-
-    private val serverUrl = baseUrl.trimEnd('/')
 
     private suspend fun resolveAccessToken(): String = tokenMutex.withLock {
         val stored = tokenStoreAccess.getTokens(serverUrl, email)
@@ -256,10 +267,24 @@ class JmapOAuthClient(
         }
 
         return JmapSession(
-            apiUrl = json.getString("apiUrl"),
-            downloadUrl = json.getString("downloadUrl"),
-            uploadUrl = json.getString("uploadUrl"),
-            eventSourceUrl = json.optStringOrNull("eventSourceUrl"),
+            apiUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("apiUrl"),
+                trustedOrigin,
+                "apiUrl"
+            ),
+            downloadUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("downloadUrl"),
+                trustedOrigin,
+                "downloadUrl"
+            ),
+            uploadUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("uploadUrl"),
+                trustedOrigin,
+                "uploadUrl"
+            ),
+            eventSourceUrl = json.optStringOrNull("eventSourceUrl")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, trustedOrigin, "eventSourceUrl")
+            },
             accounts = accounts,
             primaryAccounts = primaryAccounts,
             capabilities = null

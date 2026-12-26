@@ -3,6 +3,7 @@ package com.mobilemail.data.jmap
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
+import com.mobilemail.testing.TestTls
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -23,7 +24,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `getSession refreshes token and retries after unauthorized`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
         server.enqueue(
@@ -55,7 +56,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             val session = client.getSession()
@@ -82,7 +84,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `getSession throws when retried request still fails after refresh`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
         server.enqueue(
@@ -114,7 +116,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             try {
@@ -131,7 +134,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `getMailboxes refreshes token and retries JMAP api call`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
@@ -173,7 +176,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             val mailboxes = client.getMailboxes("acc1")
@@ -205,7 +209,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `refresh failure from a transient server error keeps the refresh token`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
@@ -225,7 +229,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             try {
@@ -243,7 +248,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `refresh failure from invalid_grant clears the refresh token`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"unauthorized"}"""))
@@ -263,7 +268,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             try {
@@ -281,7 +287,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `getMailboxes throws on JMAP error envelope`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(
@@ -310,7 +316,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             try {
@@ -327,7 +334,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `sendEmail sends EmailSubmission set only once when the response times out`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(
@@ -379,9 +386,11 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient().newBuilder()
+                    .readTimeout(200, TimeUnit.MILLISECONDS)
+                    .build()
             )
-            client.withReadTimeout(200)
 
             try {
                 client.sendEmail(
@@ -408,7 +417,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `moveEmail sends mailboxIds patch without reading current mailboxes`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(
@@ -448,7 +457,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             val moved = client.moveEmail(
@@ -483,7 +493,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `concurrent token requests with expired access token refresh once`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
@@ -512,7 +522,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             val tokens = coroutineScope {
@@ -532,7 +543,7 @@ class JmapOAuthClientIntegrationTest {
 
     @Test
     fun `email get requests body values only when body properties are asked for`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(MockResponse().setResponseCode(200).setBody(emailGetResponse))
@@ -552,7 +563,8 @@ class JmapOAuthClientIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             client.getEmails(
@@ -578,16 +590,9 @@ class JmapOAuthClientIntegrationTest {
     private fun emailGetParams(body: String): JSONObject =
         JSONObject(body).getJSONArray("methodCalls").getJSONArray(0).getJSONObject(1)
 
-    private fun JmapOAuthClient.withReadTimeout(millis: Long) {
-        val field = JmapOAuthClient::class.java.getDeclaredField("client")
-        field.isAccessible = true
-        val current = field.get(this) as OkHttpClient
-        field.set(this, current.newBuilder().readTimeout(millis, TimeUnit.MILLISECONDS).build())
-    }
-
     private fun metadata(server: MockWebServer): OAuthServerMetadata {
         return OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,

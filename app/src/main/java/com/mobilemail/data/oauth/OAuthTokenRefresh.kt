@@ -13,9 +13,25 @@ import org.json.JSONObject
 class OAuthTokenRefresh(
     private val metadata: OAuthServerMetadata,
     private val clientId: String,
-    private val client: OkHttpClient
+    client: OkHttpClient
 ) {
+    private val httpClient = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     suspend fun refreshToken(refreshToken: String): TokenResponse = withContext(Dispatchers.IO) {
+        val expectedOrigin = try {
+            OAuthOriginValidator.requireHttpsOrigin(metadata.issuer, "issuer")
+        } catch (e: IllegalArgumentException) {
+            throw OAuthException("Недопустимый issuer для обновления токена: ${e.message}", statusCode = null, cause = e)
+        }
+        try {
+            OAuthOriginValidator.requireSameOriginHttps(metadata.tokenEndpoint, expectedOrigin, "token_endpoint")
+        } catch (e: IllegalArgumentException) {
+            throw OAuthException("Недопустимый token_endpoint: ${e.message}", statusCode = null, cause = e)
+        }
+
         val formBody = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("refresh_token", refreshToken)
@@ -30,7 +46,7 @@ class OAuthTokenRefresh(
         
         Log.d("OAuthTokenRefresh", "Обновление токена: ${LogRedactor.redact(metadata.tokenEndpoint)}")
         
-        val response = client.newCall(request).execute()
+        val response = httpClient.newCall(request).execute()
         val body = response.body?.string() ?: ""
         
         if (!response.isSuccessful) {
