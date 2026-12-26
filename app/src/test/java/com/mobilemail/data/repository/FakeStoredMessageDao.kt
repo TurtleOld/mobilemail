@@ -95,6 +95,17 @@ internal class FakeStoredMessageDao(initial: List<MessageEntity> = emptyList()) 
         }
     }
 
+    override suspend fun deleteMessagesByIdsAcrossFoldersChunk(messageIds: List<String>, localAccountId: String) {
+        batchDeleteCalls += messageIds
+        messages.removeAll { it.localAccountId == localAccountId && it.id in messageIds }
+    }
+
+    override suspend fun deleteMessageOutsideFolders(messageId: String, folderIds: List<String>, localAccountId: String) {
+        messages.removeAll {
+            it.localAccountId == localAccountId && it.id == messageId && it.folderId !in folderIds
+        }
+    }
+
     override suspend fun deleteMessagesByAccount(localAccountId: String) {
         messages.removeAll { it.localAccountId == localAccountId }
     }
