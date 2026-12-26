@@ -68,8 +68,7 @@ jobs:
           disable-animations: true
           script: |
             chmod +x ./gradlew
-            ./gradlew --no-daemon :app:generateReleaseBaselineProfile \
-              -Pandroid.testInstrumentationRunnerArguments.targetAppId=app.turtleold.mobilemail
+            ./gradlew --no-daemon :app:generateReleaseBaselineProfile -Pandroid.testInstrumentationRunnerArguments.targetAppId=app.turtleold.mobilemail
 
       - name: Verify profile was generated
         run: |
