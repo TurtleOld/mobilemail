@@ -11,6 +11,30 @@ interface JmapApi {
 
     suspend fun getMailboxes(accountId: String? = null): List<JmapMailbox>
 
+    suspend fun getMailboxesWithState(accountId: String? = null): JmapMailboxListResult =
+        JmapMailboxListResult(mailboxes = getMailboxes(accountId), state = null)
+
+    suspend fun getMailboxesByIds(
+        ids: List<String>,
+        accountId: String? = null
+    ): JmapMailboxListResult {
+        val result = getMailboxesWithState(accountId)
+        val wanted = ids.toSet()
+        return result.copy(mailboxes = result.mailboxes.filter { it.id in wanted })
+    }
+
+    suspend fun getMailboxChanges(
+        sinceState: String,
+        accountId: String? = null,
+        maxChanges: Int? = null
+    ): JmapChangesResult = JmapChangesResult.CannotCalculateChanges
+
+    suspend fun getEmailChanges(
+        sinceState: String,
+        accountId: String? = null,
+        maxChanges: Int? = null
+    ): JmapChangesResult = JmapChangesResult.CannotCalculateChanges
+
     suspend fun queryEmails(
         mailboxId: String? = null,
         accountId: String? = null,
@@ -39,6 +63,31 @@ interface JmapApi {
         searchText: String? = null,
         properties: List<String>? = null
     ): Pair<EmailQueryResult, List<JmapEmail>>
+
+    /**
+     * То же, что [queryAndGetEmails], но также возвращает `state` из ответа `Email/get`
+     * для последующей дельта-синхронизации через `Email/changes`.
+     */
+    suspend fun queryAndGetEmailsWithState(
+        mailboxId: String? = null,
+        accountId: String? = null,
+        position: Int = 0,
+        limit: Int = 50,
+        filter: Map<String, Any>? = null,
+        searchText: String? = null,
+        properties: List<String>? = null
+    ): JmapEmailBatchResult {
+        val (queryResult, emails) = queryAndGetEmails(
+            mailboxId = mailboxId,
+            accountId = accountId,
+            position = position,
+            limit = limit,
+            filter = filter,
+            searchText = searchText,
+            properties = properties
+        )
+        return JmapEmailBatchResult(queryResult = queryResult, emails = emails, emailState = null)
+    }
 
     /**
      * Sets keywords whose value is true and removes those whose value is false,
@@ -148,3 +197,27 @@ data class JmapSendResult(
     val submissionId: String,
     val updateWarning: String? = null
 )
+
+data class JmapMailboxListResult(
+    val mailboxes: List<JmapMailbox>,
+    val state: String? = null
+)
+
+data class JmapEmailBatchResult(
+    val queryResult: EmailQueryResult,
+    val emails: List<JmapEmail>,
+    val emailState: String? = null
+)
+
+sealed class JmapChangesResult {
+    data class Changes(
+        val oldState: String,
+        val newState: String,
+        val hasMoreChanges: Boolean,
+        val created: List<String>,
+        val updated: List<String>,
+        val destroyed: List<String>
+    ) : JmapChangesResult()
+
+    data object CannotCalculateChanges : JmapChangesResult()
+}

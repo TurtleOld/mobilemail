@@ -203,6 +203,61 @@ class SearchRepositoryPendingTest {
         assertTrue(secondPage is Result.Error)
     }
 
+    @Test
+    fun `offline cached search with punctuation-only query does not return entire cache`() = runTest {
+        val dao = FakeStoredMessageDao(
+            listOf(
+                cachedMessage("m1", subject = "Invoice one"),
+                cachedMessage("m2", subject = "Invoice two")
+            )
+        )
+        val repository = SearchRepository(
+            jmapClient = OfflineSearchJmapApi(),
+            messageDao = dao,
+            cachedLocalAccountId = ACCOUNT
+        )
+
+        listOf("!!!", "---", "...", "@@@").forEach { query ->
+            val result = repository.searchMessagesPage(
+                SearchQuery(query = query),
+                position = 0,
+                limit = 50
+            )
+            assertTrue("Query '$query' must not return full cache", result is Result.Error)
+        }
+    }
+
+    @Test
+    fun `offline cached unread search applies pending read and unread overrides`() = runTest {
+        val dao = FakeStoredMessageDao(
+            listOf(
+                cachedMessage("m1", subject = "first").copy(isUnread = true),
+                cachedMessage("m2", subject = "second").copy(isUnread = false)
+            )
+        )
+        val pending = FakeLocalPendingOperationDao(
+            listOf(
+                operation(id = 1, type = "mark_read", payload = """{"messageId":"m1","isRead":true}"""),
+                operation(id = 2, type = "mark_read", payload = """{"messageId":"m2","isRead":false}""")
+            )
+        )
+        val repository = SearchRepository(
+            jmapClient = OfflineSearchJmapApi(),
+            messageDao = dao,
+            cachedLocalAccountId = ACCOUNT,
+            pendingOperationDao = pending
+        )
+
+        val page = repository.searchMessagesPage(
+            SearchQuery(query = "", unreadOnly = true),
+            position = 0,
+            limit = 50
+        ).getOrThrow()
+
+        assertEquals(listOf("m2"), page.items.map { it.id })
+        assertTrue(page.items.single().flags.unread)
+    }
+
     private fun operation(id: Long, type: String, payload: String) = PendingOperationEntity(
         id = id,
         type = type,
