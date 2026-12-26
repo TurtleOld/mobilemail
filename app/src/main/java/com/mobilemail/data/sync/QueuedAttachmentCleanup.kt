@@ -5,6 +5,7 @@ import android.util.Log
 import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.local.entity.PendingOperationEntity
+import com.mobilemail.data.security.ComposeDraftStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -39,10 +40,29 @@ internal object QueuedAttachmentCleanup {
      */
     suspend fun release(application: Application, dao: PendingOperationDao, paths: Collection<String?>) {
         runCatching {
-            withContext(Dispatchers.IO) {
-                deleteUnreferenced(dao, OfflineAttachmentStorage.forContext(application), paths)
+            withAttachmentStorageLock {
+                withContext(Dispatchers.IO) {
+                    deleteUnreferencedLocked(dao, OfflineAttachmentStorage.forContext(application), paths)
+                }
             }
         }.onFailure { Log.w(TAG, "Не удалось освободить локальные копии вложений", it) }
+    }
+
+    /**
+     * Освобождает копии, когда общая блокировка уже удерживается вызывающим.
+     */
+    internal suspend fun releaseUnderLock(application: Application, paths: Collection<String?>) {
+        releaseUnderLock(application, pendingOperationDao(application), paths)
+    }
+
+    private suspend fun releaseUnderLock(
+        application: Application,
+        dao: PendingOperationDao,
+        paths: Collection<String?>
+    ) {
+        withContext(Dispatchers.IO) {
+            deleteUnreferencedLocked(dao, OfflineAttachmentStorage.forContext(application), paths)
+        }
     }
 
     /**
@@ -57,19 +77,63 @@ internal object QueuedAttachmentCleanup {
     }
 
     /**
-     * Удаляет копии, оставшиеся в корне хранилища от версий без каталогов аккаунтов.
+     * Удаляет все копии вложений, которые не используются очередью и активными черновиками.
      *
      * @param application контекст приложения.
      */
-    suspend fun releaseLegacy(application: Application) {
+    suspend fun releaseOrphans(application: Application) {
         runCatching {
-            withContext(Dispatchers.IO) {
-                val referenced = pendingOperationDao(application).getAll()
-                    .flatMap { it.attachmentPaths() }
-                    .toSet()
-                OfflineAttachmentStorage.forContext(application).deleteLegacyOrphans(referenced)
+            withAttachmentStorageLock {
+                withContext(Dispatchers.IO) {
+                    val draftPaths = runCatching {
+                        ComposeDraftStore.forContext(application).attachmentPaths()
+                    }.getOrElse { error ->
+                        Log.w(TAG, "Не удалось прочитать вложения черновиков: очистка отложена", error)
+                        return@withContext
+                    }
+                    deleteOrphansLocked(
+                        pendingOperationDao(application),
+                        OfflineAttachmentStorage.forContext(application),
+                        draftPaths
+                    )
+                }
             }
-        }.onFailure { Log.w(TAG, "Не удалось убрать старые копии вложений", it) }
+        }.onFailure { Log.w(TAG, "Не удалось убрать неиспользуемые копии вложений", it) }
+    }
+
+    /**
+     * Удаляет копии, не упомянутые ни в операциях [dao], ни в путях активных черновиков.
+     *
+     * @param dao источник операций очереди.
+     * @param store хранилище копий.
+     * @param draftAttachmentPaths пути вложений активных черновиков.
+     */
+    internal suspend fun deleteOrphans(
+        dao: PendingOperationDao,
+        store: AttachmentFileStore,
+        draftAttachmentPaths: Set<String>
+    ) = withAttachmentStorageLock {
+        deleteOrphansLocked(dao, store, draftAttachmentPaths)
+    }
+
+    /**
+     * Читает пути черновиков под общей блокировкой и удаляет неиспользуемые копии.
+     */
+    internal suspend fun cleanupOrphans(
+        dao: PendingOperationDao,
+        store: AttachmentFileStore,
+        readDraftAttachmentPaths: suspend () -> Set<String>
+    ) = withAttachmentStorageLock {
+        deleteOrphansLocked(dao, store, readDraftAttachmentPaths())
+    }
+
+    private suspend fun deleteOrphansLocked(
+        dao: PendingOperationDao,
+        store: AttachmentFileStore,
+        draftAttachmentPaths: Set<String>
+    ) {
+        val referenced = dao.getAll().flatMap { it.attachmentPaths() }.toSet() + draftAttachmentPaths
+        store.deleteOrphans(referenced)
     }
 
     /**
@@ -80,6 +144,14 @@ internal object QueuedAttachmentCleanup {
      * @param paths пути копий, которые можно освободить.
      */
     internal suspend fun deleteUnreferenced(
+        dao: PendingOperationDao,
+        store: AttachmentFileStore,
+        paths: Collection<String?>
+    ) = withAttachmentStorageLock {
+        deleteUnreferencedLocked(dao, store, paths)
+    }
+
+    private suspend fun deleteUnreferencedLocked(
         dao: PendingOperationDao,
         store: AttachmentFileStore,
         paths: Collection<String?>

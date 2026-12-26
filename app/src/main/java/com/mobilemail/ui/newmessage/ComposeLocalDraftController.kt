@@ -5,6 +5,7 @@ import android.util.Log
 import com.mobilemail.data.security.ComposeDraftStore
 import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.data.sync.QueuedAttachmentCleanup
+import com.mobilemail.data.sync.withAttachmentStorageLock
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.ui.common.SnackbarDuration
@@ -108,12 +109,15 @@ class ComposeLocalDraftController(
     fun markMissing(current: ComposeUiState, attachment: Attachment): ComposeUiState =
         current.copy(missingAttachmentIds = current.missingAttachmentIds + attachment.id)
 
-    suspend fun releaseCopies(application: Application, paths: List<String>) {
-        if (paths.isEmpty()) return
-        try {
-            QueuedAttachmentCleanup.release(application, paths)
-        } catch (e: Exception) {
-            Log.w(TAG, "Не удалось освободить локальные копии вложений", e)
+    suspend fun clearAndReleaseCopies(application: Application, paths: List<String>) {
+        withAttachmentStorageLock {
+            clear()
+            if (paths.isEmpty()) return@withAttachmentStorageLock
+            try {
+                QueuedAttachmentCleanup.releaseUnderLock(application, paths)
+            } catch (e: Exception) {
+                Log.w(TAG, "Не удалось освободить локальные копии вложений", e)
+            }
         }
     }
 

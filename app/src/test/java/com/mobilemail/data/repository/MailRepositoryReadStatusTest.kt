@@ -361,7 +361,9 @@ class MailRepositoryReadStatusTest {
             updatedAt: Long
         ) = Unit
 
-        override suspend fun deleteById(id: Long) = Unit
+        override suspend fun updatePayload(id: Long, payload: String): Int = 0
+
+    override suspend fun deleteById(id: Long) = Unit
 
         override suspend fun resetRunning(updatedAt: Long) = Unit
 

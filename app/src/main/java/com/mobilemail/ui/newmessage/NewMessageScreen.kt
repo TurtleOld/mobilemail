@@ -142,8 +142,7 @@ fun NewMessageScreen(
         onDiscard = {
             if (!exiting && editable) {
                 exiting = true
-                viewModel.discardDraft()
-                onBack()
+                viewModel.discardDraft(onDiscarded = onBack)
             }
         }
     )

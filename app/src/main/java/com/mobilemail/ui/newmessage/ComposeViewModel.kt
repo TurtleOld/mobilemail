@@ -14,6 +14,7 @@ import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.data.sync.AttachmentFileStore
 import com.mobilemail.data.sync.OfflineAttachmentStorage
 import com.mobilemail.data.sync.OfflineQueueManager
+import com.mobilemail.data.sync.withAttachmentStorageLock
 import com.mobilemail.domain.repository.IComposeRepository
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.security.ComposeDraftStore
@@ -31,6 +32,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -56,7 +58,8 @@ class ComposeViewModel(
     private val repositoryOverride: IComposeRepository? = null,
     private val attachmentStoreOverride: AttachmentFileStore? = null,
     private val draftStoreOverride: ComposeDraftStore? = null,
-    private val draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY
+    private val draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY,
+    private val onOpenOutbox: () -> Unit = {}
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(ComposeUiState())
@@ -69,8 +72,10 @@ class ComposeViewModel(
     }
     private val attachmentMutationMutex = Mutex()
 
+    private val localAccountKey = LocalAccountIdentity.of(server, email)
+
     private val localDrafts = ComposeLocalDraftController(
-        accountKey = LocalAccountIdentity.of(server, email),
+        accountKey = localAccountKey,
         draftKey = draftKey,
         storeProvider = {
             draftStoreOverride ?: ComposeDraftStore.forContext(getApplication())
@@ -144,7 +149,7 @@ class ComposeViewModel(
         persistLocalDraft()
     }
 
-    fun discardDraft() {
+    fun discardDraft(onDiscarded: () -> Unit = {}) {
         if (!canEditDraft) return
         val paths = _uiState.value.attachments.mapNotNull { it.localFilePath }
         draftEditor.discard()
@@ -153,9 +158,11 @@ class ComposeViewModel(
             attachments = emptyList(),
             missingAttachmentIds = emptySet()
         )
-        localDrafts.clear()
-        if (paths.isNotEmpty()) {
-            viewModelScope.launch { localDrafts.releaseCopies(getApplication(), paths) }
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                localDrafts.clearAndReleaseCopies(getApplication(), paths)
+                withContext(Dispatchers.Main.immediate) { onDiscarded() }
+            }
         }
     }
 
@@ -313,9 +320,8 @@ class ComposeViewModel(
             onSuccess = { submissionId ->
                 Log.d("ComposeViewModel", "EmailSubmission создан, submissionId=$submissionId")
                 _uiState.value = _uiState.value.copy(isSent = true)
-                localDrafts.clear()
                 // Подтверждённая отправка — единственный момент, когда копии точно больше не нужны.
-                localDrafts.releaseCopies(
+                localDrafts.clearAndReleaseCopies(
                     getApplication(),
                     snapshot.attachments.mapNotNull { it.localFilePath }
                 )
@@ -345,19 +351,21 @@ class ComposeViewModel(
                 if (outcomeUnknown) {
                     Log.w("ComposeViewModel", "Результат отправки неизвестен", e)
                 }
-                OfflineQueueManager.enqueueSend(
-                    application = getApplication(),
-                    server = server,
-                    email = email,
-                    accountId = accountId,
-                    to = snapshot.to,
-                    subject = snapshot.subject,
-                    body = snapshot.body,
-                    attachments = snapshot.attachments.map { it.toData() },
-                    draftId = draftSync.draftId,
-                    outcomeUnknown = outcomeUnknown
-                )
-                localDrafts.clear()
+                withAttachmentStorageLock {
+                    OfflineQueueManager.enqueueSend(
+                        application = getApplication(),
+                        server = server,
+                        email = email,
+                        accountId = accountId,
+                        to = snapshot.to,
+                        subject = snapshot.subject,
+                        body = snapshot.body,
+                        attachments = snapshot.attachments.map { it.toData() },
+                        draftId = draftSync.draftId,
+                        outcomeUnknown = outcomeUnknown
+                    )
+                    localDrafts.clear()
+                }
                 _uiState.value = _uiState.value.copy(
                     isSending = false,
                     isSent = true,
@@ -370,6 +378,8 @@ class ComposeViewModel(
                         } else {
                             "Нет сети. Письмо поставлено в очередь на отправку."
                         },
+                        actionLabel = "Очередь",
+                        onAction = onOpenOutbox,
                         duration = SnackbarDuration.Long
                     )
                 )
@@ -452,34 +462,41 @@ class ComposeViewModel(
     }
 
     private suspend fun addAcceptedAttachmentContent(name: String, type: String, bytes: ByteArray) {
-        val persisted = withContext(Dispatchers.IO) {
-            runCatching { attachmentStore.persist(accountId, name, bytes) }
-        }
-        persisted.fold(
-            onSuccess = { localPath ->
-                if (isComposeTerminal) {
-                    attachmentStore.delete(localPath)
-                    return@fold
-                }
-                val pending = Attachment(
-                    id = "local:${System.currentTimeMillis()}:$name",
-                    filename = name,
-                    mime = type,
-                    size = bytes.size.toLong(),
-                    localFilePath = localPath,
-                    isUploaded = false
-                )
-                _uiState.value = _uiState.value.copy(
-                    attachments = _uiState.value.attachments + pending
-                )
-                persistLocalDraft()
-                uploadAttachmentFile(pending, bytes, repository)
-            },
-            onFailure = { e ->
-                Log.e("ComposeViewModel", "Ошибка сохранения вложения", e)
-                showAttachmentError(e.message ?: "Не удалось добавить вложение", SnackbarDuration.Short)
+        val pending = withAttachmentStorageLock {
+            val persisted = withContext(Dispatchers.IO) {
+                runCatching { attachmentStore.persist(localAccountKey, name, bytes) }
             }
-        )
+            persisted.fold(
+                onSuccess = { localPath ->
+                    if (isComposeTerminal) {
+                        attachmentStore.delete(localPath)
+                        null
+                    } else {
+                        val attachment = Attachment(
+                            id = "local:${System.currentTimeMillis()}:$name",
+                            filename = name,
+                            mime = type,
+                            size = bytes.size.toLong(),
+                            localFilePath = localPath,
+                            isUploaded = false
+                        )
+                        _uiState.value = _uiState.value.copy(
+                            attachments = _uiState.value.attachments + attachment
+                        )
+                        persistLocalDraft()
+                        attachment
+                    }
+                },
+                onFailure = { e ->
+                    Log.e("ComposeViewModel", "Ошибка сохранения вложения", e)
+                    showAttachmentError(e.message ?: "Не удалось добавить вложение", SnackbarDuration.Short)
+                    null
+                }
+            )
+        }
+        if (pending != null) {
+            uploadAttachmentFile(pending, bytes, repository)
+        }
     }
 
     private fun showAttachmentError(
@@ -549,29 +566,31 @@ class ComposeViewModel(
         )
     }
 
-    private fun handleUploadError(e: Throwable, pending: Attachment) {
-        if (OfflineQueueManager.shouldQueue(e)) {
-            _uiState.value = _uiState.value.copy(
-                notification = NotificationState.Snackbar(
-                    message = "Нет сети. Вложение сохранено локально и будет загружено при отправке.",
-                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+    private suspend fun handleUploadError(e: Throwable, pending: Attachment) {
+        withAttachmentStorageLock {
+            if (OfflineQueueManager.shouldQueue(e)) {
+                _uiState.value = _uiState.value.copy(
+                    notification = NotificationState.Snackbar(
+                        message = "Нет сети. Вложение сохранено локально и будет загружено при отправке.",
+                        duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                    )
                 )
-            )
-            persistLocalDraft()
-        } else {
-            // Вложение не попало в письмо и очередь, поэтому копия ему больше не нужна.
-            attachmentStore.delete(pending.localFilePath)
-            val attachments = _uiState.value.attachments.filterNot { it.id == pending.id }
-            _uiState.value = _uiState.value.copy(
-                attachments = attachments,
-                missingAttachmentIds = _uiState.value.missingAttachmentIds - pending.id,
-                notification = NotificationState.Snackbar(
-                    message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
-                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                persistLocalDraft()
+            } else {
+                // Вложение не попало в письмо и очередь, поэтому копия ему больше не нужна.
+                attachmentStore.delete(pending.localFilePath)
+                val attachments = _uiState.value.attachments.filterNot { it.id == pending.id }
+                _uiState.value = _uiState.value.copy(
+                    attachments = attachments,
+                    missingAttachmentIds = _uiState.value.missingAttachmentIds - pending.id,
+                    notification = NotificationState.Snackbar(
+                        message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
+                        duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                    )
                 )
-            )
-            draftEditor.updateAttachments(uploadedAttachments(attachments))
-            persistLocalDraft()
+                draftEditor.updateAttachments(uploadedAttachments(attachments))
+                persistLocalDraft()
+            }
         }
     }
 

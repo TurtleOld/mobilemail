@@ -5,6 +5,7 @@ import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.Result.Success
 import com.mobilemail.domain.common.Result.Error
+import com.mobilemail.data.jmap.JmapHttpException
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.jmap.SendOutcomeUnknownException
 import com.mobilemail.data.local.dao.PendingOperationDao
@@ -13,6 +14,7 @@ import com.mobilemail.data.local.entity.PendingOperationEntity
 import com.mobilemail.data.model.Attachment
 import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.domain.model.toData
+import com.mobilemail.data.oauth.OAuthException
 import com.mobilemail.data.repository.MessageActionsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -20,10 +22,6 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.ConnectException
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
-import javax.net.ssl.SSLException
 
 data class SendParams(
     val to: List<String>,
@@ -225,12 +223,12 @@ object OfflineQueueManager {
 
     suspend fun processPending(application: Application, limit: Int = 25): OfflineQueueSummary = mutex.withLock {
         val dao = AppDatabase.getInstance(application).pendingOperationDao()
-        QueuedAttachmentCleanup.releaseLegacy(application)
+        QueuedAttachmentCleanup.releaseOrphans(application)
         processOperations(
             dao = dao,
             limit = limit,
             releaseAttachments = { operation -> QueuedAttachmentCleanup.releaseForOperations(application, listOf(operation)) }
-        ) { operation, onBeforeSubmission -> executeOperation(application, operation, onBeforeSubmission) }
+        ) { operation, onBeforeSubmission -> executeOperation(application, dao, operation, onBeforeSubmission) }
     }
 
     /**
@@ -261,18 +259,19 @@ object OfflineQueueManager {
             if (operation.id in supersededIds) return@forEach
             PendingStateActionQueue.withActionLock(operation) {
                 if (dao.claimRunning(operation.id, System.currentTimeMillis()) == 0) return@withActionLock
+                val claimed = dao.getById(operation.id) ?: return@withActionLock
                 val onBeforeSubmission: suspend () -> Unit = {
                     dao.updateStatus(
-                        id = operation.id,
+                        id = claimed.id,
                         status = STATUS_SUBMITTING,
-                        attemptCount = operation.attemptCount,
-                        lastError = operation.lastError,
+                        attemptCount = claimed.attemptCount,
+                        lastError = claimed.lastError,
                         updatedAt = System.currentTimeMillis()
                     )
                 }
 
                 val result = try {
-                    execute(operation, onBeforeSubmission)
+                    execute(claimed, onBeforeSubmission)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -281,29 +280,30 @@ object OfflineQueueManager {
 
                 when (result) {
                     is Result.Success -> {
-                        supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, operation))
-                        dao.deleteById(operation.id)
+                        supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, claimed))
+                        dao.deleteById(claimed.id)
                         // Копии освобождаются после удаления строки, чтобы она не считалась их потребителем.
-                        releaseAttachments(operation)
-                        val accountKey = operation.server to operation.email
+                        releaseAttachments(claimed)
+                        val accountKey = claimed.server to claimed.email
                         processedByAccount[accountKey] = (processedByAccount[accountKey] ?: 0) + 1
                         processedCount++
                     }
                     is Result.Error -> {
-                        val nextAttemptCount = operation.attemptCount + 1
+                        if (result.exception is QueueOperationRemovedException) return@withActionLock
+                        val nextAttemptCount = claimed.attemptCount + 1
                         val status = resolveNextStatus(
-                            operationType = operation.type,
+                            operationType = claimed.type,
                             nextAttemptCount = nextAttemptCount,
                             error = result.exception
                         )
                         if (status != STATUS_PERMANENT_FAILED) {
-                            supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, operation))
+                            supersededIds.addAll(PendingStateActionQueue.removeOlderSuperseded(dao, claimed))
                         }
                         if (status == STATUS_FAILED) {
                             failedCount++
                         }
                         dao.updateStatus(
-                            id = operation.id,
+                            id = claimed.id,
                             status = status,
                             attemptCount = nextAttemptCount,
                             lastError = result.exception.message,
@@ -425,14 +425,31 @@ object OfflineQueueManager {
     }
 
     suspend fun retryOne(application: Application, id: Long) {
-        AppDatabase.getInstance(application).pendingOperationDao().retryById(id, System.currentTimeMillis())
+        retryOne(AppDatabase.getInstance(application).pendingOperationDao(), id, System.currentTimeMillis())
         OfflineQueueWorker.scheduleContinuation(application)
     }
 
+    internal suspend fun retryOne(dao: PendingOperationDao, id: Long, updatedAt: Long) {
+        dao.retryById(id, updatedAt)
+    }
+
     suspend fun retryAllFailed(application: Application, server: String, email: String) {
-        AppDatabase.getInstance(application).pendingOperationDao()
-            .retryAllFailed(server, email, System.currentTimeMillis())
+        retryAllFailed(
+            dao = AppDatabase.getInstance(application).pendingOperationDao(),
+            server = server,
+            email = email,
+            updatedAt = System.currentTimeMillis()
+        )
         OfflineQueueWorker.scheduleContinuation(application)
+    }
+
+    internal suspend fun retryAllFailed(
+        dao: PendingOperationDao,
+        server: String,
+        email: String,
+        updatedAt: Long
+    ) {
+        dao.retryAllFailed(server, email, updatedAt)
     }
 
     suspend fun clearFailed(application: Application, server: String, email: String) {
@@ -443,13 +460,20 @@ object OfflineQueueManager {
     }
 
     fun shouldQueue(error: Throwable): Boolean {
-        val root = rootCause(error)
-        return root is IOException ||
-            root is UnknownHostException ||
-            root is SocketTimeoutException ||
-            root is ConnectException ||
-            root is SSLException
+        var current: Throwable? = error
+        while (current != null) {
+            when (current) {
+                is IOException -> return true
+                is JmapHttpException -> if (isRetryableHttpStatus(current.statusCode)) return true
+                is OAuthException -> if (current.statusCode?.let(::isRetryableHttpStatus) == true) return true
+            }
+            current = current.cause
+        }
+        return false
     }
+
+    private fun isRetryableHttpStatus(statusCode: Int): Boolean =
+        statusCode == 408 || statusCode == 429 || statusCode in 500..599
 
     /**
      * Проверяет, что отправка могла дойти до сервера, но её результат неизвестен.
@@ -494,6 +518,7 @@ object OfflineQueueManager {
 
     private suspend fun executeOperation(
         application: Application,
+        dao: PendingOperationDao,
         operation: PendingOperationEntity,
         onBeforeSubmission: suspend () -> Unit
     ): Result<Unit> {
@@ -512,7 +537,12 @@ object OfflineQueueManager {
                 repository = ComposeRepository(client),
                 payload = operation.payload,
                 fromEmail = operation.email,
-                onBeforeSubmission = onBeforeSubmission
+                onBeforeSubmission = onBeforeSubmission,
+                onPayloadUpdated = { updatedPayload ->
+                    if (!dao.updateOperationPayload(operation.id, updatedPayload)) {
+                        throw QueueOperationRemovedException(operation.id)
+                    }
+                }
             )
             TYPE_DELETE -> executeDelete(actionsRepository, operation.payload)
             TYPE_MOVE -> executeMove(actionsRepository, operation.payload)
@@ -567,14 +597,6 @@ object OfflineQueueManager {
             onError = { Result.Error(it) },
             onSuccess = { Result.Success(Unit) }
         )
-    }
-
-    private fun rootCause(error: Throwable): Throwable {
-        var current = error
-        repeat(12) {
-            current = current.cause ?: return current
-        }
-        return current
     }
 
     private fun maxAttemptsFor(type: String): Int = when (type) {

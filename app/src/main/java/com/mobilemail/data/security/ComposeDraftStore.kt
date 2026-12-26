@@ -43,6 +43,8 @@ interface ComposeDraftStore {
 
     fun clearAll(): List<StoredComposeDraft>
 
+    fun attachmentPaths(): Set<String>
+
     companion object {
         fun forContext(context: Context): ComposeDraftStore = SecureComposeDraftStore(context)
     }
@@ -92,6 +94,13 @@ class SecureComposeDraftStore internal constructor(
         check(secureStore.clear()) { "Не удалось очистить черновики" }
         return removed
     }
+
+    override fun attachmentPaths(): Set<String> =
+        readIndex()
+            .flatMap { accountKey -> readAccount(accountKey).values }
+            .flatMap { draft -> draft.attachments }
+            .mapNotNull { attachment -> attachment.localFilePath?.takeIf { it.isNotBlank() } }
+            .toSet()
 
     private fun readAccount(accountKey: String): Map<String, StoredComposeDraft> =
         secureStore.getString(accountStorageKey(accountKey))
