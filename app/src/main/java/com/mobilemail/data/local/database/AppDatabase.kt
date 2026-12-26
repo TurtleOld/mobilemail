@@ -14,18 +14,26 @@ import com.mobilemail.data.local.converter.FolderRoleConverter
 import com.mobilemail.data.local.dao.FolderDao
 import com.mobilemail.data.local.dao.MessageDao
 import com.mobilemail.data.local.dao.PendingOperationDao
+import com.mobilemail.data.local.dao.SyncStateDao
 import com.mobilemail.data.local.entity.FolderEntity
 import com.mobilemail.data.local.entity.MessageEntity
 import com.mobilemail.data.local.entity.MessageFtsEntity
 import com.mobilemail.data.local.entity.PendingOperationEntity
+import com.mobilemail.data.local.entity.SyncStateEntity
 import com.mobilemail.data.preferences.PreferencesManager
 import kotlinx.coroutines.runBlocking
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.io.File
 
 @Database(
-    entities = [MessageEntity::class, MessageFtsEntity::class, FolderEntity::class, PendingOperationEntity::class],
-    version = 9,
+    entities = [
+        MessageEntity::class,
+        MessageFtsEntity::class,
+        FolderEntity::class,
+        PendingOperationEntity::class,
+        SyncStateEntity::class
+    ],
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(DateConverter::class, FolderRoleConverter::class)
@@ -33,6 +41,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun messageDao(): MessageDao
     abstract fun folderDao(): FolderDao
     abstract fun pendingOperationDao(): PendingOperationDao
+    abstract fun syncStateDao(): SyncStateDao
     
     companion object {
         const val DATABASE_NAME = "mobilemail_db"
@@ -139,6 +148,28 @@ abstract class AppDatabase : RoomDatabase() {
 
         internal val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TRIGGER IF EXISTS messages_ai")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_au")
+                db.execSQL("DROP TRIGGER IF EXISTS messages_ad")
+                db.execSQL("DROP TABLE IF EXISTS messages_fts")
+                createMessageFtsTable(db)
+                rebuildMessageFtsIndex(db)
+                createMessageFtsTriggers(db)
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS sync_state (
+                        localAccountId TEXT NOT NULL PRIMARY KEY,
+                        mailboxState TEXT,
+                        emailState TEXT,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        internal val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE messages ADD COLUMN messageIdHeaders TEXT")
                 db.execSQL("ALTER TABLE messages ADD COLUMN inReplyToHeaders TEXT")
                 db.execSQL("ALTER TABLE messages ADD COLUMN referenceHeaders TEXT")
@@ -153,7 +184,8 @@ abstract class AppDatabase : RoomDatabase() {
             migration5To6(legacyAccountOwners),
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         )
 
         fun getInstance(context: Context): AppDatabase {
@@ -448,6 +480,10 @@ abstract class AppDatabase : RoomDatabase() {
                     snippet TEXT NOT NULL,
                     textBody TEXT,
                     htmlBody TEXT,
+                    notindexed=messageId,
+                    notindexed=localAccountId,
+                    notindexed=accountId,
+                    notindexed=folderId,
                     tokenize=unicode61
                 )
                 """.trimIndent()

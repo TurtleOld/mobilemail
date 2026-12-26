@@ -25,10 +25,6 @@ class MailPagingSource(
         )
     }
 
-    override fun getRefreshKey(state: PagingState<Int, MessageListItem>): Int? {
-        return state.anchorPosition?.let { anchor ->
-            val page = state.closestPageToPosition(anchor)
-            page?.prevKey?.plus(state.config.pageSize) ?: page?.nextKey?.minus(state.config.pageSize)
-        }
-    }
+    override fun getRefreshKey(state: PagingState<Int, MessageListItem>): Int? =
+        state.anchorPosition?.let { 0 }
 }

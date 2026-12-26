@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 9,
-    "identityHash": "d25b9a2bc69a6c628a263e1897a2f697",
+    "identityHash": "8659be233422e677e9a00689465c90a7",
     "entities": [
       {
         "tableName": "messages",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`localAccountId` TEXT NOT NULL, `id` TEXT NOT NULL, `threadId` TEXT NOT NULL, `folderId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `fromName` TEXT, `fromEmail` TEXT NOT NULL, `subject` TEXT NOT NULL, `snippet` TEXT NOT NULL, `date` INTEGER NOT NULL, `isUnread` INTEGER NOT NULL, `isStarred` INTEGER NOT NULL, `isImportant` INTEGER NOT NULL, `hasAttachments` INTEGER NOT NULL, `size` INTEGER NOT NULL, `textBody` TEXT, `htmlBody` TEXT, `syncedAt` INTEGER NOT NULL, `toAddresses` TEXT, `ccAddresses` TEXT, `bccAddresses` TEXT, `attachments` TEXT, `mailboxIds` TEXT, `messageIdHeaders` TEXT, `inReplyToHeaders` TEXT, `referenceHeaders` TEXT, `contentLoaded` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`localAccountId`, `folderId`, `id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`localAccountId` TEXT NOT NULL, `id` TEXT NOT NULL, `threadId` TEXT NOT NULL, `folderId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `fromName` TEXT, `fromEmail` TEXT NOT NULL, `subject` TEXT NOT NULL, `snippet` TEXT NOT NULL, `date` INTEGER NOT NULL, `isUnread` INTEGER NOT NULL, `isStarred` INTEGER NOT NULL, `isImportant` INTEGER NOT NULL, `hasAttachments` INTEGER NOT NULL, `size` INTEGER NOT NULL, `textBody` TEXT, `htmlBody` TEXT, `syncedAt` INTEGER NOT NULL, `toAddresses` TEXT, `ccAddresses` TEXT, `bccAddresses` TEXT, `attachments` TEXT, `mailboxIds` TEXT, `contentLoaded` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`localAccountId`, `folderId`, `id`))",
         "fields": [
           {
             "fieldPath": "localAccountId",
@@ -139,21 +139,6 @@
             "affinity": "TEXT"
           },
           {
-            "fieldPath": "messageIdHeaders",
-            "columnName": "messageIdHeaders",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "inReplyToHeaders",
-            "columnName": "inReplyToHeaders",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "referenceHeaders",
-            "columnName": "referenceHeaders",
-            "affinity": "TEXT"
-          },
-          {
             "fieldPath": "contentLoaded",
             "columnName": "contentLoaded",
             "affinity": "INTEGER",
@@ -241,7 +226,7 @@
       },
       {
         "tableName": "messages_fts",
-        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`messageId` TEXT NOT NULL, `localAccountId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `folderId` TEXT NOT NULL, `fromName` TEXT, `fromEmail` TEXT NOT NULL, `subject` TEXT NOT NULL, `snippet` TEXT NOT NULL, `textBody` TEXT, `htmlBody` TEXT, tokenize=unicode61)",
+        "createSql": "CREATE VIRTUAL TABLE IF NOT EXISTS `${TABLE_NAME}` USING FTS4(`messageId` TEXT NOT NULL, `localAccountId` TEXT NOT NULL, `accountId` TEXT NOT NULL, `folderId` TEXT NOT NULL, `fromName` TEXT, `fromEmail` TEXT NOT NULL, `subject` TEXT NOT NULL, `snippet` TEXT NOT NULL, `textBody` TEXT, `htmlBody` TEXT, tokenize=unicode61, notindexed=`messageId`, notindexed=`localAccountId`, notindexed=`accountId`, notindexed=`folderId`)",
         "fields": [
           {
             "fieldPath": "messageId",
@@ -314,7 +299,12 @@
           "contentTable": "",
           "languageIdColumnName": "",
           "matchInfo": "FTS4",
-          "notIndexedColumns": [],
+          "notIndexedColumns": [
+            "messageId",
+            "localAccountId",
+            "accountId",
+            "folderId"
+          ],
           "prefixSizes": [],
           "preferredOrder": "ASC"
         },
@@ -467,11 +457,45 @@
             "id"
           ]
         }
+      },
+      {
+        "tableName": "sync_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`localAccountId` TEXT NOT NULL, `mailboxState` TEXT, `emailState` TEXT, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`localAccountId`))",
+        "fields": [
+          {
+            "fieldPath": "localAccountId",
+            "columnName": "localAccountId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mailboxState",
+            "columnName": "mailboxState",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "emailState",
+            "columnName": "emailState",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "localAccountId"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'd25b9a2bc69a6c628a263e1897a2f697')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8659be233422e677e9a00689465c90a7')"
     ]
   }
 }

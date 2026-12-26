@@ -568,16 +568,22 @@ fun AppNavGraph(
                                         loggedOutSession.server,
                                         loggedOutSession.email
                                     )
-                                    database.messageDao().deleteMessagesByAccount(localAccountId)
-                                    database.folderDao().deleteFoldersByAccount(localAccountId)
-                                    val removedOperations = database.pendingOperationDao().getAll().filter {
-                                        it.server == loggedOutSession.server && it.email == loggedOutSession.email
+                                    WipeEpoch.withSuspendWipeLock {
+                                        database.messageDao().deleteMessagesByAccount(localAccountId)
+                                        database.folderDao().deleteFoldersByAccount(localAccountId)
+                                        database.syncStateDao().deleteByAccount(localAccountId)
+                                        val removedOperations = database.pendingOperationDao().getAll().filter {
+                                            it.server == loggedOutSession.server && it.email == loggedOutSession.email
+                                        }
+                                        database.pendingOperationDao().deleteByAccount(
+                                            loggedOutSession.server,
+                                            loggedOutSession.email
+                                        )
+                                        com.mobilemail.data.sync.QueuedAttachmentCleanup.releaseForOperations(
+                                            application,
+                                            removedOperations
+                                        )
                                     }
-                                    database.pendingOperationDao().deleteByAccount(
-                                        loggedOutSession.server,
-                                        loggedOutSession.email
-                                    )
-                                    com.mobilemail.data.sync.QueuedAttachmentCleanup.releaseForOperations(application, removedOperations)
                                 }
                             },
                             shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled

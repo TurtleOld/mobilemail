@@ -144,7 +144,11 @@ private class FakeJmapApi(
         filter: Map<String, Any>?,
         searchText: String?,
         properties: List<String>?
-    ): Pair<EmailQueryResult, List<JmapEmail>> = error("not used")
+    ): Pair<EmailQueryResult, List<JmapEmail>> {
+        val query = queryEmails(mailboxId, accountId, position, limit, filter, searchText)
+        val emails = if (query.ids.isEmpty()) emptyList() else getEmails(query.ids, accountId, properties)
+        return query to emails
+    }
 
     override suspend fun updateEmailKeywords(
         emailId: String,

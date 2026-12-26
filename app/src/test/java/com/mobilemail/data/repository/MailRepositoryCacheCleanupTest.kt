@@ -245,7 +245,12 @@ class MailRepositoryCacheCleanupTest {
             listOf(operation(id = 1, type = "delete", payload = """{"messageId":"m2"}"""))
         )
         val api = FakeCacheJmapApi(
-            queryResult = { _, _, _ -> EmailQueryResult(ids = listOf("m1", "m2", "m3"), position = 0) }
+            queryResult = { _, _, _ -> EmailQueryResult(ids = listOf("m1", "m2", "m3"), position = 0) },
+            emails = mapOf(
+                "m1" to serverEmail("m1", dateMillis = 300),
+                "m2" to serverEmail("m2", dateMillis = 200),
+                "m3" to serverEmail("m3", dateMillis = 100)
+            )
         )
         val repository = MailRepository(
             jmapClient = api,
@@ -619,7 +624,11 @@ class MailRepositoryCacheCleanupTest {
             filter: Map<String, Any>?,
             searchText: String?,
             properties: List<String>?
-        ) = error("not used")
+        ): Pair<EmailQueryResult, List<JmapEmail>> {
+            val query = queryEmails(mailboxId, accountId, position, limit, filter, searchText)
+            val emails = if (query.ids.isEmpty()) emptyList() else getEmails(query.ids, accountId, properties)
+            return query to emails
+        }
 
         override suspend fun updateEmailKeywords(emailId: String, keywords: Map<String, Boolean>, accountId: String?) =
             error("not used")

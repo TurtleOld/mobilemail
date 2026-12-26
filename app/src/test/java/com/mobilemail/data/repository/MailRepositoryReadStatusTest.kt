@@ -249,6 +249,16 @@ class MailRepositoryReadStatusTest {
             }
         }
 
+        override suspend fun deleteMessagesByIdsAcrossFoldersChunk(messageIds: List<String>, localAccountId: String) {
+            stored.values.removeAll { it.id in messageIds && it.localAccountId == localAccountId }
+        }
+
+        override suspend fun deleteMessageOutsideFolders(messageId: String, folderIds: List<String>, localAccountId: String) {
+            stored.values.removeAll {
+                it.id == messageId && it.localAccountId == localAccountId && it.folderId !in folderIds
+            }
+        }
+
         override suspend fun deleteMessagesByAccount(localAccountId: String) {
             stored.values.removeAll { it.localAccountId == localAccountId }
         }
@@ -330,6 +340,8 @@ class MailRepositoryReadStatusTest {
             syncedAt: Long
         ) = Unit
 
+        override suspend fun resetFolderSyncStates(localAccountId: String) = Unit
+
         override suspend fun insertFolder(folder: FolderEntity) = Unit
 
         override suspend fun insertFolders(folders: List<FolderEntity>) = Unit
@@ -337,6 +349,8 @@ class MailRepositoryReadStatusTest {
         override suspend fun updateFolder(folder: FolderEntity) = Unit
 
         override suspend fun deleteFolder(folder: FolderEntity) = Unit
+
+        override suspend fun deleteFoldersByIds(folderIds: List<String>, localAccountId: String) = Unit
 
         override suspend fun deleteFoldersByAccount(localAccountId: String) = Unit
     }
