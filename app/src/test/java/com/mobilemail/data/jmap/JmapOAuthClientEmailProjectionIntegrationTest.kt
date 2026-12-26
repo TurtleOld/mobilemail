@@ -3,6 +3,7 @@ package com.mobilemail.data.jmap
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -13,7 +14,7 @@ class JmapOAuthClientEmailProjectionIntegrationTest {
 
     @Test
     fun `email get parses id and mailboxIds projection without other fields`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         server.enqueue(
@@ -42,7 +43,8 @@ class JmapOAuthClientEmailProjectionIntegrationTest {
                 accountId = "acc1",
                 tokenStoreAccess = tokenAccess,
                 metadata = metadata(server),
-                clientId = "mobilemail-test"
+                clientId = "mobilemail-test",
+                baseHttpClient = TestTls.trustedClient()
             )
 
             val emails = client.getEmails(
@@ -61,7 +63,7 @@ class JmapOAuthClientEmailProjectionIntegrationTest {
 
     private fun metadata(server: MockWebServer): OAuthServerMetadata {
         return OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,

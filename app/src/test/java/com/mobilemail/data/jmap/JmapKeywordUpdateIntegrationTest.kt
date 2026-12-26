@@ -4,6 +4,7 @@ import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.repository.MessageActionsRepository
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -75,7 +76,7 @@ class JmapKeywordUpdateIntegrationTest {
         updateResponses: Int,
         block: suspend (MockWebServer, JmapOAuthClient) -> Unit
     ) {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.start()
         server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
         repeat(updateResponses) {
@@ -105,7 +106,7 @@ class JmapKeywordUpdateIntegrationTest {
             )
         ),
         metadata = OAuthServerMetadata(
-            issuer = "test",
+            issuer = server.url("/").toString().trimEnd('/'),
             deviceAuthorizationEndpoint = server.url("/device").toString(),
             tokenEndpoint = server.url("/token").toString(),
             authorizationEndpoint = null,
@@ -116,7 +117,8 @@ class JmapKeywordUpdateIntegrationTest {
             responseTypesSupported = null,
             scopesSupported = null
         ),
-        clientId = "mobilemail-test"
+        clientId = "mobilemail-test",
+        baseHttpClient = TestTls.trustedClient()
     )
 
     private fun updateFor(request: RecordedRequest, emailId: String): JSONObject =
