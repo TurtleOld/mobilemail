@@ -46,7 +46,7 @@ class DraftSyncCoordinatorTest {
             onDraftIdChanged = { reportedIds += it }
         )
 
-        assertTrue(coordinator.save(DraftSnapshot(subject = "Тема")))
+        assertTrue(coordinator.save(DraftSnapshot(subject = "Тема")).isSuccess)
 
         assertEquals(listOf("draft-1"), savedDraftIds)
         assertEquals(listOf("draft-2"), reportedIds)
@@ -67,7 +67,7 @@ class DraftSyncCoordinatorTest {
         assertFalse(coordinator.send(snapshot).isSuccess)
         coordinator.requestSave(snapshot)
         runCurrent()
-        assertTrue(coordinator.save(snapshot))
+        assertTrue(coordinator.save(snapshot).isSuccess)
         assertEquals(0, saves)
         assertFalse(coordinator.isSaving.value)
     }
@@ -89,7 +89,7 @@ class DraftSyncCoordinatorTest {
         assertFalse(sent.isCompleted)
         advanceTimeBy(STEP_MS)
         runCurrent()
-        assertTrue(saved.await())
+        assertTrue(saved.await().isSuccess)
         assertTrue(sent.await().isSuccess)
         assertEquals("editor-id", sentDraftId)
         assertFalse(coordinator.isSaving.value)
@@ -321,6 +321,22 @@ class DraftSyncCoordinatorTest {
 
         assertEquals(Result.Success("submission-draft-1"), result)
         assertEquals("снимок уже сохранён, повторное сохранение не нужно", 1, saves.size)
+    }
+
+    @Test
+    fun `failed save returns mapped auth error instead of boolean`() = runTest {
+        val coordinator = DraftSyncCoordinator(
+            scope = backgroundScope,
+            saveDraft = { _, _ ->
+                Result.Error(com.mobilemail.data.jmap.OAuthTokenExpiredException("Сессия истекла"))
+            },
+            sendMessage = unexpectedSend
+        )
+
+        val result = coordinator.save(DraftSnapshot(subject = "Тема"))
+
+        assertTrue(result is DraftSaveResult.Failure)
+        assertTrue((result as DraftSaveResult.Failure).error is com.mobilemail.ui.common.AppError.AuthError)
     }
 
     private data class RecordedCall(val subject: String, val draftId: String?)

@@ -45,6 +45,16 @@ class AppRoutesTest {
     }
 
     @Test
+    fun `message route includes encoded source folder when provided`() {
+        val session = SavedSession("mail.example.com", "user@host.com", "acc-1")
+
+        assertEquals(
+            "message/mail.example.com/user%40host.com/acc-1/msg%2Fthread%2F42?folderId=trash%2F1",
+            AppRoutes.message(session, "msg/thread/42", "trash/1")
+        )
+    }
+
+    @Test
     fun `compose route uses default draft token`() {
         assertEquals(
             "compose/mail.example.com/user%40host.com/acc-1/-",

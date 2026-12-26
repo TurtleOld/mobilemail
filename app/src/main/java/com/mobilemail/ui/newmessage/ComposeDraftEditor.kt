@@ -49,7 +49,7 @@ class ComposeDraftEditor(
 
     // Сериализует записи: иначе автосохранение и выход могут создать два черновика.
     private val saveMutex = Mutex()
-    private var savedDraft: ComposeDraft? = null
+    private var savedDraft: ComposeDraft? = if (initialSeeded) initialDraft else null
     private var seeded = initialSeeded
     private var signatureApplied = initialSeeded
 
@@ -91,6 +91,13 @@ class ComposeDraftEditor(
         signatureApplied = true
         savedDraft = null
         _draft.value = ComposeDraft()
+    }
+
+    /** Возвращает последнюю подтверждённую сервером версию, отбрасывая несохранённые правки. */
+    fun revertToSaved(): ComposeDraft {
+        val restored = savedDraft ?: ComposeDraft()
+        _draft.value = restored
+        return restored
     }
 
     fun isDirty(): Boolean {

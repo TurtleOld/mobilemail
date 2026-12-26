@@ -39,6 +39,8 @@ interface IComposeRepository {
         draftId: String? = null
     ): Result<String>
 
+    suspend fun deleteDraft(draftId: String): Result<Unit>
+
     suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus>
 
     suspend fun uploadAttachment(

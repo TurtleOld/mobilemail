@@ -11,8 +11,10 @@ import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.paging.MailPagingSource
+import com.mobilemail.domain.model.DeleteDestination
 import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
+import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.data.repository.MessageActionsRepository
 import com.mobilemail.data.repository.MailRepository
@@ -72,7 +74,7 @@ internal fun MessagesUiState.withQueueStats(stats: OfflineQueueStats): MessagesU
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass")
+@Suppress("LargeClass", "TooManyFunctions")
 class MessagesViewModel(
     private val app: Application,
     private val server: String,
@@ -365,21 +367,20 @@ class MessagesViewModel(
         _uiState.value = _uiState.value.copy(error = null)
     }
 
+    fun handleBackgroundActionError(error: AppError) {
+        _uiState.value = _uiState.value.copy(error = error)
+    }
+
     fun clearNotification() {
         _uiState.value = _uiState.value.copy(notification = NotificationState.None)
     }
 
     fun deleteSelected() {
         val selectedIds = _uiState.value.selectedMessageIds
-        val actionsRepo = messageActionsRepository ?: return
         if (selectedIds.isEmpty()) return
-        scheduleFolderAction(
+        deleteMessages(
             messageIds = selectedIds,
-            pendingMessage = if (selectedIds.size == 1) "Письмо удалено" else "Удалено писем: ${selectedIds.size}",
-            commitAction = { messageId -> actionsRepo.deleteMessage(messageId) },
-            enqueueAction = { messageId ->
-                OfflineQueueManager.enqueueDelete(app, server, email, accountId, messageId)
-            }
+            pendingMessage = if (selectedIds.size == 1) "Письмо удалено" else "Удалено писем: ${selectedIds.size}"
         )
     }
 
@@ -440,6 +441,55 @@ class MessagesViewModel(
         moveSelectedToRole(FolderRole.SPAM)
     }
 
+    fun markSelectedNotSpam() {
+        moveSelectedToRole(FolderRole.INBOX)
+    }
+
+    fun markNotSpam(messageId: String) {
+        moveSingleToRole(messageId, FolderRole.INBOX)
+    }
+
+    fun clearCurrentFolder() {
+        val state = _uiState.value
+        val folder = state.selectedFolder ?: return
+        if (!MessageFolderPolicy.canEmptyFolder(folder.role)) return
+        val actionsRepo = messageActionsRepository ?: return
+        val mailRepo = repository ?: return
+        viewModelScope.launch {
+            val ids = mailRepo.getServerFolderMessageIds(folder.id)
+                .fold(
+                    onError = { e ->
+                        _uiState.value = _uiState.value.copy(
+                            notification = NotificationState.Snackbar(
+                                message = "Не удалось очистить папку: ${ErrorMapper.mapException(e).getUserMessage()}",
+                                duration = SnackbarDuration.Long
+                            )
+                        )
+                        return@launch
+                    },
+                    onSuccess = { it }
+                )
+            if (ids.isEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    notification = NotificationState.Snackbar(
+                        message = "Папка уже пуста",
+                        duration = SnackbarDuration.Short
+                    )
+                )
+                return@launch
+            }
+            scheduleFolderAction(
+                messageIds = ids.toSet(),
+                pendingMessage = if (ids.size == 1) "Письмо удалено" else "Удалено писем: ${ids.size}",
+                commitAction = { messageId -> actionsRepo.deleteMessage(messageId) },
+                enqueueAction = { messageId ->
+                    OfflineQueueManager.enqueueDelete(app, server, email, accountId, messageId)
+                },
+                allowUndo = false
+            )
+        }
+    }
+
     fun moveSelected(toFolderId: String) {
         val currentState = _uiState.value
         val fromFolderId = currentState.selectedFolder?.id
@@ -483,34 +533,63 @@ class MessagesViewModel(
     }
 
     fun deleteMessageWithUndo(messageId: String) {
+        deleteMessages(messageIds = setOf(messageId), pendingMessage = "Письмо удалено")
+    }
+
+    private fun deleteMessages(messageIds: Set<String>, pendingMessage: String) {
+        val state = _uiState.value
         val actionsRepo = messageActionsRepository ?: return
-        scheduleFolderAction(
-            messageIds = setOf(messageId),
-            pendingMessage = "Письмо удалено",
-            commitAction = { id -> actionsRepo.deleteMessage(id) },
-            enqueueAction = { id ->
-                OfflineQueueManager.enqueueDelete(app, server, email, accountId, id)
+        if (messageIds.isEmpty()) return
+        when (val destination = MessageFolderPolicy.deleteDestination(state.selectedFolder, state.folders)) {
+            is DeleteDestination.Unavailable -> {
+                _uiState.value = state.copy(
+                    notification = NotificationState.Snackbar(
+                        message = destination.message,
+                        duration = SnackbarDuration.Short
+                    )
+                )
             }
-        )
+            DeleteDestination.PermanentlyDelete -> {
+                scheduleFolderAction(
+                    messageIds = messageIds,
+                    pendingMessage = pendingMessage,
+                    commitAction = { id -> actionsRepo.deleteMessage(id) },
+                    enqueueAction = { id ->
+                        OfflineQueueManager.enqueueDelete(app, server, email, accountId, id)
+                    }
+                )
+            }
+            is DeleteDestination.MoveToTrash -> {
+                val sourceFolderId = state.selectedFolder?.id ?: return
+                scheduleFolderAction(
+                    messageIds = messageIds,
+                    pendingMessage = if (messageIds.size == 1) {
+                        "Письмо перемещено в Корзину"
+                    } else {
+                        "Перемещено в Корзину: ${messageIds.size}"
+                    },
+                    commitAction = { id ->
+                        actionsRepo.moveMessage(id, sourceFolderId, destination.trashFolderId)
+                    },
+                    enqueueAction = { id ->
+                        OfflineQueueManager.enqueueMove(
+                            app, server, email, accountId, id, sourceFolderId, destination.trashFolderId
+                        )
+                    }
+                )
+            }
+        }
     }
 
     private fun moveSingleToRole(messageId: String, role: FolderRole) {
+        val state = _uiState.value
         val actionsRepo = messageActionsRepository ?: return
-        val currentFolderId = _uiState.value.selectedFolder?.id ?: return
-        val targetFolder = _uiState.value.folders.firstOrNull { it.role == role }
-            ?: if (role == FolderRole.ARCHIVE) {
-                _uiState.value.folders.firstOrNull { it.role == FolderRole.TRASH }
-            } else {
-                null
-            }
+        val currentFolderId = state.selectedFolder?.id ?: return
+        val targetFolder = MessageFolderPolicy.folderWithRole(state.folders, role)
             ?: run {
-                _uiState.value = _uiState.value.copy(
+                _uiState.value = state.copy(
                     notification = NotificationState.Snackbar(
-                        message = when (role) {
-                            FolderRole.ARCHIVE -> "Папка Архив недоступна"
-                            FolderRole.SPAM -> "Папка Спам недоступна"
-                            else -> "Целевая папка недоступна"
-                        },
+                        message = MessageFolderPolicy.unavailableMessage(role),
                         duration = SnackbarDuration.Short
                     )
                 )
@@ -519,10 +598,11 @@ class MessagesViewModel(
 
         scheduleFolderAction(
             messageIds = setOf(messageId),
-            pendingMessage = if (role == FolderRole.ARCHIVE) {
-                "Письмо архивировано"
-            } else {
-                "Письмо помечено как спам"
+            pendingMessage = when (role) {
+                FolderRole.ARCHIVE -> "Письмо архивировано"
+                FolderRole.SPAM -> "Письмо помечено как спам"
+                FolderRole.INBOX -> "Письмо возвращено во Входящие"
+                else -> "Письмо перемещено"
             },
             commitAction = { id ->
                 actionsRepo.moveMessage(id, currentFolderId, targetFolder.id)
@@ -534,20 +614,12 @@ class MessagesViewModel(
     }
 
     private fun moveSelectedToRole(role: FolderRole) {
-        val targetFolder = _uiState.value.folders.firstOrNull { it.role == role }
-            ?: if (role == FolderRole.ARCHIVE) {
-                _uiState.value.folders.firstOrNull { it.role == FolderRole.TRASH }
-            } else {
-                null
-            }
+        val state = _uiState.value
+        val targetFolder = MessageFolderPolicy.folderWithRole(state.folders, role)
             ?: run {
-                _uiState.value = _uiState.value.copy(
+                _uiState.value = state.copy(
                     notification = NotificationState.Snackbar(
-                        message = when (role) {
-                            FolderRole.ARCHIVE -> "Папка Архив недоступна"
-                            FolderRole.SPAM -> "Папка Спам недоступна"
-                            else -> "Целевая папка недоступна"
-                        },
+                        message = MessageFolderPolicy.unavailableMessage(role),
                         duration = SnackbarDuration.Short
                     )
                 )
@@ -577,7 +649,6 @@ class MessagesViewModel(
 
         val currentState = _uiState.value
         val removedMessages = currentState.messages.filter { it.id in messageIds }
-        if (removedMessages.isEmpty()) return
         val removedUnreadCount = removedMessages.count { it.flags.unread }
         val updatedSelectedFolder = currentState.selectedFolder?.copy(
             unreadCount = maxOf(0, currentState.selectedFolder.unreadCount - removedUnreadCount)

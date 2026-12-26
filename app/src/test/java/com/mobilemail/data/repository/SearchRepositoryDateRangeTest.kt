@@ -106,8 +106,8 @@ class SearchRepositoryDateRangeTest {
 
         val refreshedLoad = SearchPagingSource(repository, query).load(
             PagingSource.LoadParams.Refresh(key = null, loadSize = 50, placeholdersEnabled = false)
-        ) as PagingSource.LoadResult.Page
-        assertTrue(refreshedLoad.data.isEmpty())
+        )
+        assertTrue(refreshedLoad is PagingSource.LoadResult.Error)
     }
 
     @Test

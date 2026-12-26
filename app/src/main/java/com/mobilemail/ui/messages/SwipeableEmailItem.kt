@@ -58,6 +58,9 @@ fun SwipeableEmailItem(
     onLongClick: (() -> Unit)? = null,
     swipeRightAction: SwipeAction = SwipeAction.ARCHIVE,
     swipeLeftAction: SwipeAction = SwipeAction.DELETE,
+    isSelected: Boolean = false,
+    isActive: Boolean = false,
+    swipeEnabled: Boolean = true,
 ) {
     fun dispatchAction(action: SwipeAction) = when (action) {
         SwipeAction.ARCHIVE   -> onArchive()
@@ -66,8 +69,8 @@ fun SwipeableEmailItem(
         SwipeAction.NONE      -> Unit
     }
 
-    val enableRight = swipeRightAction != SwipeAction.NONE
-    val enableLeft  = swipeLeftAction  != SwipeAction.NONE
+    val enableRight = swipeEnabled && swipeRightAction != SwipeAction.NONE
+    val enableLeft  = swipeEnabled && swipeLeftAction  != SwipeAction.NONE
 
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -113,6 +116,8 @@ fun SwipeableEmailItem(
             message = message,
             onClick = onClick,
             onLongClick = onLongClick,
+            isSelected = isSelected,
+            isActive = isActive,
         )
     }
 }

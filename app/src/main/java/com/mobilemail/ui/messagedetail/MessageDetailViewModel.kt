@@ -8,9 +8,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.local.database.AppDatabase
+import com.mobilemail.domain.model.DeleteDestination
 import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
+import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.data.repository.AttachmentRepository
 import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
@@ -27,7 +29,11 @@ import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.util.LogRedactor
 import com.mobilemail.domain.common.fold
 import com.mobilemail.util.FileManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,18 +50,25 @@ data class AttachmentProgress(
 data class MessageDetailUiState(
     val message: MessageDetail? = null,
     val folders: List<Folder> = emptyList(),
+    val sourceFolderId: String? = null,
     val isLoading: Boolean = false,
     val attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
 
-@Suppress("LargeClass")
+private object MessageActionScope {
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
+
+@Suppress("LargeClass", "TooManyFunctions")
 class MessageDetailViewModel(
     application: Application,
     private val session: SavedSession,
     private val messageId: String,
     private val database: AppDatabase? = null,
+    private val actionScope: CoroutineScope = MessageActionScope.scope,
+    private val sourceFolderId: String? = null,
     private val onOpenOutbox: () -> Unit = {}
 ) : AndroidViewModel(application) {
 
@@ -72,10 +85,11 @@ class MessageDetailViewModel(
         val job: Job,
         val commit: suspend () -> com.mobilemail.domain.common.Result<Boolean>,
         val onCommitted: () -> Unit,
-        val onQueued: suspend () -> Unit
+        val onQueued: suspend () -> Unit,
+        val onFinished: (() -> Unit)? = null
     )
 
-    private val _uiState = MutableStateFlow(MessageDetailUiState())
+    private val _uiState = MutableStateFlow(MessageDetailUiState(sourceFolderId = sourceFolderId))
     val uiState: StateFlow<MessageDetailUiState> = _uiState
     private val app: Application = getApplication()
     private val tokenStore by lazy { TokenStore(app) }
@@ -84,8 +98,11 @@ class MessageDetailViewModel(
     val accountKey: String = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
 
     private var onReadStatusChangedCallback: ((String, Boolean) -> Unit)? = null
+    private var onActionErrorCallback: ((AppError) -> Unit)? = null
     private var pendingDetailAction: PendingDetailAction? = null
     private var pendingReadStatusUpdate: PendingReadStatusUpdate? = null
+    @Volatile
+    private var isCleared = false
 
     init {
         Log.d("MessageDetailViewModel", "Инициализация: messageId=$messageId, accountId=${session.accountId}")
@@ -140,6 +157,10 @@ class MessageDetailViewModel(
                 pendingReadStatusUpdate = null
             }
         }
+    }
+
+    fun setOnActionError(callback: ((AppError) -> Unit)?) {
+        onActionErrorCallback = callback
     }
 
     private fun loadFolders() {
@@ -269,44 +290,76 @@ class MessageDetailViewModel(
     }
 
     fun deleteMessage(onSuccess: () -> Unit, onMessageDeleted: ((String) -> Unit)? = null) {
-        _uiState.value.message ?: return
-        viewModelScope.launch {
-            var navigated = false
-            val deleteRequest = launch {
-                (messageActionsRepository ?: return@launch).deleteMessage(messageId).fold(
-                    onError = { e ->
-                        if (OfflineQueueManager.shouldQueue(e)) {
-                            OfflineQueueManager.enqueueDelete(app, session.server, session.email, session.accountId, messageId)
-                            if (!navigated) {
-                                navigated = true
-                                onMessageDeleted?.invoke(messageId)
-                                onSuccess()
-                            }
-                        } else if (!navigated) {
-                            _uiState.value = _uiState.value.copy(
-                                notification = NotificationState.Snackbar(
-                                    message = "Не удалось удалить письмо: ${ErrorMapper.mapException(e).getUserMessage()}",
-                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                                )
-                            )
-                        }
-                    },
-                    onSuccess = {
-                        if (!navigated) {
-                            navigated = true
-                            onMessageDeleted?.invoke(messageId)
-                            onSuccess()
-                        }
-                    }
+        val current = _uiState.value
+        val message = current.message ?: return
+        val actionsRepo = messageActionsRepository ?: return
+        val destination = MessageFolderPolicy.deleteDestinationForView(
+            sourceFolderId = sourceFolderId,
+            folders = current.folders,
+            messageMailboxIds = message.mailboxIds
+        )
+        when (destination) {
+            is DeleteDestination.Unavailable -> {
+                _uiState.value = current.copy(
+                    notification = NotificationState.Snackbar(
+                        message = destination.message,
+                        duration = com.mobilemail.ui.common.SnackbarDuration.Short
+                    )
                 )
             }
-
-            // Не блокируем экран детали, если сеть отвечает медленно.
-            delay(400)
-            if (!navigated && deleteRequest.isActive) {
-                navigated = true
-                onMessageDeleted?.invoke(messageId)
-                onSuccess()
+            DeleteDestination.PermanentlyDelete -> {
+                scheduleDeferredAction(
+                    pendingMessage = "Письмо удалено",
+                    commitAction = { actionsRepo.deleteMessage(messageId) },
+                    onCommitted = { onMessageDeleted?.invoke(messageId) },
+                    onQueued = {
+                        OfflineQueueManager.enqueueDelete(
+                            app, session.server, session.email, session.accountId, messageId
+                        )
+                    },
+                    onFinished = onSuccess,
+                    allowUndo = false,
+                    delayMillis = 0L
+                )
+            }
+            is DeleteDestination.MoveToTrash -> {
+                val fromFolderId = sourceFolderId
+                    ?.takeIf { id ->
+                        id in message.mailboxIds &&
+                            id != destination.trashFolderId &&
+                            current.folders.any { it.id == id }
+                    }
+                    ?: message.mailboxIds.firstOrNull { mailboxId ->
+                        mailboxId != destination.trashFolderId &&
+                            current.folders.firstOrNull { it.id == mailboxId }
+                                ?.role
+                                ?.let { !MessageFolderPolicy.isTrashOrSpam(it) } == true
+                    }
+                    ?: current.folders.firstOrNull { it.role == FolderRole.INBOX }?.id
+                    ?: message.mailboxIds.firstOrNull { it != destination.trashFolderId }
+                    ?: run {
+                        _uiState.value = current.copy(
+                            notification = NotificationState.Snackbar(
+                                message = "Не удалось определить исходную папку",
+                                duration = com.mobilemail.ui.common.SnackbarDuration.Short
+                            )
+                        )
+                        return
+                    }
+                scheduleDeferredAction(
+                    pendingMessage = "Письмо перемещено в Корзину",
+                    commitAction = {
+                        actionsRepo.moveMessage(messageId, fromFolderId, destination.trashFolderId)
+                    },
+                    onCommitted = { onMessageDeleted?.invoke(messageId) },
+                    onQueued = {
+                        OfflineQueueManager.enqueueMove(
+                            app, session.server, session.email, session.accountId,
+                            messageId, fromFolderId, destination.trashFolderId
+                        )
+                    },
+                    onFinished = onSuccess
+                )
             }
         }
     }
@@ -445,14 +498,22 @@ class MessageDetailViewModel(
         moveMessageToRole(FolderRole.SPAM, onSuccess, onMessageRemoved)
     }
 
+    fun markNotSpam(onSuccess: () -> Unit, onMessageRemoved: ((String) -> Unit)? = null) {
+        moveMessageToRole(FolderRole.INBOX, onSuccess, onMessageRemoved)
+    }
+
     fun moveMessage(
         toFolderId: String,
         onSuccess: () -> Unit,
         onMessageRemoved: ((String) -> Unit)? = null
     ) {
         val currentMessage = _uiState.value.message ?: return
-        val sourceFolderId = currentMessage.mailboxIds.firstOrNull()
-            ?: _uiState.value.folders.firstOrNull { it.role == FolderRole.INBOX }?.id
+        val folders = _uiState.value.folders
+        val fromFolderId = sourceFolderId
+            ?.takeIf { id -> id != toFolderId && folders.any { it.id == id } }
+            ?: currentMessage.mailboxIds.firstOrNull { it != toFolderId }
+            ?: currentMessage.mailboxIds.firstOrNull()
+            ?: folders.firstOrNull { it.role == FolderRole.INBOX }?.id
             ?: run {
                 _uiState.value = _uiState.value.copy(
                     notification = NotificationState.Snackbar(
@@ -463,7 +524,7 @@ class MessageDetailViewModel(
                 return
             }
 
-        if (sourceFolderId == toFolderId) {
+        if (fromFolderId == toFolderId) {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
                     message = "Письмо уже находится в выбранной папке",
@@ -473,21 +534,19 @@ class MessageDetailViewModel(
             return
         }
 
-        val destinationFolder = _uiState.value.folders.firstOrNull { it.id == toFolderId }
+        val destinationFolder = folders.firstOrNull { it.id == toFolderId }
         val actionsRepo = messageActionsRepository ?: return
         scheduleDeferredAction(
             pendingMessage = "Письмо перемещается в ${destinationFolder?.name ?: "другую папку"}",
-            commitAction = { actionsRepo.moveMessage(messageId, sourceFolderId, toFolderId) },
-            onCommitted = {
-                onMessageRemoved?.invoke(messageId)
-                onSuccess()
-            },
+            commitAction = { actionsRepo.moveMessage(messageId, fromFolderId, toFolderId) },
+            onCommitted = { onMessageRemoved?.invoke(messageId) },
             onQueued = {
                 OfflineQueueManager.enqueueMove(
                     app, session.server, session.email, session.accountId,
-                    messageId, sourceFolderId, toFolderId
+                    messageId, fromFolderId, toFolderId
                 )
-            }
+            },
+            onFinished = onSuccess
         )
     }
 
@@ -496,15 +555,11 @@ class MessageDetailViewModel(
         onSuccess: () -> Unit,
         onMessageRemoved: ((String) -> Unit)? = null
     ) {
-        val destination = _uiState.value.folders.firstOrNull { it.role == role }
+        val destination = MessageFolderPolicy.folderWithRole(_uiState.value.folders, role)
         if (destination == null) {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
-                    message = when (role) {
-                        FolderRole.ARCHIVE -> "Папка Архив недоступна"
-                        FolderRole.SPAM -> "Папка Спам недоступна"
-                        else -> "Целевая папка недоступна"
-                    },
+                    message = MessageFolderPolicy.unavailableMessage(role),
                     duration = com.mobilemail.ui.common.SnackbarDuration.Short
                 )
             )
@@ -525,20 +580,26 @@ class MessageDetailViewModel(
         pendingMessage: String,
         commitAction: suspend () -> com.mobilemail.domain.common.Result<Boolean>,
         onCommitted: () -> Unit,
-        onQueued: suspend () -> Unit
+        onQueued: suspend () -> Unit,
+        onFinished: (() -> Unit)? = null,
+        allowUndo: Boolean = true,
+        delayMillis: Long = 5000L
     ) {
         val existingAction = pendingDetailAction
         if (existingAction != null) {
-            viewModelScope.launch {
+            actionScope.launch {
                 finalizePendingDetailAction(existingAction)
-                scheduleDeferredAction(pendingMessage, commitAction, onCommitted, onQueued)
+                scheduleDeferredAction(
+                    pendingMessage, commitAction, onCommitted, onQueued,
+                    onFinished, allowUndo, delayMillis
+                )
             }
             return
         }
 
         val actionId = UUID.randomUUID().toString()
-        val job = viewModelScope.launch {
-            delay(5000)
+        val job = actionScope.launch(start = CoroutineStart.LAZY) {
+            if (delayMillis > 0) delay(delayMillis)
             pendingDetailAction?.takeIf { it.id == actionId }?.let { finalizePendingDetailAction(it) }
         }
 
@@ -547,48 +608,71 @@ class MessageDetailViewModel(
             job = job,
             commit = commitAction,
             onCommitted = onCommitted,
-            onQueued = onQueued
+            onQueued = onQueued,
+            onFinished = onFinished
         )
         _uiState.value = _uiState.value.copy(
-            notification = NotificationState.Snackbar(
-                message = pendingMessage,
-                actionLabel = "Отменить",
-                onAction = { undoPendingDetailAction(actionId) },
-                duration = com.mobilemail.ui.common.SnackbarDuration.Long
-            )
+            notification = if (allowUndo && delayMillis > 0) {
+                NotificationState.Snackbar(
+                    message = pendingMessage,
+                    actionLabel = "Отменить",
+                    onAction = { undoPendingDetailAction(actionId) },
+                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                )
+            } else {
+                NotificationState.Snackbar(
+                    message = pendingMessage,
+                    duration = com.mobilemail.ui.common.SnackbarDuration.Short
+                )
+            }
         )
+        job.start()
     }
 
     private suspend fun finalizePendingDetailAction(action: PendingDetailAction) {
-        pendingDetailAction = null
+        if (pendingDetailAction?.id == action.id) pendingDetailAction = null
         action.commit().fold(
             onError = { e ->
                 if (OfflineQueueManager.shouldQueue(e)) {
-                    viewModelScope.launch {
-                        action.onQueued()
+                    val queued = runCatching { action.onQueued() }
+                    if (queued.isFailure) {
+                        deliverActionError(requireNotNull(queued.exceptionOrNull()))
+                    } else {
+                        if (!isCleared) {
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Нет сети. Действие поставлено в очередь и будет повторено автоматически.",
+                                    actionLabel = "Очередь",
+                                    onAction = onOpenOutbox,
+                                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                                )
+                            )
+                        }
+                        action.onCommitted()
+                        if (!isCleared) action.onFinished?.invoke()
                     }
-                    _uiState.value = _uiState.value.copy(
-                        notification = NotificationState.Snackbar(
-                            message = "Нет сети. Действие поставлено в очередь и будет повторено автоматически.",
-                            actionLabel = "Очередь",
-                            onAction = onOpenOutbox,
-                            duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                        )
-                    )
-                    action.onCommitted()
                 } else {
-                    _uiState.value = _uiState.value.copy(
-                        notification = NotificationState.Snackbar(
-                            message = "Не удалось синхронизировать изменения: ${ErrorMapper.mapException(e).getUserMessage()}",
-                            duration = com.mobilemail.ui.common.SnackbarDuration.Long
-                        )
-                    )
+                    deliverActionError(e)
                 }
             },
             onSuccess = {
                 action.onCommitted()
+                if (!isCleared) action.onFinished?.invoke()
             }
         )
+    }
+
+    private fun deliverActionError(error: Throwable) {
+        val mapped = ErrorMapper.mapException(error)
+        if (!isCleared) {
+            _uiState.value = _uiState.value.copy(
+                notification = NotificationState.Snackbar(
+                    message = "Не удалось синхронизировать изменения: ${mapped.getUserMessage()}",
+                    duration = com.mobilemail.ui.common.SnackbarDuration.Long
+                )
+            )
+        }
+        onActionErrorCallback?.invoke(mapped)
     }
 
     private fun undoPendingDetailAction(actionId: String) {
@@ -601,6 +685,17 @@ class MessageDetailViewModel(
                 duration = com.mobilemail.ui.common.SnackbarDuration.Short
             )
         )
+    }
+
+    override fun onCleared() {
+        isCleared = true
+        val action = pendingDetailAction
+        if (action != null) {
+            pendingDetailAction = null
+            action.job.cancel()
+            actionScope.launch { finalizePendingDetailAction(action) }
+        }
+        super.onCleared()
     }
 
     fun openAttachment(

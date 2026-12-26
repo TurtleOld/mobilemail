@@ -87,6 +87,14 @@ class ComposeRepository(
         )
     }
 
+    override suspend fun deleteDraft(draftId: String): Result<Unit> = runCatchingSuspend {
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+        check(jmapClient.deleteEmail(draftId, accountId)) { "Не удалось удалить черновик" }
+    }
+
     override suspend fun getEmailSubmissionStatus(
         submissionId: String
     ): Result<DomainEmailSubmissionStatus> = runCatchingSuspend {
