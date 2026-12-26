@@ -279,6 +279,9 @@ fun MessagesScreen(
                 closeDrawerOnMobile()
                 onSettingsClick()
             },
+            onCreateFolder = { name, parentId -> viewModel.createFolder(name, parentId) },
+            onRenameFolder = { folder, name -> viewModel.renameFolder(folder, name) },
+            onDeleteFolder = { folder -> viewModel.deleteFolder(folder) },
         )
     }
 

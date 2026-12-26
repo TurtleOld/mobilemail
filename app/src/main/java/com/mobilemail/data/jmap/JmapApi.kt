@@ -2,6 +2,7 @@ package com.mobilemail.data.jmap
 
 import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.JmapEmail
+import com.mobilemail.data.model.JmapIdentity
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.JmapThread
@@ -30,6 +31,23 @@ interface JmapApi {
         accountId: String? = null,
         maxChanges: Int? = null
     ): JmapChangesResult = JmapChangesResult.CannotCalculateChanges
+
+    suspend fun createMailbox(
+        name: String,
+        parentId: String? = null,
+        accountId: String? = null
+    ): String = error("Mailbox/set не поддерживается")
+
+    suspend fun updateMailbox(
+        mailboxId: String,
+        name: String,
+        accountId: String? = null
+    ): Boolean = error("Mailbox/set не поддерживается")
+
+    suspend fun deleteMailbox(mailboxId: String, accountId: String? = null): Boolean =
+        error("Mailbox/set не поддерживается")
+
+    suspend fun getIdentities(accountId: String? = null): List<JmapIdentity> = emptyList()
 
     suspend fun getEmailChanges(
         sinceState: String,
@@ -204,7 +222,9 @@ interface JmapApi {
         cc: List<String> = emptyList(),
         bcc: List<String> = emptyList(),
         inReplyTo: List<String> = emptyList(),
-        references: List<String> = emptyList()
+        references: List<String> = emptyList(),
+        identityId: String? = null,
+        replyTo: List<String> = emptyList()
     ): JmapSendResult = JmapSendResult(
         submissionId = sendEmail(
             from = from,

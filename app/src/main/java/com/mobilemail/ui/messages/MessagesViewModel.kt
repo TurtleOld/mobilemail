@@ -214,6 +214,57 @@ class MessagesViewModel(
         }
     }
 
+    fun createFolder(name: String, parentId: String? = null) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.createFolder(name, parentId).fold(
+                onError = ::showFolderActionError,
+                onSuccess = ::applyFoldersAfterChange
+            )
+        }
+    }
+
+    fun renameFolder(folder: Folder, newName: String) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.renameFolder(folder, newName).fold(
+                onError = ::showFolderActionError,
+                onSuccess = ::applyFoldersAfterChange
+            )
+        }
+    }
+
+    fun deleteFolder(folder: Folder) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.deleteFolder(folder).fold(
+                onError = ::showFolderActionError,
+                onSuccess = ::applyFoldersAfterChange
+            )
+        }
+    }
+
+    private fun applyFoldersAfterChange(folders: List<Folder>) {
+        val current = _uiState.value
+        val selectedId = current.selectedFolder?.id
+        val selected = folders.firstOrNull { it.id == selectedId }
+            ?: folders.firstOrNull { it.role == FolderRole.INBOX }
+            ?: folders.firstOrNull()
+        _uiState.value = current.copy(folders = folders, selectedFolder = selected)
+        if (selected != null && selected.id != selectedId) {
+            selectFolder(selected)
+        }
+    }
+
+    private fun showFolderActionError(error: Throwable) {
+        _uiState.value = _uiState.value.copy(
+            notification = NotificationState.Snackbar(
+                message = ErrorMapper.mapException(error).getUserMessage(),
+                duration = SnackbarDuration.Long
+            )
+        )
+    }
+
     fun selectFolder(folder: Folder) {
         _uiState.value = _uiState.value.copy(
             selectedFolder = folder,

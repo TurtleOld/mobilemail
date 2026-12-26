@@ -38,6 +38,9 @@ internal object OfflineQueueSendExecutor {
         val bcc = json.optJSONArray("bcc").orEmptyToStringList()
         val inReplyTo = json.optJSONArray("inReplyTo").orEmptyToStringList()
         val references = json.optJSONArray("references").orEmptyToStringList()
+        val from = json.optString("from").takeIf { it.isNotBlank() && it != "null" } ?: fromEmail
+        val identityId = json.optString("identityId").takeIf { it.isNotBlank() && it != "null" }
+        val replyTo = json.optJSONArray("replyTo").orEmptyToStringList()
         val sourceAttachments = attachments(payload)
         val jsonAttachments = json.optJSONArray("attachments")
         val attachments = sourceAttachments.mapIndexed { index, attachment ->
@@ -62,7 +65,7 @@ internal object OfflineQueueSendExecutor {
             }
         }
         return repository.sendMessageWithResult(
-            from = fromEmail,
+            from = from,
             to = to,
             subject = json.optString("subject"),
             body = json.optString("body"),
@@ -72,7 +75,9 @@ internal object OfflineQueueSendExecutor {
             cc = cc,
             bcc = bcc,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            identityId = identityId,
+            replyTo = replyTo
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->

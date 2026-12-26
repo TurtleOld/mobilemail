@@ -6,6 +6,7 @@ import com.mobilemail.data.model.EmailAddress as DataEmailAddress
 import com.mobilemail.data.model.EmailSubmissionStatus as DataEmailSubmissionStatus
 import com.mobilemail.data.model.Folder as DataFolder
 import com.mobilemail.data.model.FolderRole as DataFolderRole
+import com.mobilemail.data.model.JmapIdentity as DataJmapIdentity
 import com.mobilemail.data.model.InlineResource as DataInlineResource
 import com.mobilemail.data.model.MessageBody as DataMessageBody
 import com.mobilemail.data.model.MessageDetail as DataMessageDetail
@@ -18,7 +19,15 @@ fun DataFolder.toDomain() = Folder(
     id = id,
     name = name,
     role = role.toDomain(),
-    unreadCount = unreadCount
+    unreadCount = unreadCount,
+    parentId = parentId
+)
+
+fun DataJmapIdentity.toDomain() = Identity(
+    id = id,
+    name = name,
+    email = email,
+    replyTo = replyTo
 )
 
 fun DataFolderRole.toDomain() = when (this) {

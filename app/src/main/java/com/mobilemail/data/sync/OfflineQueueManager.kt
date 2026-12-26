@@ -32,7 +32,10 @@ data class SendParams(
     val cc: List<String> = emptyList(),
     val bcc: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val from: String? = null,
+    val identityId: String? = null,
+    val replyTo: List<String> = emptyList()
 )
 
 data class OfflineQueueSummary(
@@ -100,33 +103,36 @@ object OfflineQueueManager {
             server = server,
             email = email,
             accountId = accountId,
-            payload = JSONObject().apply {
-                put("to", JSONArray().apply { params.to.forEach { put(it) } })
-                put("cc", JSONArray().apply { params.cc.forEach { put(it) } })
-                put("bcc", JSONArray().apply { params.bcc.forEach { put(it) } })
-                put("inReplyTo", JSONArray().apply { params.inReplyTo.forEach { put(it) } })
-                put("references", JSONArray().apply { params.references.forEach { put(it) } })
-                put("subject", params.subject)
-                put("body", params.body)
-                put("draftId", params.draftId)
-                put("attachments", JSONArray().apply {
-                    params.attachments.forEach { attachment ->
-                        put(
-                            JSONObject().apply {
-                                put("id", attachment.id)
-                                put("filename", attachment.filename)
-                                put("mime", attachment.mime)
-                                put("size", attachment.size)
-                                put("localFilePath", attachment.localFilePath)
-                                put("isUploaded", attachment.isUploaded)
-                            }
-                        )
-                    }
-                })
-            }.toString(),
+            payload = buildSendPayload(params),
             status = if (outcomeUnknown) STATUS_UNKNOWN_OUTCOME else STATUS_PENDING
         )
         OfflineQueueWorker.scheduleContinuation(application)
+    }
+
+    private fun buildSendPayload(params: SendParams): String = JSONObject().apply {
+        put("to", params.to.toJsonArray())
+        put("cc", params.cc.toJsonArray())
+        put("bcc", params.bcc.toJsonArray())
+        put("inReplyTo", params.inReplyTo.toJsonArray())
+        put("references", params.references.toJsonArray())
+        put("subject", params.subject)
+        put("body", params.body)
+        put("draftId", params.draftId)
+        put("attachments", JSONArray().apply { params.attachments.forEach { put(it.toPayloadJson()) } })
+        params.from?.takeIf { it.isNotBlank() }?.let { put("from", it) }
+        params.identityId?.takeIf { it.isNotBlank() }?.let { put("identityId", it) }
+        if (params.replyTo.isNotEmpty()) put("replyTo", params.replyTo.toJsonArray())
+    }.toString()
+
+    private fun List<String>.toJsonArray(): JSONArray = JSONArray().apply { forEach { put(it) } }
+
+    private fun Attachment.toPayloadJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("filename", filename)
+        put("mime", mime)
+        put("size", size)
+        put("localFilePath", localFilePath)
+        put("isUploaded", isUploaded)
     }
 
     @Suppress("LongParameterList")
@@ -144,7 +150,10 @@ object OfflineQueueManager {
         cc: List<String> = emptyList(),
         bcc: List<String> = emptyList(),
         inReplyTo: List<String> = emptyList(),
-        references: List<String> = emptyList()
+        references: List<String> = emptyList(),
+        from: String? = null,
+        identityId: String? = null,
+        replyTo: List<String> = emptyList()
     ) = enqueueSend(
         application = application,
         server = server,
@@ -159,7 +168,10 @@ object OfflineQueueManager {
             cc = cc,
             bcc = bcc,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            from = from,
+            identityId = identityId,
+            replyTo = replyTo
         ),
         outcomeUnknown = outcomeUnknown
     )
