@@ -44,6 +44,9 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
     private fun signatureKey(server: String, email: String) =
         stringPreferencesKey("signature_${server}_$email")
 
+    private fun identitySignatureKey(server: String, email: String, identityId: String) =
+        stringPreferencesKey("signature_${server}_${email}_identity_$identityId")
+
     val serverUrl: Flow<String?> = dataStore.data.map { preferences ->
         preferences[SERVER_URL_KEY]?.let { it.normalizeServerUrl() }?.takeIf { it.isNotBlank() }
     }
@@ -287,14 +290,30 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         preferences[signatureKey(server, email)]
     }
 
-    suspend fun saveSignature(server: String, email: String, signature: String) {
+    suspend fun saveSignature(
+        server: String,
+        email: String,
+        signature: String,
+        identityId: String? = null
+    ) {
         dataStore.edit { preferences ->
-            preferences[signatureKey(server, email)] = signature
+            if (identityId.isNullOrBlank()) {
+                preferences[signatureKey(server, email)] = signature
+            } else {
+                preferences[identitySignatureKey(server, email, identityId)] = signature
+            }
         }
     }
 
-    suspend fun getSignature(server: String, email: String): String? {
-        return dataStore.data.first()[signatureKey(server, email)]
+    suspend fun getSignature(
+        server: String,
+        email: String,
+        identityId: String? = null
+    ): String? {
+        val preferences = dataStore.data.first()
+        val accountSignature = preferences[signatureKey(server, email)]
+        if (identityId.isNullOrBlank()) return accountSignature
+        return preferences[identitySignatureKey(server, email, identityId)] ?: accountSignature
     }
 
     suspend fun saveOAuthMetadata(

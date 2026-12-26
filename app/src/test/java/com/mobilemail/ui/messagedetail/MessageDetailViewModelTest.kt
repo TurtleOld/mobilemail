@@ -443,7 +443,9 @@ class MessageDetailViewModelTest {
             cc: List<String>,
             bcc: List<String>,
             inReplyTo: List<String>,
-            references: List<String>
+            references: List<String>,
+            identityId: String?,
+            replyTo: List<String>
         ): Result<String> {
             sent += Sent(from, to, subject, body, inReplyTo, references)
             return Result.Success("submission-1")

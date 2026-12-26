@@ -5,6 +5,7 @@ import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.model.Attachment
 import com.mobilemail.data.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.Identity
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.model.toData
@@ -29,11 +30,13 @@ class ComposeRepository(
         cc: List<String>,
         bcc: List<String>,
         inReplyTo: List<String>,
-        references: List<String>
+        references: List<String>,
+        identityId: String?,
+        replyTo: List<String>
     ): Result<String> = when (
         val result = sendMessageWithResult(
             from, to, subject, body, attachments, draftId, onBeforeSubmission,
-            cc, bcc, inReplyTo, references
+            cc, bcc, inReplyTo, references, identityId, replyTo
         )
     ) {
         is Result.Success -> Result.Success(result.data.submissionId)
@@ -52,7 +55,9 @@ class ComposeRepository(
         cc: List<String>,
         bcc: List<String>,
         inReplyTo: List<String>,
-        references: List<String>
+        references: List<String>,
+        identityId: String?,
+        replyTo: List<String>
     ): Result<SendMessageResult> = runCatchingSuspend {
         val session = jmapClient.getSession()
         val accountId = session.primaryAccounts?.mail
@@ -73,7 +78,9 @@ class ComposeRepository(
             cc = cc,
             bcc = bcc,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            identityId = identityId,
+            replyTo = replyTo
         )
         SendMessageResult(
             submissionId = sendResult.submissionId,
@@ -112,6 +119,14 @@ class ComposeRepository(
             inReplyTo = inReplyTo,
             references = references
         )
+    }
+
+    override suspend fun getIdentities(): Result<List<Identity>> = runCatchingSuspend {
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+        jmapClient.getIdentities(accountId).map { it.toDomain() }
     }
 
     override suspend fun loadDraft(draftId: String): Result<MessageDetail> = runCatchingSuspend {

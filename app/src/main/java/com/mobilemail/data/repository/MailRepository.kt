@@ -36,6 +36,7 @@ import com.mobilemail.data.repository.Mappers.toMessageListItem as entityToMessa
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.repository.IMailRepository
 import com.mobilemail.domain.model.Folder as DomainFolder
+import com.mobilemail.domain.model.FolderRole as DomainFolderRole
 import com.mobilemail.domain.model.MessageDetail as DomainMessageDetail
 import com.mobilemail.domain.model.MessageListItem as DomainMessageListItem
 
@@ -1105,6 +1106,114 @@ class MailRepository(
         if (staleIds.isNotEmpty()) {
             dao.deleteMessagesByIds(staleIds, folderId, localAccountId)
         }
+    }
+
+    suspend fun createFolder(
+        name: String,
+        parentId: String? = null
+    ): Result<List<DomainFolder>> = runCatchingSuspend {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "Название папки не может быть пустым" }
+        val mutex = syncMutexFor(localAccountId)
+        val block: suspend () -> List<DomainFolder> = { createFolderOnServer(trimmed, parentId) }
+        if (mutex != null) mutex.withLock { block() } else block()
+    }
+
+    private suspend fun createFolderOnServer(
+        name: String,
+        parentId: String?
+    ): List<DomainFolder> {
+        val accountId = resolveAccountId()
+        val createdId = client.createMailbox(name, parentId, accountId)
+        val accountKey = localAccountId
+        val dao = folderDao
+        if (accountKey != null && dao != null) {
+            dao.insertFolder(
+                FolderEntity(
+                    localAccountId = accountKey,
+                    id = createdId,
+                    accountId = accountId,
+                    name = name,
+                    role = FolderRole.CUSTOM,
+                    unreadCount = 0,
+                    queryState = null,
+                    syncedAt = System.currentTimeMillis(),
+                    parentId = parentId
+                )
+            )
+        }
+        return currentFolders(
+            fallback = Folder(id = createdId, name = name, role = FolderRole.CUSTOM, parentId = parentId)
+        )
+    }
+
+    suspend fun renameFolder(
+        folder: DomainFolder,
+        newName: String
+    ): Result<List<DomainFolder>> = runCatchingSuspend {
+        require(folder.role == DomainFolderRole.CUSTOM) { "Системную папку нельзя переименовать" }
+        val trimmed = newName.trim()
+        require(trimmed.isNotEmpty()) { "Название папки не может быть пустым" }
+        val mutex = syncMutexFor(localAccountId)
+        val block: suspend () -> List<DomainFolder> = { renameFolderOnServer(folder, trimmed) }
+        if (mutex != null) mutex.withLock { block() } else block()
+    }
+
+    private suspend fun renameFolderOnServer(
+        folder: DomainFolder,
+        name: String
+    ): List<DomainFolder> {
+        val accountId = resolveAccountId()
+        client.updateMailbox(folder.id, name, accountId)
+        val accountKey = localAccountId
+        val dao = folderDao
+        if (accountKey != null && dao != null) {
+            val existing = dao.getFolderById(folder.id, accountKey)
+            val updated = existing?.copy(name = name) ?: FolderEntity(
+                localAccountId = accountKey,
+                id = folder.id,
+                accountId = accountId,
+                name = name,
+                role = FolderRole.CUSTOM,
+                unreadCount = folder.unreadCount,
+                queryState = null,
+                syncedAt = System.currentTimeMillis(),
+                parentId = folder.parentId
+            )
+            dao.insertFolder(updated)
+        }
+        return currentFolders(
+            fallback = Folder(
+                id = folder.id,
+                name = name,
+                role = FolderRole.CUSTOM,
+                unreadCount = folder.unreadCount,
+                parentId = folder.parentId
+            )
+        )
+    }
+
+    suspend fun deleteFolder(folder: DomainFolder): Result<List<DomainFolder>> = runCatchingSuspend {
+        require(folder.role == DomainFolderRole.CUSTOM) { "Системную папку нельзя удалить" }
+        val mutex = syncMutexFor(localAccountId)
+        val block: suspend () -> List<DomainFolder> = { deleteFolderOnServer(folder) }
+        if (mutex != null) mutex.withLock { block() } else block()
+    }
+
+    private suspend fun deleteFolderOnServer(folder: DomainFolder): List<DomainFolder> {
+        val accountId = resolveAccountId()
+        client.deleteMailbox(folder.id, accountId)
+        val accountKey = localAccountId
+        val dao = folderDao
+        if (accountKey != null && dao != null) {
+            dao.deleteFoldersByIds(listOf(folder.id), accountKey)
+        }
+        return currentFolders()
+    }
+
+    private suspend fun currentFolders(fallback: Folder? = null): List<DomainFolder> {
+        val cached = loadCachedFolders()
+        return (cached ?: listOfNotNull(fallback)).map { it.toDomain() }
     }
 
     // IMailRepository

@@ -31,7 +31,8 @@ object Mappers {
             "archive" -> FolderRole.ARCHIVE
             else -> FolderRole.CUSTOM
         },
-        unreadCount = unreadEmails ?: 0
+        unreadCount = unreadEmails ?: 0,
+        parentId = parentId
     )
 
     fun JmapEmail.toMessageListItem(parseAttachments: (Any?) -> List<Attachment>): MessageListItem {
@@ -195,7 +196,8 @@ object Mappers {
             id = this.id,
             name = this.name,
             role = this.role,
-            unreadCount = this.unreadCount
+            unreadCount = this.unreadCount,
+            parentId = this.parentId
         )
     }
 
@@ -207,7 +209,8 @@ object Mappers {
             name = this.name,
             role = this.role,
             unreadCount = this.unreadCount,
-            queryState = null
+            queryState = null,
+            parentId = this.parentId
         )
     }
 

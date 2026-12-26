@@ -9,6 +9,7 @@ import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.domain.model.Attachment
+import com.mobilemail.domain.model.Identity
 import com.mobilemail.domain.model.toData
 import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.data.sync.AttachmentFileStore
@@ -62,6 +63,9 @@ data class ComposeUiState(
     val isDraftLoadFailed: Boolean = false,
     val attachments: List<Attachment> = emptyList(),
     val missingAttachmentIds: Set<String> = emptySet(),
+    val identities: List<Identity> = emptyList(),
+    val selectedIdentity: Identity? = null,
+    val identitiesLoaded: Boolean = false,
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
@@ -137,6 +141,7 @@ class ComposeViewModel(
         }
         if (repositoryOverride != null) {
             repository = repositoryOverride
+            viewModelScope.launch { loadIdentities(repositoryOverride) }
             if (shouldLoadExistingDraft) {
                 viewModelScope.launch { loadExistingDraft(repositoryOverride) }
             }
@@ -146,18 +151,54 @@ class ComposeViewModel(
                     val jmapClient = MailClientFactory.create(getApplication(), server, email, accountId)
                     val repo = ComposeRepository(jmapClient)
                     repository = repo
+                    loadIdentities(repo)
                     if (shouldLoadExistingDraft) loadExistingDraft(repo)
                 } catch (e: Exception) {
                     Log.e("ComposeViewModel", "Ошибка инициализации клиента", e)
                     _uiState.value = _uiState.value.copy(
                         error = ErrorMapper.mapException(e),
                         isLoadingDraft = false,
-                        isDraftLoadFailed = shouldLoadExistingDraft
+                        isDraftLoadFailed = shouldLoadExistingDraft,
+                        identitiesLoaded = true
                     )
                 }
             }
         }
     }
+
+    private suspend fun loadIdentities(repo: IComposeRepository) {
+        repo.getIdentities().fold(
+            onError = { error ->
+                Log.w("ComposeViewModel", "Не удалось загрузить идентичности", error)
+                _uiState.value = _uiState.value.copy(identitiesLoaded = true)
+            },
+            onSuccess = { identities ->
+                val current = _uiState.value.selectedIdentity
+                val selected = current?.let { chosen ->
+                    identities.firstOrNull { it.id == chosen.id }
+                } ?: identities.firstOrNull { it.email.equals(email, ignoreCase = true) }
+                    ?: identities.firstOrNull()
+                _uiState.value = _uiState.value.copy(
+                    identities = identities,
+                    selectedIdentity = selected,
+                    identitiesLoaded = true
+                )
+            }
+        )
+    }
+
+    fun selectIdentity(identityId: String) {
+        if (!canEditDraft) return
+        val identity = _uiState.value.identities.firstOrNull { it.id == identityId } ?: return
+        _uiState.value = _uiState.value.copy(selectedIdentity = identity)
+    }
+
+    private fun currentFrom(): String =
+        _uiState.value.selectedIdentity?.email?.takeIf { it.isNotBlank() } ?: email
+
+    private fun currentIdentityId(): String? = _uiState.value.selectedIdentity?.id
+
+    private fun currentReplyTo(): List<String> = _uiState.value.selectedIdentity?.replyTo.orEmpty()
 
     private suspend fun loadExistingDraft(repo: IComposeRepository) {
         val draftId = initialDraftId ?: return
@@ -233,6 +274,12 @@ class ComposeViewModel(
     fun appendSignatureIfEmpty(signature: String) {
         if (!canEditDraft) return
         draftEditor.appendSignatureIfEmpty(signature)
+        persistLocalDraft()
+    }
+
+    fun applyIdentitySignature(signature: String) {
+        if (!canEditDraft) return
+        draftEditor.applyIdentitySignature(signature)
         persistLocalDraft()
     }
 
@@ -455,7 +502,10 @@ class ComposeViewModel(
                     body = trimmedBody,
                     attachments = resolvedAttachments,
                     inReplyTo = currentDraft.inReplyTo,
-                    references = currentDraft.references
+                    references = currentDraft.references,
+                    from = currentFrom(),
+                    identityId = currentIdentityId(),
+                    replyTo = currentReplyTo()
                 )
                 dispatchSend(snapshot, onSuccess, onPostSendWarning)
             }
@@ -578,7 +628,10 @@ class ComposeViewModel(
                         cc = snapshot.cc,
                         bcc = snapshot.bcc,
                         inReplyTo = snapshot.inReplyTo,
-                        references = snapshot.references
+                        references = snapshot.references,
+                        from = snapshot.from,
+                        identityId = snapshot.identityId,
+                        replyTo = snapshot.replyTo
                     )
                     localDrafts.clear()
                     if (linkedPaths.isNotEmpty()) {
@@ -915,7 +968,10 @@ class ComposeViewModel(
             body = body.trim(),
             attachments = uploadedAttachments(_uiState.value.attachments),
             inReplyTo = currentDraft.inReplyTo,
-            references = currentDraft.references
+            references = currentDraft.references,
+            from = currentFrom(),
+            identityId = currentIdentityId(),
+            replyTo = currentReplyTo()
         )
         if (snapshot.isEmpty) return
 
@@ -933,7 +989,7 @@ class ComposeViewModel(
     private suspend fun saveDraftRemotely(snapshot: DraftSnapshot, draftId: String?): Result<String> {
         val repo = repository ?: return Result.Error(IllegalStateException("Клиент ещё не готов"))
         return repo.saveDraft(
-            from = email,
+            from = snapshot.from ?: email,
             to = snapshot.to,
             subject = snapshot.subject,
             body = snapshot.body,
@@ -949,7 +1005,7 @@ class ComposeViewModel(
     private suspend fun sendRemotely(snapshot: DraftSnapshot, draftId: String?): Result<String> {
         val repo = repository ?: return Result.Error(IllegalStateException("Клиент ещё не готов"))
         return repo.sendMessageWithResult(
-            from = email,
+            from = snapshot.from ?: email,
             to = snapshot.to,
             subject = snapshot.subject,
             body = snapshot.body,
@@ -958,7 +1014,9 @@ class ComposeViewModel(
             cc = snapshot.cc,
             bcc = snapshot.bcc,
             inReplyTo = snapshot.inReplyTo,
-            references = snapshot.references
+            references = snapshot.references,
+            identityId = snapshot.identityId,
+            replyTo = snapshot.replyTo
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->
@@ -984,7 +1042,10 @@ class ComposeViewModel(
             body = draft.body.trim(),
             attachments = uploadedAttachments(draft.attachments),
             inReplyTo = draft.inReplyTo,
-            references = draft.references
+            references = draft.references,
+            from = currentFrom(),
+            identityId = currentIdentityId(),
+            replyTo = currentReplyTo()
         )
         return when (val result = draftSync.save(snapshot)) {
             DraftSaveResult.Success -> true

@@ -24,7 +24,10 @@ data class DraftSnapshot(
     val cc: List<String> = emptyList(),
     val bcc: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val from: String? = null,
+    val identityId: String? = null,
+    val replyTo: List<String> = emptyList()
 ) {
     val isEmpty: Boolean
         get() = to.isEmpty() && cc.isEmpty() && bcc.isEmpty() && subject.isBlank() &&
