@@ -2,6 +2,7 @@ package com.mobilemail.ui.settings
 
 import app.cash.turbine.test
 import com.mobilemail.data.update.GithubReleaseUpdateRepository
+import com.mobilemail.data.update.UpdateEndpointConfig
 import com.mobilemail.domain.model.UpdateCheckResult
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -43,7 +44,10 @@ class UpdateOfferCoordinatorBehaviorTest {
         repoOwnerAndName = "turtleold/mobilemail",
         expectedApplicationId = APPLICATION_ID,
         deviceSdkInt = DEVICE_SDK,
-        apiBaseUrl = server.url("/").toString().trimEnd('/')
+        endpointConfig = UpdateEndpointConfig(
+            apiBaseUrl = server.url("/").toString().trimEnd('/'),
+            isUrlAllowed = { true }
+        )
     )
 
     private fun releasesBody(server: MockWebServer): String = """

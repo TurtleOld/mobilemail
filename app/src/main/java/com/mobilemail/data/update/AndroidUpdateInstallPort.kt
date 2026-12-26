@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.provider.Settings
+import com.mobilemail.domain.model.UpdateReleaseManifest
 import com.mobilemail.domain.port.InstallCallback
 import com.mobilemail.domain.port.InstallStartResult
 import com.mobilemail.domain.port.UpdateInstallPort
@@ -37,13 +38,17 @@ class AndroidUpdateInstallPort(private val context: Context) : UpdateInstallPort
         return runCatching { context.startActivity(intent) }.isSuccess
     }
 
-    override suspend fun startInstall(apkFilePath: String, attemptId: Long): InstallStartResult =
+    override suspend fun startInstall(
+        apkFilePath: String,
+        manifest: UpdateReleaseManifest,
+        attemptId: Long
+    ): InstallStartResult =
         withContext(Dispatchers.IO) {
             val apkFile = File(apkFilePath)
             if (!apkFile.exists()) {
                 return@withContext InstallStartResult.Failed("Файл обновления не найден")
             }
-            runCatching { commitSession(apkFile, attemptId) }
+            runCatching { commitSession(apkFile, manifest, attemptId) }
                 .fold(
                     onSuccess = { InstallStartResult.Started },
                     onFailure = { InstallStartResult.Failed(it.message ?: "Не удалось запустить установку") }
@@ -58,19 +63,30 @@ class AndroidUpdateInstallPort(private val context: Context) : UpdateInstallPort
             .isSuccess
     }
 
-    private fun commitSession(apkFile: File, attemptId: Long) {
+    private fun commitSession(apkFile: File, manifest: UpdateReleaseManifest, attemptId: Long) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(context.packageName)
         val sessionId = installer.createSession(params)
-        installer.openSession(sessionId).use { session ->
-            apkFile.inputStream().use { input ->
-                session.openWrite("base.apk", 0, apkFile.length()).use { output ->
-                    input.copyTo(output)
-                    session.fsync(output)
+        var committed = false
+        try {
+            installer.openSession(sessionId).use { session ->
+                apkFile.inputStream().use { input ->
+                    session.openWrite("base.apk", 0, manifest.apkSizeBytes).use { output ->
+                        val verificationError = ApkContract.copyAndVerifySizeAndHash(input, output, manifest)
+                        if (verificationError != null) {
+                            throw SecurityException(verificationError.reason)
+                        }
+                        session.fsync(output)
+                    }
                 }
+                session.commit(installCallbackIntent(attemptId).intentSender)
+                committed = true
             }
-            session.commit(installCallbackIntent(attemptId).intentSender)
+        } finally {
+            if (!committed) {
+                runCatching { installer.abandonSession(sessionId) }
+            }
         }
     }
 

@@ -25,6 +25,9 @@ class AndroidUpdateDownloadPort(private val context: Context) : UpdateDownloadPo
         get() = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
     override fun enqueue(manifest: UpdateReleaseManifest): Long {
+        require(UpdateUrlPolicy.isAllowedGithubUrl(manifest.apkDownloadUrl)) {
+            "Недопустимый URL загрузки обновления"
+        }
         val fileName = updateApkFileName(manifest)
         val request = DownloadManager.Request(Uri.parse(manifest.apkDownloadUrl))
             .setTitle("Обновление MobileMail")
