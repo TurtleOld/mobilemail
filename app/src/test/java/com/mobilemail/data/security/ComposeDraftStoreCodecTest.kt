@@ -11,6 +11,8 @@ class ComposeDraftStoreCodecTest {
     fun `round trips text prefill attachments and auto signature`() {
         val draft = StoredComposeDraft(
             to = "recipient@example.com, other@example.com",
+            cc = "cc@example.com",
+            bcc = "bcc@example.com",
             subject = "Re: Отчёт",
             body = "Текст\n\n> цитата",
             attachments = listOf(
@@ -34,7 +36,9 @@ class ComposeDraftStoreCodecTest {
                 )
             ),
             autoSignatureBody = "\n\n--\nИван",
-            draftId = "draft-42"
+            draftId = "draft-42",
+            inReplyTo = listOf("original@example.com"),
+            references = listOf("root@example.com", "original@example.com")
         )
 
         val decoded = ComposeDraftJson.decode(ComposeDraftJson.encode(draft))

@@ -33,7 +33,7 @@ import java.io.File
         PendingOperationEntity::class,
         SyncStateEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(DateConverter::class, FolderRoleConverter::class)
@@ -168,6 +168,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN messageIdHeaders TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN inReplyToHeaders TEXT")
+                db.execSQL("ALTER TABLE messages ADD COLUMN referenceHeaders TEXT")
+            }
+        }
+
         internal fun migrations(legacyAccountOwners: () -> Map<String, String>): Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
@@ -176,7 +184,8 @@ abstract class AppDatabase : RoomDatabase() {
             migration5To6(legacyAccountOwners),
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         )
 
         fun getInstance(context: Context): AppDatabase {

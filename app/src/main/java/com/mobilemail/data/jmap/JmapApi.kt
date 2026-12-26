@@ -144,7 +144,11 @@ interface JmapApi {
         attachments: List<com.mobilemail.data.model.Attachment> = emptyList(),
         draftId: String? = null,
         accountId: String? = null,
-        onBeforeSubmission: (suspend () -> Unit)? = null
+        onBeforeSubmission: (suspend () -> Unit)? = null,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ): String
 
     /**
@@ -160,7 +164,11 @@ interface JmapApi {
         attachments: List<com.mobilemail.data.model.Attachment> = emptyList(),
         draftId: String? = null,
         accountId: String? = null,
-        onBeforeSubmission: (suspend () -> Unit)? = null
+        onBeforeSubmission: (suspend () -> Unit)? = null,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ): JmapSendResult = JmapSendResult(
         submissionId = sendEmail(
             from = from,
@@ -170,7 +178,11 @@ interface JmapApi {
             attachments = attachments,
             draftId = draftId,
             accountId = accountId,
-            onBeforeSubmission = onBeforeSubmission
+            onBeforeSubmission = onBeforeSubmission,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
         )
     )
 
@@ -182,6 +194,7 @@ interface JmapApi {
         accountId: String? = null
     ): com.mobilemail.data.model.EmailSubmissionStatus
 
+    @Suppress("LongParameterList")
     suspend fun saveDraft(
         from: String,
         to: List<String>,
@@ -189,7 +202,11 @@ interface JmapApi {
         body: String,
         attachments: List<com.mobilemail.data.model.Attachment> = emptyList(),
         draftId: String? = null,
-        accountId: String? = null
+        accountId: String? = null,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ): String
 }
 

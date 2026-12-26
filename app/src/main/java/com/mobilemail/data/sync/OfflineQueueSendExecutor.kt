@@ -34,6 +34,10 @@ internal object OfflineQueueSendExecutor {
     ): Result<Unit> {
         val json = JSONObject(payload)
         val to = json.getJSONArray("to").toStringList()
+        val cc = json.optJSONArray("cc").orEmptyToStringList()
+        val bcc = json.optJSONArray("bcc").orEmptyToStringList()
+        val inReplyTo = json.optJSONArray("inReplyTo").orEmptyToStringList()
+        val references = json.optJSONArray("references").orEmptyToStringList()
         val sourceAttachments = attachments(payload)
         val jsonAttachments = json.optJSONArray("attachments")
         val attachments = sourceAttachments.mapIndexed { index, attachment ->
@@ -64,7 +68,11 @@ internal object OfflineQueueSendExecutor {
             body = json.optString("body"),
             attachments = attachments,
             draftId = json.optString("draftId").takeIf { it.isNotBlank() && it != "null" },
-            onBeforeSubmission = onBeforeSubmission
+            onBeforeSubmission = onBeforeSubmission,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->
@@ -95,6 +103,9 @@ internal object OfflineQueueSendExecutor {
             for (index in 0 until length()) add(getString(index))
         }
     }
+
+    private fun JSONArray?.orEmptyToStringList(): List<String> =
+        this?.toStringList().orEmpty()
 
     private fun JSONArray.toAttachmentList(): List<Attachment> {
         return buildList {

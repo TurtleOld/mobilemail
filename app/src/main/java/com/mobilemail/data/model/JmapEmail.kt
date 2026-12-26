@@ -17,7 +17,10 @@ data class JmapEmail(
     val bodyStructure: Any? = null,
     val bodyValues: Map<String, BodyValue>? = null,
     val textBody: List<BodyPart>? = null,
-    val htmlBody: List<BodyPart>? = null
+    val htmlBody: List<BodyPart>? = null,
+    val messageId: List<String> = emptyList(),
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 )
 
 data class EmailAddress(

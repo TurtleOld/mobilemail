@@ -25,7 +25,10 @@ data class MessageDetail(
     val date: Date,
     val body: MessageBody,
     val attachments: List<Attachment> = emptyList(),
-    val flags: MessageFlags
+    val flags: MessageFlags,
+    val messageId: List<String> = emptyList(),
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 )
 
 data class MessageFlags(

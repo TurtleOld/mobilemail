@@ -60,6 +60,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 
 @Suppress("UnusedParameter")
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -72,6 +75,11 @@ fun NewMessageScreen(
     initialTo: String = "",
     initialSubject: String = "",
     initialBody: String = "",
+    initialCc: String = "",
+    initialBcc: String = "",
+    initialAttachments: List<Attachment> = emptyList(),
+    initialInReplyTo: List<String> = emptyList(),
+    initialReferences: List<String> = emptyList(),
     onBack: () -> Unit,
     onPostSendWarning: (String) -> Unit = {}
 ) {
@@ -84,6 +92,16 @@ fun NewMessageScreen(
     var exiting by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var exitJob by remember { mutableStateOf<Job?>(null) }
+    val toController = remember { RecipientFieldController() }
+    val ccController = remember { RecipientFieldController() }
+    val bccController = remember { RecipientFieldController() }
+    val commitPendingRecipients: () -> Boolean = {
+        val current = viewModel.draft.value
+        val toError = toController.commit(current.to, viewModel::updateTo)
+        val ccError = ccController.commit(current.cc, viewModel::updateCc)
+        val bccError = bccController.commit(current.bcc, viewModel::updateBcc)
+        toError == null && ccError == null && bccError == null
+    }
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -95,7 +113,16 @@ fun NewMessageScreen(
     }
 
     LaunchedEffect(server, email) {
-        viewModel.seedDraft(initialTo, initialSubject, initialBody)
+        viewModel.seedDraft(
+            to = initialTo,
+            subject = initialSubject,
+            body = initialBody,
+            cc = initialCc,
+            bcc = initialBcc,
+            attachments = initialAttachments,
+            inReplyTo = initialInReplyTo,
+            references = initialReferences
+        )
         val signature = preferencesManager.getSignature(server, email).orEmpty()
         viewModel.appendSignatureIfEmpty(signature)
     }
@@ -121,13 +148,15 @@ fun NewMessageScreen(
     }
 
     // Сохраняем перед выходом: иначе правка, сделанная раньше задержки автосохранения, пропадает.
-    val requestExit = {
+    val requestExit: () -> Unit = requestExit@{
         if (!showExitDialog && !uiState.isDiscarding) {
             if (exiting) {
                 exitJob?.cancel()
                 exitJob = null
                 exiting = false
                 showExitDialog = true
+            } else if (!commitPendingRecipients()) {
+                return@requestExit
             } else {
                 exiting = true
                 exitJob = scope.launch {
@@ -189,7 +218,8 @@ fun NewMessageScreen(
     }
 
     val editable = !uiState.isSending && !uiState.isSent &&
-        !uiState.isDiscarded && !uiState.isDiscarding
+        !uiState.isDiscarded && !uiState.isDiscarding &&
+        !uiState.isLoadingDraft && !uiState.isDraftLoadFailed
     NewMessageScreenContent(
         email = email,
         to = draft.to,
@@ -203,12 +233,13 @@ fun NewMessageScreen(
         onBack = requestExit,
         onPickAttachments = { if (!exiting) attachmentPicker.launch(arrayOf("*/*")) },
         onSend = {
+            val current = viewModel.draft.value
             viewModel.sendMessage(
-                to = draft.to.split(",", ";")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() },
-                subject = draft.subject,
-                body = draft.body,
+                to = parseRecipients(current.to),
+                cc = parseRecipients(current.cc),
+                bcc = parseRecipients(current.bcc),
+                subject = current.subject,
+                body = current.body,
                 onSuccess = onBack,
                 onPostSendWarning = onPostSendWarning
             )
@@ -220,7 +251,14 @@ fun NewMessageScreen(
             if (!exiting && editable) {
                 viewModel.discardDraft(onDiscarded = finishExit)
             }
-        }
+        },
+        cc = draft.cc,
+        onCcChange = viewModel::updateCc,
+        bcc = draft.bcc,
+        onBccChange = viewModel::updateBcc,
+        toController = toController,
+        ccController = ccController,
+        bccController = bccController
     )
 }
 
@@ -240,7 +278,14 @@ internal fun NewMessageScreenContent(
     onPickAttachments: () -> Unit,
     onSend: () -> Unit,
     onRemoveAttachment: (Attachment) -> Unit,
-    onDiscard: () -> Unit = {}
+    onDiscard: () -> Unit = {},
+    cc: String = "",
+    onCcChange: (String) -> Unit = {},
+    bcc: String = "",
+    onBccChange: (String) -> Unit = {},
+    toController: RecipientFieldController = remember { RecipientFieldController() },
+    ccController: RecipientFieldController = remember { RecipientFieldController() },
+    bccController: RecipientFieldController = remember { RecipientFieldController() }
 ) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -254,7 +299,8 @@ internal fun NewMessageScreenContent(
                 },
                 actions = {
                     val editable = !uiState.isSending && !uiState.isSent &&
-                        !uiState.isDiscarded && !uiState.isDiscarding
+                        !uiState.isDiscarded && !uiState.isDiscarding &&
+                        !uiState.isLoadingDraft && !uiState.isDraftLoadFailed
                     IconButton(
                         onClick = onPickAttachments,
                         enabled = editable
@@ -268,7 +314,14 @@ internal fun NewMessageScreenContent(
                         Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.compose_delete_draft))
                     }
                     IconButton(
-                        onClick = onSend,
+                        onClick = {
+                            val toError = toController.commit(to, onToChange)
+                            val ccError = ccController.commit(cc, onCcChange)
+                            val bccError = bccController.commit(bcc, onBccChange)
+                            if (toError == null && ccError == null && bccError == null) {
+                                onSend()
+                            }
+                        },
                         enabled = editable
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.compose_send))
@@ -289,7 +342,14 @@ internal fun NewMessageScreenContent(
             onRemoveAttachment = onRemoveAttachment,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(padding),
+            cc = cc,
+            onCcChange = onCcChange,
+            bcc = bcc,
+            onBccChange = onBccChange,
+            toController = toController,
+            ccController = ccController,
+            bccController = bccController
         )
     }
 }
@@ -306,7 +366,14 @@ internal fun NewMessageFormContent(
     onBodyChange: (String) -> Unit,
     uiState: ComposeUiState,
     onRemoveAttachment: (Attachment) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cc: String = "",
+    onCcChange: (String) -> Unit = {},
+    bcc: String = "",
+    onBccChange: (String) -> Unit = {},
+    toController: RecipientFieldController = remember { RecipientFieldController() },
+    ccController: RecipientFieldController = remember { RecipientFieldController() },
+    bccController: RecipientFieldController = remember { RecipientFieldController() }
 ) {
     Column(
         modifier = modifier
@@ -321,6 +388,17 @@ internal fun NewMessageFormContent(
             unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
             disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
         )
+        val editable = !uiState.isSending && !uiState.isSent &&
+            !uiState.isDiscarded && !uiState.isDiscarding &&
+            !uiState.isLoadingDraft && !uiState.isDraftLoadFailed
+        var showCc by remember { mutableStateOf(cc.isNotBlank()) }
+        var showBcc by remember { mutableStateOf(bcc.isNotBlank()) }
+        LaunchedEffect(cc) {
+            if (cc.isNotBlank()) showCc = true
+        }
+        LaunchedEffect(bcc) {
+            if (bcc.isNotBlank()) showBcc = true
+        }
         val unknownSender = stringResource(R.string.compose_unknown_sender)
         Text(
             text = stringResource(R.string.compose_from, email.ifBlank { unknownSender }),
@@ -329,15 +407,45 @@ internal fun NewMessageFormContent(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        TextField(
+        RecipientField(
+            label = stringResource(R.string.compose_to),
             value = to,
             onValueChange = onToChange,
-            label = { Text(stringResource(R.string.compose_to)) },
-            placeholder = { Text("example@mail.com") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            colors = transparentColors,
+            controller = toController,
+            enabled = editable,
+            colors = transparentColors
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = { showCc = !showCc }, enabled = editable) {
+                Text("CC")
+            }
+            TextButton(onClick = { showBcc = !showBcc }, enabled = editable) {
+                Text("BCC")
+            }
+        }
+        if (showCc) {
+            RecipientField(
+                label = stringResource(R.string.compose_cc),
+                value = cc,
+                onValueChange = onCcChange,
+                controller = ccController,
+                enabled = editable,
+                colors = transparentColors
+            )
+        }
+        if (showBcc) {
+            RecipientField(
+                label = stringResource(R.string.compose_bcc),
+                value = bcc,
+                onValueChange = onBccChange,
+                controller = bccController,
+                enabled = editable,
+                colors = transparentColors
+            )
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         TextField(
             value = subject,
@@ -409,6 +517,7 @@ internal fun NewMessageFormContent(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = when {
+                uiState.isLoadingDraft -> stringResource(R.string.compose_status_loading_draft)
                 uiState.isSending -> stringResource(R.string.compose_status_sending)
                 uiState.isDiscarding -> stringResource(R.string.compose_status_discarding)
                 uiState.isSavingDraft -> stringResource(R.string.compose_status_saving)
@@ -416,6 +525,74 @@ internal fun NewMessageFormContent(
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RecipientField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    controller: RecipientFieldController,
+    enabled: Boolean,
+    colors: androidx.compose.material3.TextFieldColors,
+    modifier: Modifier = Modifier
+) {
+    val recipients = remember(value) { parseRecipients(value) }
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (recipients.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                recipients.forEach { email ->
+                    AssistChip(
+                        onClick = {
+                            if (enabled) onValueChange(removeRecipient(value, email))
+                        },
+                        enabled = enabled,
+                        label = { Text(email) },
+                        trailingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.compose_remove_recipient),
+                                modifier = Modifier.width(12.dp)
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            labelColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                }
+            }
+        }
+        TextField(
+            value = controller.input,
+            onValueChange = { new ->
+                controller.error = null
+                if (new.endsWith(",") || new.endsWith(";") || new.contains('\n')) {
+                    controller.input = new.trimEnd(',', ';', '\n')
+                    controller.commit(value, onValueChange)
+                } else {
+                    controller.input = new
+                }
+            },
+            label = { Text(label) },
+            placeholder = { Text("example@mail.com") },
+            singleLine = true,
+            enabled = enabled,
+            isError = controller.error != null,
+            supportingText = controller.error?.let { error -> { Text(error) } },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                controller.commit(value, onValueChange)
+            }),
+            modifier = Modifier.fillMaxWidth(),
+            colors = colors
         )
     }
 }

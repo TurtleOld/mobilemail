@@ -79,6 +79,24 @@ internal object MessageDetailCodec {
         }.getOrNull() ?: emptyList()
     }
 
+    fun encodeStringList(values: List<String>): String? {
+        if (values.isEmpty()) return null
+        return JSONArray(values).toString()
+    }
+
+    fun decodeStringList(encoded: String?): List<String> {
+        if (encoded == null) return emptyList()
+        return runCatching {
+            val array = JSONArray(encoded)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.optString(index)
+                    if (value.isNotBlank()) add(value)
+                }
+            }
+        }.getOrNull() ?: emptyList()
+    }
+
     fun encodeMailboxIds(mailboxIds: Set<String>): String = JSONArray(mailboxIds.toList()).toString()
 
     fun decodeMailboxIds(encoded: String?): Set<String> {

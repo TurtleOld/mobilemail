@@ -436,13 +436,14 @@ fun MessagesScreen(
                 swipeRightAction = swipeRightAction,
                 swipeLeftAction = swipeLeftAction,
                 onMessageClick = { messageId ->
-                    if (uiState.selectedMessageIds.isNotEmpty()) {
-                        viewModel.toggleMessageSelection(messageId)
-                    } else if (isExpandedLayout) {
-                        viewModel.selectMessage(messageId)
-                    } else {
-                        viewModel.updateMessageReadStatus(messageId, isUnread = false)
-                        onMessageClick(messageId)
+                    when {
+                        uiState.selectedMessageIds.isNotEmpty() -> viewModel.toggleMessageSelection(messageId)
+                        selectedFolderRole == FolderRole.DRAFTS -> onMessageClick(messageId)
+                        isExpandedLayout -> viewModel.selectMessage(messageId)
+                        else -> {
+                            viewModel.updateMessageReadStatus(messageId, isUnread = false)
+                            onMessageClick(messageId)
+                        }
                     }
                 },
                 onMessageLongClick = { messageId -> viewModel.toggleMessageSelection(messageId) },

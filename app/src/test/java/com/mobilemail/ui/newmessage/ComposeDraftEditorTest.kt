@@ -392,6 +392,79 @@ class ComposeDraftEditorTest {
     }
 
     @Test
+    fun `reply and forward signature is inserted above the quoted block`() {
+        val original = "\n\nИван wrote:\n> цитата"
+        val editor = ComposeDraftEditor(saveDraft = { true })
+
+        editor.seed(to = "a@example.com", subject = "Re: Тема", body = original)
+        editor.appendSignatureIfEmpty("--\nИван")
+
+        val body = editor.draft.value.body
+        assertTrue(body.contains("--\nИван"))
+        assertTrue(
+            "Signature must be above the quote, body=$body",
+            body.indexOf("--\nИван") < body.indexOf("> цитата")
+        )
+        assertTrue(body.endsWith(original.trimStart('\n')))
+    }
+
+    @Test
+    fun `restored local snapshot is dirty until the server confirms it`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val restored = ComposeDraft(subject = "Свежая тема", body = "Свежий локальный текст")
+        val editor = ComposeDraftEditor(
+            saveDraft = { draft ->
+                saved += draft
+                true
+            },
+            initialDraft = restored,
+            initialSeeded = true
+        )
+
+        assertTrue(editor.isDirty())
+        assertTrue(editor.flush())
+        assertEquals(listOf(restored), saved)
+        assertFalse(editor.isDirty())
+    }
+
+    @Test
+    fun `loaded server draft is saved only after a real edit and keeps headers and recipients`() = runTest {
+        val saved = mutableListOf<ComposeDraft>()
+        val editor = ComposeDraftEditor(saveDraft = { draft ->
+            saved += draft
+            true
+        })
+        val attachment = Attachment(id = "blob-1", filename = "report.pdf", mime = "application/pdf", size = 42)
+        val loaded = ComposeDraft(
+            to = "to@example.com",
+            cc = "cc@example.com",
+            bcc = "bcc@example.com",
+            subject = "Тема",
+            body = "Текст",
+            attachments = listOf(attachment),
+            inReplyTo = listOf("orig@example.com"),
+            references = listOf("root@example.com", "orig@example.com")
+        )
+
+        editor.loadInitial(loaded)
+        assertFalse(editor.isDirty())
+        assertTrue(editor.flush())
+        assertTrue(saved.isEmpty())
+        editor.appendSignatureIfEmpty("Подпись")
+        assertEquals(loaded, editor.draft.value)
+
+        editor.updateBody("Изменённый текст")
+        assertTrue(editor.flush())
+
+        val savedDraft = saved.single()
+        assertEquals("cc@example.com", savedDraft.cc)
+        assertEquals("bcc@example.com", savedDraft.bcc)
+        assertEquals(listOf("orig@example.com"), savedDraft.inReplyTo)
+        assertEquals(listOf("root@example.com", "orig@example.com"), savedDraft.references)
+        assertEquals(listOf(attachment), savedDraft.attachments)
+    }
+
+    @Test
     fun `cancelled autosave still records the confirmed save`() = runTest {
         val saved = mutableListOf<String>()
         val gate = CompletableDeferred<Unit>()

@@ -364,7 +364,11 @@ class SearchRepositoryPendingTest {
             attachments: List<Attachment>,
             draftId: String?,
             accountId: String?,
-            onBeforeSubmission: (suspend () -> Unit)?
+            onBeforeSubmission: (suspend () -> Unit)?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ) = error("unused")
 
         override suspend fun getEmailSubmission(submissionId: String, accountId: String?): EmailSubmissionStatus =
@@ -377,7 +381,11 @@ class SearchRepositoryPendingTest {
             body: String,
             attachments: List<Attachment>,
             draftId: String?,
-            accountId: String?
+            accountId: String?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ) = error("unused")
     }
 

@@ -16,10 +16,14 @@ data class ComposeDraft(
     val subject: String = "",
     val body: String = "",
     val attachments: List<Attachment> = emptyList(),
-    val autoSignatureBody: String? = null
+    val autoSignatureBody: String? = null,
+    val cc: String = "",
+    val bcc: String = "",
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 ) {
     val isEmpty: Boolean
-        get() = to.isBlank() && subject.isBlank() &&
+        get() = to.isBlank() && cc.isBlank() && bcc.isBlank() && subject.isBlank() &&
             (body.isBlank() || body == autoSignatureBody) && attachments.isEmpty()
 
     internal fun toServerPayload(): ComposeDraft =
@@ -42,27 +46,63 @@ class ComposeDraftEditor(
     private val saveDraft: suspend (ComposeDraft) -> Boolean,
     private val debounceMillis: Long = AUTOSAVE_DEBOUNCE_MILLIS,
     initialDraft: ComposeDraft = ComposeDraft(),
-    initialSeeded: Boolean = false
+    initialSeeded: Boolean = false,
+    initialConfirmed: Boolean = false
 ) {
     private val _draft = MutableStateFlow(initialDraft)
     val draft: StateFlow<ComposeDraft> = _draft.asStateFlow()
 
     // Сериализует записи: иначе автосохранение и выход могут создать два черновика.
     private val saveMutex = Mutex()
-    private var savedDraft: ComposeDraft? = if (initialSeeded) initialDraft else null
+    private var savedDraft: ComposeDraft? = if (initialConfirmed) initialDraft else null
+    private var restoredDraft: ComposeDraft? = if (initialSeeded && !initialConfirmed) initialDraft else null
     private var seeded = initialSeeded
     private var signatureApplied = initialSeeded
 
-    /** Подставляет переданный текст (ответ, пересылку) один раз — при повторном создании экрана не затирает правки. */
-    fun seed(to: String, subject: String, body: String) {
-        if (seeded) return
+    /**
+     * Подставляет переданный текст (ответ, пересылку) один раз — при повторном создании экрана не затирает правки.
+     * @return true, если черновик был заполнен заново.
+     */
+    @Suppress("LongParameterList")
+    fun seed(
+        to: String,
+        subject: String,
+        body: String,
+        cc: String = "",
+        bcc: String = "",
+        attachments: List<Attachment> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
+    ): Boolean {
+        if (seeded) return false
         seeded = true
-        if (to.isBlank() && subject.isBlank() && body.isBlank()) return
-        _draft.value = ComposeDraft(to = to, subject = subject, body = body)
+        val hasText = listOf(to, cc, bcc, subject, body).any(String::isNotBlank)
+        if (!hasText && attachments.isEmpty()) {
+            return false
+        }
+        _draft.value = ComposeDraft(
+            to = to,
+            cc = cc,
+            bcc = bcc,
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            inReplyTo = inReplyTo,
+            references = references
+        )
+        return true
     }
 
     fun updateTo(value: String) {
         _draft.value = _draft.value.copy(to = value)
+    }
+
+    fun updateCc(value: String) {
+        _draft.value = _draft.value.copy(cc = value)
+    }
+
+    fun updateBcc(value: String) {
+        _draft.value = _draft.value.copy(bcc = value)
     }
 
     fun updateSubject(value: String) {
@@ -80,9 +120,29 @@ class ComposeDraftEditor(
     fun appendSignatureIfEmpty(signature: String) {
         if (signatureApplied) return
         signatureApplied = true
-        if (signature.isBlank() || _draft.value.body.isNotBlank()) return
-        val body = "\n\n$signature"
-        _draft.value = _draft.value.copy(body = body, autoSignatureBody = body)
+        if (signature.isBlank()) return
+        val currentBody = _draft.value.body
+        val signatureBlock = "\n\n$signature"
+        if (currentBody.isBlank()) {
+            _draft.value = _draft.value.copy(body = signatureBlock, autoSignatureBody = signatureBlock)
+            return
+        }
+        // Ответ и пересылка уже содержат цитату: подпись должна стоять над ней.
+        val body = if (currentBody.startsWith("\n")) {
+            signatureBlock + currentBody
+        } else {
+            "$signatureBlock\n\n$currentBody"
+        }
+        _draft.value = _draft.value.copy(body = body)
+    }
+
+    /** Загружает подтверждённый сервером черновик целиком, не помечая его как изменённый. */
+    fun loadInitial(draft: ComposeDraft) {
+        seeded = true
+        signatureApplied = true
+        savedDraft = draft
+        restoredDraft = null
+        _draft.value = draft
     }
 
     /** Очищает редактор при явном удалении черновика. */
@@ -90,12 +150,13 @@ class ComposeDraftEditor(
         seeded = true
         signatureApplied = true
         savedDraft = null
+        restoredDraft = null
         _draft.value = ComposeDraft()
     }
 
     /** Возвращает последнюю подтверждённую сервером версию, отбрасывая несохранённые правки. */
     fun revertToSaved(): ComposeDraft {
-        val restored = savedDraft ?: ComposeDraft()
+        val restored = savedDraft ?: restoredDraft ?: ComposeDraft()
         _draft.value = restored
         return restored
     }
@@ -125,7 +186,10 @@ class ComposeDraftEditor(
         if (snapshot == savedDraft || (savedDraft == null && snapshot.isEmpty)) return@withLock true
         // Запись не отменяем: отмена после отправки запроса оставила бы на сервере лишний черновик.
         val saved = withContext(NonCancellable) { saveDraft(snapshot.toServerPayload()) }
-        if (saved) savedDraft = snapshot
+        if (saved) {
+            savedDraft = snapshot
+            restoredDraft = null
+        }
         saved
     }
 

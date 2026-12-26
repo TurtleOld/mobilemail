@@ -147,6 +147,9 @@
     <string name="compose_from">От: %1$s</string>
     <string name="compose_unknown_sender">неизвестно</string>
     <string name="compose_to">Кому</string>
+    <string name="compose_cc">Копия</string>
+    <string name="compose_bcc">Скрытая копия</string>
+    <string name="compose_remove_recipient">Удалить адрес</string>
     <string name="compose_subject">Тема</string>
     <string name="compose_subject_placeholder">Тема письма</string>
     <string name="compose_body_placeholder">Текст письма…</string>
@@ -154,6 +157,7 @@
     <string name="compose_attachment_unavailable">%1$s (файл недоступен)</string>
     <string name="compose_attachment_offline">%1$s (не загружено)</string>
     <string name="compose_remove_attachment">Удалить вложение</string>
+    <string name="compose_status_loading_draft">Загрузка черновика...</string>
     <string name="compose_status_sending">Отправка...</string>
     <string name="compose_status_discarding">Удаление черновика...</string>
     <string name="compose_status_saving">Сохранение черновика...</string>
@@ -321,6 +325,7 @@
     <string name="compose_prefill_date">Дата:</string>
     <string name="compose_prefill_subject">Тема:</string>
     <string name="compose_prefill_to">Кому:</string>
+    <string name="compose_prefill_cc">Копия:</string>
     <string name="compose_prefill_quoted_header">%1$s %2$s пишет:</string>
     <string name="compose_prefill_reply_prefix">Re:</string>
     <string name="compose_prefill_forward_prefix">Fwd:</string>
