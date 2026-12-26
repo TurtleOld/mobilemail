@@ -2,6 +2,7 @@ package com.mobilemail.ui.newmessage
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,10 +22,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,6 +52,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -64,7 +68,8 @@ fun NewMessageScreen(
     initialTo: String = "",
     initialSubject: String = "",
     initialBody: String = "",
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onPostSendWarning: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
@@ -73,6 +78,8 @@ fun NewMessageScreen(
     val preferencesManager = remember(context) { PreferencesManager(context) }
     val scope = rememberCoroutineScope()
     var exiting by remember { mutableStateOf(false) }
+    var showExitDialog by remember { mutableStateOf(false) }
+    var exitJob by remember { mutableStateOf<Job?>(null) }
     val attachmentPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -102,18 +109,83 @@ fun NewMessageScreen(
         }
     }
 
-    // Сохраняем перед выходом: иначе правка, сделанная раньше задержки автосохранения, пропадает.
-    val requestExit = {
+    val finishExit: () -> Unit = {
         if (!exiting) {
             exiting = true
-            scope.launch {
-                if (viewModel.flushDraft()) onBack() else exiting = false
+            onBack()
+        }
+    }
+
+    // Сохраняем перед выходом: иначе правка, сделанная раньше задержки автосохранения, пропадает.
+    val requestExit = {
+        if (!showExitDialog && !uiState.isDiscarding) {
+            if (exiting) {
+                exitJob?.cancel()
+                exitJob = null
+                exiting = false
+                showExitDialog = true
+            } else {
+                exiting = true
+                exitJob = scope.launch {
+                    val saved = runCatching { viewModel.flushDraft() }.getOrDefault(false)
+                    exitJob = null
+                    if (saved) {
+                        onBack()
+                    } else {
+                        exiting = false
+                        showExitDialog = true
+                    }
+                }
             }
         }
     }
     BackHandler(onBack = requestExit)
 
-    val editable = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showExitDialog = false
+                exiting = false
+            },
+            title = { Text("Черновик не сохранён") },
+            text = { Text("Не удалось сохранить черновик. Что сделать перед выходом?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showExitDialog = false
+                        viewModel.discardDraft(onDiscarded = finishExit)
+                    }
+                ) {
+                    Text("Удалить черновик")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(
+                        onClick = {
+                            showExitDialog = false
+                            exiting = true
+                            viewModel.revertUnsavedChanges()
+                            onBack()
+                        }
+                    ) {
+                        Text("Выйти без сохранения")
+                    }
+                    TextButton(
+                        onClick = {
+                            showExitDialog = false
+                            exiting = false
+                        }
+                    ) {
+                        Text("Остаться")
+                    }
+                }
+            }
+        )
+    }
+
+    val editable = !uiState.isSending && !uiState.isSent &&
+        !uiState.isDiscarded && !uiState.isDiscarding
     NewMessageScreenContent(
         email = email,
         to = draft.to,
@@ -133,7 +205,8 @@ fun NewMessageScreen(
                     .filter { it.isNotBlank() },
                 subject = draft.subject,
                 body = draft.body,
-                onSuccess = onBack
+                onSuccess = onBack,
+                onPostSendWarning = onPostSendWarning
             )
         },
         onRemoveAttachment = { attachment ->
@@ -141,8 +214,7 @@ fun NewMessageScreen(
         },
         onDiscard = {
             if (!exiting && editable) {
-                exiting = true
-                viewModel.discardDraft(onDiscarded = onBack)
+                viewModel.discardDraft(onDiscarded = finishExit)
             }
         }
     )
@@ -177,7 +249,8 @@ internal fun NewMessageScreenContent(
                     }
                 },
                 actions = {
-                    val editable = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded
+                    val editable = !uiState.isSending && !uiState.isSent &&
+                        !uiState.isDiscarded && !uiState.isDiscarding
                     IconButton(
                         onClick = onPickAttachments,
                         enabled = editable
@@ -296,7 +369,8 @@ internal fun NewMessageFormContent(
                 uiState.attachments.forEach { attachment ->
                     AssistChip(
                         onClick = { onRemoveAttachment(attachment) },
-                        enabled = !uiState.isSending && !uiState.isSent && !uiState.isDiscarded,
+                        enabled = !uiState.isSending && !uiState.isSent &&
+                            !uiState.isDiscarded && !uiState.isDiscarding,
                         label = {
                             Text(
                                 when {
@@ -325,6 +399,7 @@ internal fun NewMessageFormContent(
         Text(
             text = when {
                 uiState.isSending -> "Отправка..."
+                uiState.isDiscarding -> "Удаление черновика..."
                 uiState.isSavingDraft -> "Сохранение черновика..."
                 else -> ""
             },

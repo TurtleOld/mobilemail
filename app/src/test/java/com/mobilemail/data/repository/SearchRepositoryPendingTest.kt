@@ -10,6 +10,7 @@ import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.PrimaryAccounts
+import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.repository.DateRange
 import com.mobilemail.domain.repository.SearchQuery
 import kotlinx.coroutines.test.runTest
@@ -71,18 +72,18 @@ class SearchRepositoryPendingTest {
             pendingOperationDao = pending
         )
 
-        val sourcePage = repository.searchMessagesPage(
+        val sourceResult = repository.searchMessagesPage(
             SearchQuery(query = "", folderId = INBOX),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
         val destinationPage = repository.searchMessagesPage(
             SearchQuery(query = "", folderId = ARCHIVE),
             position = 0,
             limit = 50
         ).getOrThrow()
 
-        assertTrue(sourcePage.items.isEmpty())
+        assertTrue("пустой кэш не скрывает сетевую ошибку", sourceResult is Result.Error)
         assertEquals(listOf("m1"), destinationPage.items.map { it.id })
     }
 
@@ -123,22 +124,22 @@ class SearchRepositoryPendingTest {
             SearchQuery(query = "other", folderId = ARCHIVE),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
         val attachmentsOnly = repository.searchMessagesPage(
             SearchQuery(query = "invoice", folderId = ARCHIVE, hasAttachments = true),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
         val starredOnly = repository.searchMessagesPage(
             SearchQuery(query = "invoice", folderId = ARCHIVE, starredOnly = true),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
         val recentOnly = repository.searchMessagesPage(
             SearchQuery(query = "invoice", folderId = ARCHIVE, dateRange = DateRange.LAST_7_DAYS),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
         val bodyMatch = repository.searchMessagesPage(
             SearchQuery(query = "needle", folderId = ARCHIVE),
             position = 0,
@@ -148,15 +149,15 @@ class SearchRepositoryPendingTest {
             SearchQuery(query = "voice", folderId = ARCHIVE),
             position = 0,
             limit = 50
-        ).getOrThrow()
+        )
 
         assertEquals(listOf("m1"), matching.items.map { it.id })
-        assertTrue(textMismatch.items.isEmpty())
-        assertTrue(attachmentsOnly.items.isEmpty())
-        assertTrue(starredOnly.items.isEmpty())
-        assertTrue(recentOnly.items.isEmpty())
+        assertTrue(textMismatch is Result.Error)
+        assertTrue(attachmentsOnly is Result.Error)
+        assertTrue(starredOnly is Result.Error)
+        assertTrue(recentOnly is Result.Error)
         assertEquals(listOf("m1"), bodyMatch.items.map { it.id })
-        assertTrue(prefixMismatch.items.isEmpty())
+        assertTrue(prefixMismatch is Result.Error)
     }
 
     @Test
@@ -196,10 +197,10 @@ class SearchRepositoryPendingTest {
             SearchQuery(query = "", folderId = ARCHIVE),
             position = 1,
             limit = 50
-        ).getOrThrow()
+        )
 
         assertEquals(listOf("m1"), firstPage.items.map { it.id })
-        assertTrue(secondPage.items.isEmpty())
+        assertTrue(secondPage is Result.Error)
     }
 
     private fun operation(id: Long, type: String, payload: String) = PendingOperationEntity(

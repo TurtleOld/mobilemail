@@ -3,13 +3,14 @@ package com.mobilemail.data.paging
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
 import com.mobilemail.domain.common.fold
-import com.mobilemail.data.repository.SearchRepository
+import com.mobilemail.data.repository.SearchPageRepository
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.domain.repository.SearchQuery
 
 class SearchPagingSource(
-    private val repository: SearchRepository,
-    private val searchQuery: SearchQuery
+    private val repository: SearchPageRepository,
+    private val searchQuery: SearchQuery,
+    private val onServerError: ((Throwable?) -> Unit)? = null
 ) : PagingSource<Int, MessageListItem>() {
     private val loadedIds = mutableSetOf<String>()
     private val dateFromMillis = repository.dateRangeStartMillis(searchQuery.dateRange)
@@ -25,6 +26,7 @@ class SearchPagingSource(
         ).fold(
             onError = { LoadResult.Error(it) },
             onSuccess = { page ->
+                onServerError?.invoke(page.serverError)
                 val uniqueItems = page.items.filter { loadedIds.add(it.id) }
                 LoadResult.Page(
                     data = uniqueItems,

@@ -13,7 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LabelImportant
+import androidx.compose.material.icons.filled.Attachment
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -26,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.ui.common.MonogramAvatar
+import com.mobilemail.ui.theme.StarredColor
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -46,15 +53,22 @@ fun formatMessageTime(date: Date): String {
 fun dateSectionKey(date: Date): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
 
-fun dateSectionLabel(date: Date): String {
-    val cal = Calendar.getInstance()
-    val todayDay = cal.get(Calendar.DAY_OF_YEAR)
-    val year = cal.get(Calendar.YEAR)
-    cal.time = date
+fun dateSectionLabel(date: Date, now: Date = Date()): String {
+    val today = Calendar.getInstance().apply { time = now }
+    val target = Calendar.getInstance().apply { time = date }
+    val yesterday = Calendar.getInstance().apply {
+        time = now
+        add(Calendar.DAY_OF_YEAR, -1)
+    }
     return when {
-        cal.get(Calendar.YEAR) == year && cal.get(Calendar.DAY_OF_YEAR) == todayDay -> "Сегодня"
-        cal.get(Calendar.YEAR) == year && cal.get(Calendar.DAY_OF_YEAR) == todayDay - 1 -> "Вчера"
-        else -> SimpleDateFormat("d MMMM", Locale.getDefault()).format(date)
+        target.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+            target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR) -> "Сегодня"
+        target.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
+            target.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR) -> "Вчера"
+        target.get(Calendar.YEAR) == today.get(Calendar.YEAR) ->
+            SimpleDateFormat("d MMMM", Locale.getDefault()).format(date)
+        else ->
+            SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(date)
     }
 }
 
@@ -75,6 +89,8 @@ fun EmailListItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    isSelected: Boolean = false,
+    isActive: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val unread = message.flags.unread
@@ -84,13 +100,22 @@ fun EmailListItem(
         modifier = modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        color = cs.surface,
+        color = if (isSelected || isActive) cs.secondaryContainer else cs.surface,
     ) {
         Column {
             Row(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (isSelected) {
+                    Icon(
+                        Icons.Default.CheckCircle,
+                        contentDescription = "Выбрано",
+                        tint = cs.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Box(contentAlignment = Alignment.TopEnd) {
                     val ring = if (unread)
                         Modifier.border(2.dp, cs.primary, CircleShape) else Modifier
@@ -142,6 +167,34 @@ fun EmailListItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (message.flags.starred || message.flags.important || message.flags.hasAttachments) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (message.flags.starred) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    contentDescription = "В избранном",
+                                    tint = StarredColor,
+                                    modifier = Modifier.padding(end = 4.dp).size(14.dp),
+                                )
+                            }
+                            if (message.flags.important) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.LabelImportant,
+                                    contentDescription = "Важное",
+                                    tint = cs.error,
+                                    modifier = Modifier.padding(end = 4.dp).size(14.dp),
+                                )
+                            }
+                            if (message.flags.hasAttachments) {
+                                Icon(
+                                    Icons.Default.Attachment,
+                                    contentDescription = "Есть вложения",
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             HorizontalDivider(

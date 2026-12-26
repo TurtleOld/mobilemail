@@ -79,6 +79,42 @@ class MailRepository(
         mailboxes.map { it.toFolder() }
     }
 
+    /** Загружает все ID писем папки напрямую с сервера, без fallback на Room-кэш. */
+    suspend fun getServerFolderMessageIds(folderId: String): Result<List<String>> = runCatchingSuspend {
+        val session = client.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+        val ids = linkedSetOf<String>()
+        var position = 0
+        val limit = 100
+        var done = false
+        while (!done) {
+            val queryResult = client.queryEmails(
+                mailboxId = folderId,
+                accountId = accountId,
+                position = position,
+                limit = limit
+            )
+            if (queryResult.ids.isEmpty()) {
+                done = true
+            } else {
+                val before = ids.size
+                queryResult.ids.forEach { ids += it }
+                if (ids.size == before) {
+                    error("Сервер вернул повторяющиеся письма при загрузке папки")
+                }
+                val nextPosition = position + queryResult.ids.size
+                if (queryResult.ids.size < limit || nextPosition <= position) {
+                    done = true
+                } else {
+                    position = nextPosition
+                }
+            }
+        }
+        ids.toList()
+    }
+
     suspend fun getMessagesPage(
         folderId: String,
         position: Int = 0,
@@ -576,7 +612,7 @@ class MailRepository(
             val account = session.accounts[id]
             account?.let {
                 Log.d("MailRepository", "Аккаунт найден: ${it.id}, имя: ${it.name}")
-                it.toDomainAccount(id)
+                it.toDomainAccount(id, sessionUsername = session.username)
             } ?: error("AccountId не найден в сессии")
         } ?: error("AccountId не найден в сессии")
     }.onError { e ->

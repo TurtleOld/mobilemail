@@ -91,6 +91,9 @@ abstract class ComposeViewModelTestBase {
 internal class RecordingRepository : IComposeRepository {
     val saveCalls = mutableListOf<SavedDraft>()
     val sendCalls = mutableListOf<SavedDraft>()
+    val deletedDraftIds = mutableListOf<String>()
+    var deleteFailure: Throwable? = null
+    var deleteGate: CompletableDeferred<Unit>? = null
     var uploadAttempts = 0
     var uploadFailure: Throwable? = null
     var beforeUpload: (() -> Unit)? = null
@@ -101,6 +104,7 @@ internal class RecordingRepository : IComposeRepository {
     var saveFailure: Throwable? = null
     var savedDraftId: String? = null
     var sendResult: Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
+    var onGetEmailSubmissionStatus: (suspend (String) -> Result<EmailSubmissionStatus>)? = null
 
     override suspend fun saveDraft(
         from: String,
@@ -163,8 +167,16 @@ internal class RecordingRepository : IComposeRepository {
         return sendResult
     }
 
+    override suspend fun deleteDraft(draftId: String): Result<Unit> {
+        deleteGate?.await()
+        deleteFailure?.let { return Result.Error(it) }
+        deletedDraftIds += draftId
+        return Result.Success(Unit)
+    }
+
     override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =
-        Result.Error(IllegalStateException("статус не ожидался"))
+        onGetEmailSubmissionStatus?.invoke(submissionId)
+            ?: Result.Error(IllegalStateException("статус не ожидался"))
 }
 
 internal data class SavedDraft(

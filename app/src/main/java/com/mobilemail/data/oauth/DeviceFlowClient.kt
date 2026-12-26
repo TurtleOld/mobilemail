@@ -71,11 +71,7 @@ class DeviceFlowClient(
     private var pollingJob: Job? = null
     private val isCancelled = AtomicBoolean(false)
 
-    suspend fun requestDeviceCode(scopes: List<String> = listOf(
-        "urn:ietf:params:jmap:core",
-        "urn:ietf:params:jmap:mail",
-        "offline_access"
-    )): DeviceCodeResponse = withContext(Dispatchers.IO) {
+    suspend fun requestDeviceCode(scopes: List<String> = DEFAULT_SCOPES): DeviceCodeResponse = withContext(Dispatchers.IO) {
         val formBody = FormBody.Builder()
             .add("client_id", clientId)
             .apply {
@@ -97,13 +93,14 @@ class DeviceFlowClient(
         Log.d("DeviceFlowClient", "Scopes: ${scopes.joinToString(", ")}")
 
         Log.d("DeviceFlowClient", "Executing HTTP request...")
-        val response = client.newCall(request).execute()
-        Log.d("DeviceFlowClient", "HTTP response received, code: ${response.code}")
-        val body = response.body?.string() ?: ""
+        val (code, isSuccessful, body) = client.newCall(request).execute().use { response ->
+            Log.d("DeviceFlowClient", "HTTP response received, code: ${response.code}")
+            Triple(response.code, response.isSuccessful, response.body?.string() ?: "")
+        }
 
-        if (!response.isSuccessful) {
-            val error = parseErrorResponse(body, response.code)
-            throw OAuthException("Ошибка получения device code: ${error.message}", response.code, body)
+        if (!isSuccessful) {
+            val error = parseErrorResponse(body, code)
+            throw OAuthException("Ошибка получения device code: ${error.message}", code, body)
         }
 
         try {
@@ -252,22 +249,23 @@ class DeviceFlowClient(
         Log.d("DeviceFlowClient", "Requesting token from endpoint: ${LogRedactor.redact(metadata.tokenEndpoint)} at=$startTs")
         Log.d("DeviceFlowClient", "Device code: [REDACTED]")
 
-        val response = client.newCall(request).execute()
-        val endTs = System.currentTimeMillis()
-        Log.d("DeviceFlowClient", "Token HTTP response code=${response.code} duration=${endTs - startTs}ms")
-        val body = response.body?.string() ?: ""
+        val (code, isSuccessful, body) = client.newCall(request).execute().use { response ->
+            val endTs = System.currentTimeMillis()
+            Log.d("DeviceFlowClient", "Token HTTP response code=${response.code} duration=${endTs - startTs}ms")
+            Triple(response.code, response.isSuccessful, response.body?.string() ?: "")
+        }
 
-        if (!response.isSuccessful) {
-            val error = parseErrorResponse(body, response.code)
-            throw OAuthException("Ошибка получения токена: ${error.message}", response.code, body)
+        if (!isSuccessful) {
+            val error = parseErrorResponse(body, code)
+            throw OAuthException("Ошибка получения токена: ${error.message}", code, body)
         }
 
         try {
             val json = JSONObject(body)
 
             if (json.has("error")) {
-                val error = parseErrorResponse(body, response.code)
-                throw OAuthException(error.message, response.code, body)
+                val error = parseErrorResponse(body, code)
+                throw OAuthException(error.message, code, body)
             }
 
             val accessToken = json.getString("access_token")
@@ -354,6 +352,13 @@ class DeviceFlowClient(
     }
 
     companion object {
+        val DEFAULT_SCOPES = listOf(
+            "urn:ietf:params:jmap:core",
+            "urn:ietf:params:jmap:mail",
+            "urn:ietf:params:jmap:submission",
+            "offline_access"
+        )
+
         fun createClient(): OkHttpClient = OAuthHttpClientFactory.sharedClient
     }
 }

@@ -106,77 +106,71 @@ fun SettingsScreen(
             )
         }
     ) { padding ->
-        val contentModifier = Modifier
-            .fillMaxSize()
-            .padding(padding)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-
-        if (isExpandedLayout) {
-            Row(
-                modifier = contentModifier,
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
-            ) {
-                Column(
-                    modifier = Modifier.weight(0.9f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (isExpandedLayout) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
-                    SecuritySection(onPinSetupClick = onPinSetupClick)
-                    PrivacySection(
-                        blockRemoteContent = blockRemoteContent,
-                        onBlockRemoteContentChange = { enabled ->
-                            blockRemoteContent = enabled
-                            scope.launch { preferencesManager.setBlockRemoteContent(enabled) }
-                        },
-                        notificationPrivacyMode = notificationPrivacyMode,
-                        onNotificationPrivacyModeChange = { mode ->
-                            notificationPrivacyMode = mode
-                            scope.launch { preferencesManager.setNotificationPrivacyMode(mode) }
-                        },
-                        clearCacheOnLogout = clearCacheOnLogout,
-                        onClearCacheOnLogoutChange = { enabled ->
-                            clearCacheOnLogout = enabled
-                            scope.launch { preferencesManager.setClearCacheOnLogout(enabled) }
-                        }
-                    )
-                    GesturesSection(
-                        swipeRightAction = swipeRightAction,
-                        swipeLeftAction = swipeLeftAction,
-                        onSwipeRightChange = { action ->
-                            swipeRightAction = action
-                            scope.launch { preferencesManager.setSwipeRightAction(action) }
-                        },
-                        onSwipeLeftChange = { action ->
-                            swipeLeftAction = action
-                            scope.launch { preferencesManager.setSwipeLeftAction(action) }
-                        }
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1.1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    SignatureSection(
-                        signature = signature,
-                        onSignatureChange = { signature = it },
-                        onSave = {
-                            scope.launch {
-                                preferencesManager.saveSignature(server, email, signature)
-                                snackbarHostState.showSnackbar("Подпись сохранена")
+                    Column(
+                        modifier = Modifier.weight(0.9f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SecuritySection(onPinSetupClick = onPinSetupClick)
+                        PrivacySection(
+                            blockRemoteContent = blockRemoteContent,
+                            onBlockRemoteContentChange = { enabled ->
+                                blockRemoteContent = enabled
+                                scope.launch { preferencesManager.setBlockRemoteContent(enabled) }
+                            },
+                            notificationPrivacyMode = notificationPrivacyMode,
+                            onNotificationPrivacyModeChange = { mode ->
+                                notificationPrivacyMode = mode
+                                scope.launch { preferencesManager.setNotificationPrivacyMode(mode) }
+                            },
+                            clearCacheOnLogout = clearCacheOnLogout,
+                            onClearCacheOnLogoutChange = { enabled ->
+                                clearCacheOnLogout = enabled
+                                scope.launch { preferencesManager.setClearCacheOnLogout(enabled) }
                             }
-                        }
-                    )
+                        )
+                        GesturesSection(
+                            swipeRightAction = swipeRightAction,
+                            swipeLeftAction = swipeLeftAction,
+                            onSwipeRightChange = { action ->
+                                swipeRightAction = action
+                                scope.launch { preferencesManager.setSwipeRightAction(action) }
+                            },
+                            onSwipeLeftChange = { action ->
+                                swipeLeftAction = action
+                                scope.launch { preferencesManager.setSwipeLeftAction(action) }
+                            }
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.weight(1.1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SignatureSection(
+                            signature = signature,
+                            onSignatureChange = { signature = it },
+                            onSave = {
+                                scope.launch {
+                                    preferencesManager.saveSignature(server, email, signature)
+                                    snackbarHostState.showSnackbar("Подпись сохранена")
+                                }
+                            }
+                        )
+                    }
                 }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            UpdateSection(updateCheckCoordinator, updateDownloadCoordinator, updateInstallCoordinator)
-            Spacer(modifier = Modifier.height(16.dp))
-            AppVersionFooter()
-        } else {
-            Column(
-                modifier = contentModifier,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            } else {
                 SecuritySection(onPinSetupClick = onPinSetupClick)
                 PrivacySection(
                     blockRemoteContent = blockRemoteContent,
@@ -207,7 +201,6 @@ fun SettingsScreen(
                         scope.launch { preferencesManager.setSwipeLeftAction(action) }
                     }
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 SignatureSection(
                     signature = signature,
                     onSignatureChange = { signature = it },
@@ -218,11 +211,10 @@ fun SettingsScreen(
                         }
                     }
                 )
-                Spacer(modifier = Modifier.height(16.dp))
-                UpdateSection(updateCheckCoordinator, updateDownloadCoordinator, updateInstallCoordinator)
-                Spacer(modifier = Modifier.height(16.dp))
-                AppVersionFooter()
             }
+            UpdateSection(updateCheckCoordinator, updateDownloadCoordinator, updateInstallCoordinator)
+            Spacer(modifier = Modifier.height(4.dp))
+            AppVersionFooter()
         }
     }
 }
@@ -291,7 +283,7 @@ private fun UpdateSection(
                     if (installCoordinator == null || downloadCoordinator == null || downloadState is UpdateDownloadState.Idle) {
                         UpdateCheckSection(checkState, checkCoordinator, downloadCoordinator, scope)
                     } else {
-                        UpdateDownloadSection(downloadState, downloadCoordinator, checkCoordinator, scope)
+                        UpdateDownloadSection(downloadState, checkState, downloadCoordinator, checkCoordinator, scope)
                     }
                 }
             }
@@ -372,6 +364,7 @@ private fun UpdateCheckSection(
 @Composable
 private fun UpdateDownloadSection(
     state: UpdateDownloadState,
+    checkState: UpdateCheckResult,
     downloadCoordinator: UpdateDownloadCoordinator,
     checkCoordinator: UpdateCheckCoordinator,
     scope: CoroutineScope
@@ -407,7 +400,24 @@ private fun UpdateDownloadSection(
             }
         }
         is UpdateDownloadState.Ready -> Unit
-        UpdateDownloadState.Cancelled, UpdateDownloadState.Idle -> Unit
+        UpdateDownloadState.Cancelled -> {
+            val freshManifest = (checkState as? UpdateCheckResult.UpdateAvailable)?.manifest
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = { downloadCoordinator.retryDownload(scope, freshManifest) }) {
+                    Text("Скачать снова")
+                }
+                TextButton(onClick = {
+                    downloadCoordinator.resetCancelled()
+                    scope.launch { checkCoordinator.checkForUpdate(BuildConfig.VERSION_CODE) }
+                }) {
+                    Text("Проверить снова")
+                }
+            }
+        }
+        UpdateDownloadState.Idle -> Unit
     }
 }
 

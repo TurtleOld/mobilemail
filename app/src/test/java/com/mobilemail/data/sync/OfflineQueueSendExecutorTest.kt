@@ -220,6 +220,8 @@ class OfflineQueueSendExecutorTest {
             draftId: String?
         ): Result<String> = error("not used")
 
+        override suspend fun deleteDraft(draftId: String): Result<Unit> = error("not used")
+
         override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =
             error("not used")
     }

@@ -29,8 +29,20 @@ private const val MOVED_SEARCH_CHUNK_SIZE = 500
 data class SearchPage(
     val items: List<DomainMessageListItem>,
     val nextPosition: Int?,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val serverError: Throwable? = null
 )
+
+interface SearchPageRepository {
+    suspend fun searchMessagesPage(
+        searchQuery: SearchQuery,
+        position: Int = 0,
+        limit: Int = 50,
+        dateFromMillis: Long? = dateRangeStartMillis(searchQuery.dateRange)
+    ): Result<SearchPage>
+
+    fun dateRangeStartMillis(dateRange: DateRange): Long?
+}
 
 class SearchRepository(
     private val jmapClient: JmapApi,
@@ -38,19 +50,29 @@ class SearchRepository(
     private val cachedLocalAccountId: String? = null,
     private val pendingOperationDao: PendingOperationDao? = null,
     private val clock: Clock? = null
-) : ISearchRepository {
+) : ISearchRepository, SearchPageRepository {
 
-    suspend fun searchMessagesPage(
+    override suspend fun searchMessagesPage(
         searchQuery: SearchQuery,
-        position: Int = 0,
-        limit: Int = 50,
-        dateFromMillis: Long? = dateRangeStartMillis(searchQuery.dateRange)
+        position: Int,
+        limit: Int,
+        dateFromMillis: Long?
     ): Result<SearchPage> {
         val remoteResult = searchRemoteMessagesPage(searchQuery, dateFromMillis, position, limit)
-        if (remoteResult is Result.Success) return remoteResult
-
-        return searchCachedMessagesPage(searchQuery, dateFromMillis, position, limit)
-            ?: remoteResult
+        return when {
+            remoteResult is Result.Success -> remoteResult
+            else -> {
+                val remoteError = (remoteResult as Result.Error).exception
+                val cachedResult = searchCachedMessagesPage(searchQuery, dateFromMillis, position, limit)
+                val cachedPage = (cachedResult as? Result.Success)?.data
+                when {
+                    cachedResult == null -> remoteResult
+                    cachedPage == null -> remoteResult
+                    cachedPage.items.isEmpty() && !cachedPage.hasMore -> remoteResult
+                    else -> Result.Success(cachedPage.copy(serverError = remoteError))
+                }
+            }
+        }
     }
 
     private suspend fun searchRemoteMessagesPage(
@@ -385,7 +407,7 @@ class SearchRepository(
             message.from.email.lowercase().contains(normalized)
     }
 
-    internal fun dateRangeStartMillis(dateRange: DateRange): Long? {
+    override fun dateRangeStartMillis(dateRange: DateRange): Long? {
         val searchClock = clock ?: Clock.systemDefaultZone()
         val now = searchClock.instant()
         return when (dateRange) {

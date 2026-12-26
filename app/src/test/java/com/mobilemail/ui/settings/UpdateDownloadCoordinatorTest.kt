@@ -572,4 +572,80 @@ class UpdateDownloadCoordinatorTest {
 
         assertEquals(listOf(2_000L), scheduler.scheduledCompletedAt)
     }
+
+    @Test
+    fun `retry after cancellation starts the same release again`() = runTest {
+        val downloadPort = FakeUpdateDownloadPort()
+        val store = FakeUpdateDownloadPersistencePort()
+        val coordinator = coordinator(downloadPort = downloadPort, store = store)
+        val theManifest = manifest(versionCode = 10505)
+
+        coordinator.startDownload(backgroundScope, theManifest)
+        runCurrent()
+        coordinator.cancelDownload(backgroundScope)
+        advanceTimeBy(600); runCurrent()
+
+        assertEquals(UpdateDownloadState.Cancelled, coordinator.state.value)
+        assertNull(store.loadPendingDownload())
+
+        coordinator.retryDownload(backgroundScope)
+        runCurrent()
+
+        assertEquals(2, downloadPort.enqueuedManifests.size)
+        assertEquals(theManifest, downloadPort.enqueuedManifests.last())
+        assertEquals(UpdateDownloadState.Requesting, coordinator.state.value)
+    }
+
+    @Test
+    fun `retry after check found a newer release uses the fresh manifest`() = runTest {
+        val downloadPort = FakeUpdateDownloadPort()
+        val store = FakeUpdateDownloadPersistencePort()
+        val coordinator = coordinator(downloadPort = downloadPort, store = store)
+        val oldManifest = manifest(versionCode = 10505)
+        val newManifest = manifest(versionCode = 10506)
+
+        coordinator.startDownload(backgroundScope, oldManifest)
+        runCurrent()
+        coordinator.cancelDownload(backgroundScope)
+        advanceTimeBy(600); runCurrent()
+
+        coordinator.retryDownload(backgroundScope, newManifest)
+        runCurrent()
+
+        assertEquals(newManifest, downloadPort.enqueuedManifests.last())
+    }
+
+    @Test
+    fun `resetting cancelled state returns to idle for a new check`() = runTest {
+        val downloadPort = FakeUpdateDownloadPort()
+        val store = FakeUpdateDownloadPersistencePort()
+        val coordinator = coordinator(downloadPort = downloadPort, store = store)
+
+        coordinator.startDownload(backgroundScope, manifest(versionCode = 10505))
+        runCurrent()
+        coordinator.cancelDownload(backgroundScope)
+        advanceTimeBy(600); runCurrent()
+        assertEquals(UpdateDownloadState.Cancelled, coordinator.state.value)
+
+        coordinator.resetCancelled()
+
+        assertEquals(UpdateDownloadState.Idle, coordinator.state.value)
+    }
+
+    @Test
+    fun `reconcileNow completes verification synchronously for a successful download`() = runTest {
+        val downloadPort = FakeUpdateDownloadPort()
+        downloadPort.setStatus(1L, DownloadStatus.Successful(APK_PATH, completedAtMillis = 5_000L))
+        val store = FakeUpdateDownloadPersistencePort(
+            pending = PendingDownload(manifest(), APK_PATH, downloadId = 1L)
+        )
+        val coordinator = coordinator(downloadPort = downloadPort, store = store)
+
+        coordinator.reconcileNow(backgroundScope, signaledDownloadId = 1L)
+
+        val state = coordinator.state.value
+        assertTrue("Expected Ready immediately after reconcileNow returns, got $state", state is UpdateDownloadState.Ready)
+        assertEquals(APK_PATH, (state as UpdateDownloadState.Ready).apkFilePath)
+        assertEquals(5_000L, store.getCompletedAtMillis())
+    }
 }

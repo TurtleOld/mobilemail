@@ -36,7 +36,10 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.mobilemail.domain.model.DeleteDestination
+import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
+import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.ui.messagedetail.content.MessageBodySection
 import com.mobilemail.ui.messagedetail.content.openExternalUriSafely
 import com.mobilemail.ui.common.MonogramAvatar
@@ -64,6 +67,13 @@ fun MessageDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showReplyMenu by remember { mutableStateOf(false) }
+    val sourceFolder = uiState.folders.firstOrNull { it.id == uiState.sourceFolderId }
+    val isInTrashOrSpam = MessageFolderPolicy.deleteDestinationForView(
+        sourceFolderId = uiState.sourceFolderId,
+        folders = uiState.folders,
+        messageMailboxIds = uiState.message?.mailboxIds
+    ) == DeleteDestination.PermanentlyDelete
+    val isInSpam = sourceFolder?.role == FolderRole.SPAM
 
     FeatureScreenEffects(
         uiState = uiState,
@@ -76,8 +86,8 @@ fun MessageDetailScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Удалить письмо?") },
-            text = { Text("Письмо будет удалено и вы вернетесь к списку входящих.") },
+            title = { Text("Удалить письмо навсегда?") },
+            text = { Text("Письмо будет удалено без возможности восстановления.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -205,13 +215,24 @@ fun MessageDetailScreen(
                         }) {
                             Icon(Icons.Default.Archive, contentDescription = "Архивировать")
                         }
-                        IconButton(onClick = {
-                            viewModel.reportSpam(
-                                onSuccess = onBack,
-                                onMessageRemoved = onMessageMoved
-                            )
-                        }) {
-                            Icon(Icons.Default.Report, contentDescription = "В спам")
+                        if (isInSpam) {
+                            IconButton(onClick = {
+                                viewModel.markNotSpam(
+                                    onSuccess = onBack,
+                                    onMessageRemoved = onMessageMoved
+                                )
+                            }) {
+                                Icon(Icons.Default.Inbox, contentDescription = "Не спам")
+                            }
+                        } else {
+                            IconButton(onClick = {
+                                viewModel.reportSpam(
+                                    onSuccess = onBack,
+                                    onMessageRemoved = onMessageMoved
+                                )
+                            }) {
+                                Icon(Icons.Default.Report, contentDescription = "В спам")
+                            }
                         }
                         IconButton(onClick = { showMoveDialog = true }) {
                             Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = "Переместить")
@@ -257,7 +278,13 @@ fun MessageDetailScreen(
                             }
                         }
                         // Кнопка удаления
-                        IconButton(onClick = { showDeleteDialog = true }) {
+                        IconButton(onClick = {
+                            if (isInTrashOrSpam) {
+                                showDeleteDialog = true
+                            } else {
+                                viewModel.deleteMessage(onBack, onMessageDeleted)
+                            }
+                        }) {
                             Icon(Icons.Default.Delete, contentDescription = "Удалить")
                         }
                     }
