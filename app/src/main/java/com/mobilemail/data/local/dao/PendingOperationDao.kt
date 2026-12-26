@@ -25,6 +25,9 @@ interface PendingOperationDao {
         "lastError = :lastError, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, attemptCount: Int, lastError: String?, updatedAt: Long)
 
+    @Query("UPDATE pending_operations SET payload = :payload WHERE id = :id")
+    suspend fun updatePayload(id: Long, payload: String): Int
+
     @Query("DELETE FROM pending_operations WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -93,10 +96,11 @@ interface PendingOperationDao {
     @Query("DELETE FROM pending_operations WHERE id = :id")
     suspend fun delete(id: Long)
 
-    @Query("UPDATE pending_operations SET status = 'pending', lastError = NULL, updatedAt = :updatedAt WHERE id = :id")
+    @Query("UPDATE pending_operations SET status = 'pending', attemptCount = 0, lastError = NULL, " +
+        "updatedAt = :updatedAt WHERE id = :id AND status IN ('failed', 'permanent_failed', 'unknown_outcome')")
     suspend fun retryById(id: Long, updatedAt: Long)
 
-    @Query("UPDATE pending_operations SET status = 'pending', lastError = NULL, " +
+    @Query("UPDATE pending_operations SET status = 'pending', attemptCount = 0, lastError = NULL, " +
         "updatedAt = :updatedAt WHERE status IN ('failed', 'permanent_failed') " +
         "AND server = :server AND email = :email")
     suspend fun retryAllFailed(server: String, email: String, updatedAt: Long)

@@ -3,6 +3,14 @@ package com.mobilemail.data.sync
 import android.content.Context
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** Сериализует запись, сохранение ссылок и очистку локальных копий вложений. */
+internal val attachmentStorageMutex = Mutex()
+
+internal suspend inline fun <T> withAttachmentStorageLock(crossinline block: suspend () -> T): T =
+    attachmentStorageMutex.withLock { block() }
 
 /**
  * Постоянное хранилище локальных копий вложений исходящих писем.
@@ -17,7 +25,7 @@ class AttachmentFileStore(private val root: File) {
     /**
      * Сохраняет копию вложения в каталоге аккаунта.
      *
-     * @param accountId аккаунт, которому принадлежит вложение.
+     * @param accountId локальный идентификатор аккаунта (сервер и email).
      * @param filename исходное имя файла, используется для расширения.
      * @param bytes содержимое вложения.
      * @return абсолютный путь сохранённой копии.
@@ -65,6 +73,27 @@ class AttachmentFileStore(private val root: File) {
     fun deleteLegacyOrphans(referencedPaths: Set<String>) {
         val legacyFiles = root.listFiles { file -> file.isFile } ?: return
         legacyFiles.filterNot { it.absolutePath in referencedPaths }.forEach { it.delete() }
+    }
+
+    /**
+     * Удаляет все копии, на которые не ссылается очередь или активные черновики,
+     * вместе с опустевшими каталогами аккаунтов.
+     *
+     * @param referencedPaths пути копий, которые ещё используются.
+     */
+    fun deleteOrphans(referencedPaths: Set<String>) {
+        if (!root.exists()) return
+        val entries = root.walkBottomUp().filter { it != root }.toList()
+        entries.forEach { entry ->
+            if (entry.isFile && entry.absolutePath !in referencedPaths) {
+                entry.delete()
+            }
+        }
+        entries.forEach { entry ->
+            if (entry.isDirectory && entry.list()?.isEmpty() == true) {
+                entry.delete()
+            }
+        }
     }
 
     private fun accountDir(accountId: String): File {

@@ -260,7 +260,7 @@ class JmapOAuthClient(
             }
 
             if (code != 200) {
-                error("JMAP session failed: код $code")
+                throw JmapHttpException(code, "JMAP session failed: код $code")
             }
 
             val created = parseSession(JSONObject(body))
@@ -645,7 +645,10 @@ class JmapOAuthClient(
                     "JMAP-сервер ответил ${response.code}: результат запроса неизвестен"
                 )
             }
-            error("JMAP request failed: код ${response.code}, сообщение: ${LogRedactor.redact(response.message)}")
+            throw JmapHttpException(
+                response.code,
+                "JMAP request failed: код ${response.code}, сообщение: ${LogRedactor.redact(response.message)}"
+            )
         }
 
         return JmapResponseValidator.ensureNoMethodError(JSONObject(responseBody))
@@ -797,7 +800,7 @@ class JmapOAuthClient(
                 if (response.code != HTTP_OK) {
                     val errorMessage = mapDownloadErrorCode(response.code)
                     Log.e("JmapOAuthClient", errorMessage)
-                    throw IllegalStateException(errorMessage)
+                    throw JmapHttpException(response.code, errorMessage)
                 }
 
                 val body = response.body
@@ -888,7 +891,10 @@ class JmapOAuthClient(
         }
 
         if (!response.isSuccessful) {
-            error("Upload failed: код ${response.code}")
+            throw JmapHttpException(
+                response.code,
+                "Upload failed: код ${response.code}"
+            )
         }
 
         val json = JSONObject(responseBody)
