@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.mobilemail.R
 import java.io.ByteArrayInputStream
+import java.io.File
 import kotlinx.coroutines.delay
 
 @Composable
@@ -44,11 +45,13 @@ internal fun HtmlMessageWebView(
     blockRemoteLoads: Boolean,
     isDarkTheme: Boolean,
     modifier: Modifier = Modifier,
+    inlineImages: Map<String, InlineImageSource> = emptyMap(),
 ) {
     val (minHeight, defaultHeight) = rememberHtmlWebViewHeightDefaults()
     var webViewHeight by remember(contentKey) { mutableStateOf(defaultHeight) }
     var isLoading by remember(contentKey) { mutableStateOf(true) }
     val currentBlockRemoteLoads by rememberUpdatedState(blockRemoteLoads)
+    val currentInlineImages by rememberUpdatedState(inlineImages)
     val currentContentKey by rememberUpdatedState(contentKey)
     val currentOnMeasuredHeight by rememberUpdatedState<(Dp) -> Unit> { measured ->
         webViewHeight = measured
@@ -93,6 +96,10 @@ internal fun HtmlMessageWebView(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val req = request ?: return blockedWebResourceResponse()
+                            val requestUrl = req.url?.toString()
+                            if (HtmlInlineImageResolver.isContentIdUrl(requestUrl)) {
+                                return inlineImageResponse(requestUrl, currentInlineImages)
+                            }
                             return if (
                                 HtmlMessageRemoteContentPolicy.shouldAllowRequest(
                                     uri = req.url,
@@ -153,6 +160,29 @@ internal fun HtmlMessageWebView(
             HtmlLoadingPlaceholder(minHeight = minHeight)
         }
     }
+}
+
+private fun inlineImageResponse(
+    url: String?,
+    sources: Map<String, InlineImageSource>
+): WebResourceResponse {
+    val source = HtmlInlineImageResolver.resolve(url, sources)
+        ?: return blockedWebResourceResponse()
+    val file = File(source.filePath)
+    if (!file.isFile || !file.canRead()) return blockedWebResourceResponse()
+    return runCatching {
+        WebResourceResponse(
+            source.mimeType,
+            null,
+            200,
+            "OK",
+            mapOf(
+                "Cache-Control" to "no-store",
+                "X-Content-Type-Options" to "nosniff"
+            ),
+            file.inputStream()
+        )
+    }.getOrElse { blockedWebResourceResponse() }
 }
 
 private fun blockedWebResourceResponse(): WebResourceResponse = WebResourceResponse(

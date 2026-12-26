@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ReplyAll
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -142,32 +143,67 @@ fun MessageDetailScreen(
         )
     }
 
+        uiState.attachmentPreview?.let { preview ->
+            AttachmentPreviewDialog(
+                preview = preview,
+                onDismiss = viewModel::dismissAttachmentPreview
+            )
+        }
+
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 uiState.message?.let { message ->
                     Surface(tonalElevation = 2.dp) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FilledTonalButton(
-                                onClick = { onReply?.invoke(message) },
-                                modifier = Modifier.weight(1f),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.detail_reply))
+                                OutlinedTextField(
+                                    value = uiState.quickReplyText,
+                                    onValueChange = viewModel::updateQuickReply,
+                                    modifier = Modifier.weight(1f),
+                                    placeholder = { Text(stringResource(R.string.detail_quick_reply_hint)) },
+                                    maxLines = 3,
+                                    enabled = !uiState.isSendingQuickReply,
+                                )
+                                IconButton(
+                                    onClick = viewModel::sendQuickReply,
+                                    enabled = !uiState.isSendingQuickReply && uiState.quickReplyText.isNotBlank(),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = stringResource(R.string.detail_quick_reply_send),
+                                    )
+                                }
                             }
-                            OutlinedButton(
-                                onClick = { onForward?.invoke(message) },
-                                modifier = Modifier.weight(1f),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.detail_forward))
+                                FilledTonalButton(
+                                    onClick = { onReply?.invoke(message) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.detail_reply))
+                                }
+                                OutlinedButton(
+                                    onClick = { onForward?.invoke(message) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.detail_forward))
+                                }
                             }
                         }
                     }
@@ -313,15 +349,20 @@ fun MessageDetailScreen(
             }
         } else {
             uiState.message?.let { message ->
-                MessageContent(
-                    message = message,
+                ThreadMessageFeed(
+                    messages = uiState.threadMessages.ifEmpty { listOf(message) },
+                    selectedMessageId = message.id,
                     accountKey = viewModel.accountKey,
                     attachmentProgress = uiState.attachmentProgress,
+                    inlineFiles = uiState.inlineFiles,
                     onDownloadAttachment = { attachmentId, filename, mimeType, isBlobId ->
                         viewModel.downloadAttachment(attachmentId, filename, mimeType, isBlobId)
                     },
                     onOpenAttachment = { attachmentId, filename, mimeType, isBlobId ->
-                        viewModel.openAttachment(attachmentId, filename, mimeType, isBlobId)
+                        viewModel.previewAttachment(attachmentId, filename, mimeType, isBlobId)
+                    },
+                    onShareAttachment = { attachmentId, filename, mimeType, isBlobId ->
+                        viewModel.shareAttachment(attachmentId, filename, mimeType, isBlobId)
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -347,8 +388,10 @@ fun MessageContent(
     modifier: Modifier = Modifier,
     accountKey: String = "",
     attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
+    inlineFiles: Map<String, String> = emptyMap(),
     onDownloadAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
+    onShareAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     val configuration = LocalConfiguration.current
     val locale = configuration.locales[0]
@@ -420,8 +463,10 @@ fun MessageContent(
             accountKey = accountKey,
             message = message,
             attachmentProgress = attachmentProgress,
+            inlineFiles = inlineFiles,
             onDownloadAttachment = onDownloadAttachment,
             onOpenAttachment = onOpenAttachment,
+            onShareAttachment = onShareAttachment,
             isExpandedLayout = isExpandedLayout
         )
     }
@@ -442,7 +487,7 @@ internal fun formatEmailAddressForHeader(
 }
 
 @Composable
-private fun MessageExpandedContent(
+internal fun MessageExpandedContent(
     accountKey: String,
     message: MessageDetail,
     attachmentProgress: Map<String, AttachmentProgress>,
@@ -450,6 +495,8 @@ private fun MessageExpandedContent(
     onOpenAttachment: (String, String, String, Boolean) -> Unit,
     isExpandedLayout: Boolean,
     modifier: Modifier = Modifier,
+    inlineFiles: Map<String, String> = emptyMap(),
+    onShareAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         if (message.attachments.isNotEmpty()) {
@@ -468,6 +515,9 @@ private fun MessageExpandedContent(
                     },
                     onOpen = {
                         onOpenAttachment(attachment.id, attachment.filename, attachment.mime, attachment.isBlobId)
+                    },
+                    onShare = {
+                        onShareAttachment(attachment.id, attachment.filename, attachment.mime, attachment.isBlobId)
                     }
                 )
             }
@@ -477,7 +527,8 @@ private fun MessageExpandedContent(
         MessageBodySection(
             accountKey = accountKey,
             message = message,
-            isExpandedLayout = isExpandedLayout
+            isExpandedLayout = isExpandedLayout,
+            inlineFiles = inlineFiles
         )
     }
 }
@@ -500,7 +551,8 @@ fun AttachmentItem(
     attachment: com.mobilemail.domain.model.Attachment,
     onDownload: () -> Unit,
     onOpen: () -> Unit,
-    progress: AttachmentProgress? = null
+    progress: AttachmentProgress? = null,
+    onShare: () -> Unit = {}
 ) {
     val sizeText = attachmentFileSize(attachment.size)
     val attachmentDescription = stringResource(
@@ -575,6 +627,9 @@ fun AttachmentItem(
                 }
                 TextButton(onClick = onDownload) {
                     Text(stringResource(R.string.detail_attachment_download), style = MaterialTheme.typography.labelSmall)
+                }
+                TextButton(onClick = onShare) {
+                    Text(stringResource(R.string.detail_attachment_share), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

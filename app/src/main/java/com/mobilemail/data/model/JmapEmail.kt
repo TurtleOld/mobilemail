@@ -20,7 +20,24 @@ data class JmapEmail(
     val htmlBody: List<BodyPart>? = null,
     val messageId: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val attachments: List<JmapBodyPart>? = null
+)
+
+data class JmapBodyPart(
+    val partId: String? = null,
+    val blobId: String? = null,
+    val size: Long = 0,
+    val name: String? = null,
+    val type: String = "",
+    val subtype: String = "",
+    val disposition: String? = null,
+    val cid: String? = null
+)
+
+data class JmapThread(
+    val id: String,
+    val emailIds: List<String> = emptyList()
 )
 
 data class EmailAddress(

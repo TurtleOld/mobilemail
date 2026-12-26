@@ -6,6 +6,7 @@ import com.mobilemail.data.model.EmailAddress as DataEmailAddress
 import com.mobilemail.data.model.EmailSubmissionStatus as DataEmailSubmissionStatus
 import com.mobilemail.data.model.Folder as DataFolder
 import com.mobilemail.data.model.FolderRole as DataFolderRole
+import com.mobilemail.data.model.InlineResource as DataInlineResource
 import com.mobilemail.data.model.MessageBody as DataMessageBody
 import com.mobilemail.data.model.MessageDetail as DataMessageDetail
 import com.mobilemail.data.model.MessageFlags as DataMessageFlags
@@ -61,6 +62,14 @@ fun Attachment.toData() = DataAttachment(
     isBlobId = isBlobId
 )
 
+fun DataInlineResource.toDomain() = InlineResource(
+    contentId = contentId,
+    blobId = blobId,
+    mime = mime,
+    size = size,
+    filename = filename
+)
+
 fun DataMessageListItem.toDomain() = MessageListItem(
     id = id,
     threadId = threadId,
@@ -69,7 +78,8 @@ fun DataMessageListItem.toDomain() = MessageListItem(
     snippet = snippet,
     date = date,
     flags = flags.toDomain(),
-    size = size
+    size = size,
+    threadCount = threadCount
 )
 
 fun DataMessageDetail.toDomain() = MessageDetail(
@@ -87,7 +97,8 @@ fun DataMessageDetail.toDomain() = MessageDetail(
     flags = flags.toDomain(),
     messageId = messageId,
     inReplyTo = inReplyTo,
-    references = references
+    references = references,
+    inlineResources = inlineResources.map { it.toDomain() }
 )
 
 fun DataEmailSubmissionStatus.toDomain() = EmailSubmissionStatus(

@@ -82,6 +82,7 @@ fun SettingsScreen(
     var blockRemoteContent by remember { mutableStateOf(true) }
     var notificationPrivacyMode by remember { mutableStateOf(NotificationPrivacyMode.SHOW_DETAILS) }
     var clearCacheOnLogout by remember { mutableStateOf(true) }
+    var collapseThreads by remember { mutableStateOf(true) }
     var swipeRightAction by remember { mutableStateOf(SwipeAction.ARCHIVE) }
     var swipeLeftAction  by remember { mutableStateOf(SwipeAction.DELETE) }
 
@@ -90,6 +91,7 @@ fun SettingsScreen(
         blockRemoteContent = preferencesManager.isBlockRemoteContentEnabled()
         notificationPrivacyMode = preferencesManager.getNotificationPrivacyMode()
         clearCacheOnLogout = preferencesManager.isClearCacheOnLogoutEnabled()
+        collapseThreads = preferencesManager.isCollapseThreadsEnabled()
         preferencesManager.swipeRightAction.collect { swipeRightAction = it }
     }
     LaunchedEffect(Unit) {
@@ -144,6 +146,13 @@ fun SettingsScreen(
                                 scope.launch { preferencesManager.setClearCacheOnLogout(enabled) }
                             }
                         )
+                        MailSection(
+                            collapseThreads = collapseThreads,
+                            onCollapseThreadsChange = { enabled ->
+                                collapseThreads = enabled
+                                scope.launch { preferencesManager.setCollapseThreads(enabled) }
+                            }
+                        )
                         GesturesSection(
                             swipeRightAction = swipeRightAction,
                             swipeLeftAction = swipeLeftAction,
@@ -190,6 +199,13 @@ fun SettingsScreen(
                     onClearCacheOnLogoutChange = { enabled ->
                         clearCacheOnLogout = enabled
                         scope.launch { preferencesManager.setClearCacheOnLogout(enabled) }
+                    }
+                )
+                MailSection(
+                    collapseThreads = collapseThreads,
+                    onCollapseThreadsChange = { enabled ->
+                        collapseThreads = enabled
+                        scope.launch { preferencesManager.setCollapseThreads(enabled) }
                     }
                 )
                 GesturesSection(
@@ -676,6 +692,28 @@ private fun SecuritySection(
                 Icons.Default.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun MailSection(
+    collapseThreads: Boolean,
+    onCollapseThreadsChange: (Boolean) -> Unit,
+) {
+    Text(
+        text = stringResource(R.string.settings_mail_section),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Medium
+    )
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            PrivacyToggleRow(
+                title = stringResource(R.string.settings_collapse_threads_title),
+                subtitle = stringResource(R.string.settings_collapse_threads_subtitle),
+                checked = collapseThreads,
+                onCheckedChange = onCollapseThreadsChange
             )
         }
     }

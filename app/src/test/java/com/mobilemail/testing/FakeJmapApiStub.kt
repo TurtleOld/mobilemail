@@ -8,6 +8,7 @@ import com.mobilemail.data.model.JmapAccount
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
+import com.mobilemail.data.model.JmapThread
 import com.mobilemail.data.model.PrimaryAccounts
 import java.io.File
 
@@ -59,6 +60,11 @@ internal open class FakeJmapApiStub : JmapApi {
     var getEmailsHandler: suspend (ids: List<String>, properties: List<String>?) -> List<JmapEmail> = { ids, _ ->
         ids.map { sampleJmapEmail(it) }
     }
+    var threads: Map<String, JmapThread> = emptyMap()
+    val collapseThreadsRequests = mutableListOf<Boolean>()
+    var downloadAttachmentHandler: suspend (blobId: String, destination: File) -> Unit = { _, _ ->
+        error("unused")
+    }
 
     override suspend fun getSession(): JmapSession {
         sessionFailure?.let { throw it }
@@ -106,6 +112,34 @@ internal open class FakeJmapApiStub : JmapApi {
         return queryResult to emails
     }
 
+    override suspend fun queryAndGetEmailsWithState(
+        mailboxId: String?,
+        accountId: String?,
+        position: Int,
+        limit: Int,
+        filter: Map<String, Any>?,
+        searchText: String?,
+        properties: List<String>?,
+        collapseThreads: Boolean
+    ): com.mobilemail.data.jmap.JmapEmailBatchResult {
+        collapseThreadsRequests += collapseThreads
+        return super<JmapApi>.queryAndGetEmailsWithState(
+            mailboxId = mailboxId,
+            accountId = accountId,
+            position = position,
+            limit = limit,
+            filter = filter,
+            searchText = searchText,
+            properties = properties
+        )
+    }
+
+    override suspend fun getThread(threadId: String, accountId: String?): JmapThread? =
+        threads[threadId]
+
+    override suspend fun getThreads(ids: List<String>, accountId: String?): List<JmapThread> =
+        ids.mapNotNull { threads[it] }
+
     override suspend fun updateEmailKeywords(
         emailId: String,
         keywords: Map<String, Boolean>,
@@ -126,7 +160,11 @@ internal open class FakeJmapApiStub : JmapApi {
         accountId: String?,
         destination: File,
         onProgress: (Long, Long?) -> Unit
-    ) = error("unused")
+    ) {
+        downloadAttachmentHandler(blobId, destination)
+        val length = destination.length()
+        onProgress(length, length)
+    }
 
     override suspend fun uploadAttachment(
         data: ByteArray,

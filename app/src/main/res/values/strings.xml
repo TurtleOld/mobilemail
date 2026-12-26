@@ -94,6 +94,7 @@
     <string name="messages_empty">Нет писем</string>
     <string name="messages_append_error">Ошибка загрузки дополнительных писем</string>
     <string name="messages_folder_unread_description">%1$s, непрочитанных %2$d</string>
+    <string name="messages_thread_count_description">Сообщений в цепочке: %1$d</string>
 
     <string name="date_today">Сегодня</string>
     <string name="date_yesterday">Вчера</string>
@@ -101,6 +102,7 @@
     <string name="message_starred">В избранном</string>
     <string name="message_important">Важное</string>
     <string name="message_has_attachments">Есть вложения</string>
+    <string name="message_thread_count">%1$d</string>
 
     <string name="drawer_compose">Написать письмо</string>
     <string name="drawer_outbox">Очередь синхронизации</string>
@@ -138,6 +140,22 @@
     <string name="attachment_content_description">Вложение %1$s, %2$s</string>
     <string name="detail_attachment_open">Открыть</string>
     <string name="detail_attachment_download">Скачать</string>
+    <string name="detail_attachment_share">Поделиться</string>
+    <string name="detail_attachment_share_chooser">Поделиться вложением</string>
+    <string name="detail_attachment_share_failed">Не удалось поделиться вложением</string>
+    <string name="detail_attachment_preview_title">Предпросмотр вложения</string>
+    <string name="detail_attachment_preview_error">Не удалось открыть предпросмотр</string>
+    <string name="detail_attachment_preview_close">Закрыть</string>
+    <string name="detail_attachment_preview_page">Страница %1$d</string>
+    <string name="detail_thread_expand">Развернуть сообщение</string>
+    <string name="detail_thread_collapse">Свернуть сообщение</string>
+    <string name="detail_thread_messages_count">Сообщений в цепочке: %1$d</string>
+    <string name="detail_quick_reply_hint">Быстрый ответ</string>
+    <string name="detail_quick_reply_send">Отправить быстрый ответ</string>
+    <string name="detail_quick_reply_sending">Отправка ответа…</string>
+    <string name="detail_quick_reply_sent">Ответ отправлен</string>
+    <string name="detail_quick_reply_failed">Не удалось отправить ответ: %1$s</string>
+    <string name="detail_quick_reply_empty">Введите текст ответа</string>
     <string name="detail_body_empty">Письмо не содержит текста</string>
     <string name="remote_content_blocked_title">Удалённый контент заблокирован</string>
     <string name="remote_content_blocked_message">Внешние изображения и трекеры отключены для защиты конфиденциальности.</string>
@@ -312,6 +330,9 @@
     <string name="settings_security">Безопасность</string>
     <string name="settings_pin_setup_title">Настроить вход по PIN-коду</string>
     <string name="settings_pin_setup_subtitle">PIN-код и биометрия</string>
+    <string name="settings_mail_section">Почта</string>
+    <string name="settings_collapse_threads_title">Группировать письма в цепочки</string>
+    <string name="settings_collapse_threads_subtitle">Объединять ответы одной переписки в одну строку списка</string>
     <string name="settings_gestures">Жесты</string>
     <string name="settings_swipe_right">Свайп вправо →</string>
     <string name="settings_swipe_left">← Свайп влево</string>

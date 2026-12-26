@@ -9,11 +9,17 @@ import com.mobilemail.data.repository.MailRepository
 
 class MailPagingSource(
     private val repository: MailRepository,
-    private val folderId: String
+    private val folderId: String,
+    private val collapseThreads: Boolean = false
 ) : PagingSource<Int, MessageListItem>() {
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, MessageListItem> {
         val position = params.key ?: 0
-        return repository.getMessagesPage(folderId, position, params.loadSize).fold(
+        return repository.getMessagesPage(
+            folderId = folderId,
+            position = position,
+            limit = params.loadSize,
+            collapseThreads = collapseThreads
+        ).fold(
             onError = { LoadResult.Error(it) },
             onSuccess = { page ->
                 LoadResult.Page(

@@ -35,7 +35,7 @@ internal object HtmlDocumentComposer {
     private const val MAX_VIEWPORT_WIDTH_PX = 1280
 
     fun contentSecurityPolicy(blockRemoteLoads: Boolean): String {
-        val imgSrc = if (blockRemoteLoads) "data:" else "https: http: data:"
+        val imgSrc = if (blockRemoteLoads) "data: cid:" else "https: http: data: cid:"
         return listOf(
             "default-src 'none'",
             "script-src 'none'",

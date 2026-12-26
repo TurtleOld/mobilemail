@@ -8,10 +8,12 @@ import com.mobilemail.data.model.EmailAddress
 import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.EmailSubmissionStatus
 import com.mobilemail.data.model.JmapAccount
+import com.mobilemail.data.model.JmapBodyPart
 import com.mobilemail.data.model.JmapCoreCapabilities
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
+import com.mobilemail.data.model.JmapThread
 import com.mobilemail.data.model.PrimaryAccounts
 import com.mobilemail.data.oauth.OAuthAccessTokenProvider
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
@@ -84,6 +86,13 @@ class JmapOAuthClient(
         private val accountTokenMutexes = ConcurrentHashMap<String, Mutex>()
         private val lock = Any()
         private val BODY_PROPERTIES = setOf("bodyStructure", "bodyValues", "textBody", "htmlBody")
+        private val DEFAULT_EMAIL_PROPERTIES = listOf(
+            "id", "threadId", "mailboxIds", "keywords", "size",
+            "receivedAt", "hasAttachment", "preview", "subject",
+            "from", "to", "cc", "bcc", "bodyStructure", "bodyValues",
+            "textBody", "htmlBody", "messageId", "inReplyTo", "references",
+            "attachments"
+        )
 
         private fun tokenMutexFor(serverUrl: String, email: String): Mutex {
             val key = "${serverUrl.normalizeServerUrl()}:$email"
@@ -610,14 +619,7 @@ class JmapOAuthClient(
     ): List<JmapEmail> {
         val targetAccountId = resolveAccountId(accountId)
 
-        val defaultProperties = listOf(
-            "id", "threadId", "mailboxIds", "keywords", "size",
-            "receivedAt", "hasAttachment", "preview", "subject",
-            "from", "to", "cc", "bcc", "bodyStructure", "bodyValues",
-            "textBody", "htmlBody", "messageId", "inReplyTo", "references"
-        )
-
-        val requestedProperties = properties ?: defaultProperties
+        val requestedProperties = properties ?: DEFAULT_EMAIL_PROPERTIES
         val idsArray = JSONArray().apply { ids.forEach { put(it) } }
         val propertiesArray = JSONArray().apply { requestedProperties.forEach { put(it) } }
 
@@ -652,6 +654,33 @@ class JmapOAuthClient(
         return emails
     }
 
+    override suspend fun getThreads(ids: List<String>, accountId: String?): List<JmapThread> {
+        if (ids.isEmpty()) return emptyList()
+        val targetAccountId = resolveAccountId(accountId)
+        val params = JSONObject().apply {
+            put("accountId", targetAccountId)
+            put("ids", JSONArray().apply { ids.forEach { put(it) } })
+        }
+        val methodCall = JSONArray().apply {
+            put("Thread/get")
+            put(params)
+            put("0")
+        }
+        val response = makeRequest(getApiUrl(), buildJmapRequest(methodCall))
+        val data = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val list = data.optJSONArray("list") ?: return emptyList()
+        return List(list.length()) { index ->
+            val thread = list.getJSONObject(index)
+            JmapThread(
+                id = thread.optString("id"),
+                emailIds = parseStringArray(thread.optJSONArray("emailIds"))
+            )
+        }
+    }
+
+    override suspend fun getThread(threadId: String, accountId: String?): JmapThread? =
+        getThreads(listOf(threadId), accountId).firstOrNull()
+
     override suspend fun queryAndGetEmails(
         mailboxId: String?,
         accountId: String?,
@@ -681,6 +710,48 @@ class JmapOAuthClient(
         filter: Map<String, Any>?,
         searchText: String?,
         properties: List<String>?
+    ): JmapEmailBatchResult = queryAndGetEmailsBatch(
+        mailboxId = mailboxId,
+        accountId = accountId,
+        position = position,
+        limit = limit,
+        filter = filter,
+        searchText = searchText,
+        properties = properties,
+        collapseThreads = false
+    )
+
+    @Suppress("LongParameterList")
+    override suspend fun queryAndGetEmailsWithState(
+        mailboxId: String?,
+        accountId: String?,
+        position: Int,
+        limit: Int,
+        filter: Map<String, Any>?,
+        searchText: String?,
+        properties: List<String>?,
+        collapseThreads: Boolean
+    ): JmapEmailBatchResult = queryAndGetEmailsBatch(
+        mailboxId = mailboxId,
+        accountId = accountId,
+        position = position,
+        limit = limit,
+        filter = filter,
+        searchText = searchText,
+        properties = properties,
+        collapseThreads = collapseThreads
+    )
+
+    @Suppress("LongParameterList")
+    private suspend fun queryAndGetEmailsBatch(
+        mailboxId: String?,
+        accountId: String?,
+        position: Int,
+        limit: Int,
+        filter: Map<String, Any>?,
+        searchText: String?,
+        properties: List<String>?,
+        collapseThreads: Boolean
     ): JmapEmailBatchResult {
         val session = getSession()
         val targetAccountId = resolveAccountId(accountId)
@@ -694,7 +765,8 @@ class JmapOAuthClient(
             filter,
             position,
             effectiveLimit,
-            callId = "q0"
+            callId = "q0",
+            collapseThreads = collapseThreads
         )
         val getMethodCall = buildGetMethodCall(targetAccountId, properties, backReferenceCallId = "q0")
 
@@ -715,6 +787,7 @@ class JmapOAuthClient(
         )
     }
 
+    @Suppress("LongParameterList")
     private fun buildQueryMethodCall(
         accountId: String,
         mailboxId: String?,
@@ -723,7 +796,8 @@ class JmapOAuthClient(
         position: Int,
         limit: Int,
         callId: String,
-        calculateTotal: Boolean = true
+        calculateTotal: Boolean = true,
+        collapseThreads: Boolean = false
     ): JSONArray {
         val filterJson = filter?.let { JSONObject(it) } ?: JSONObject().apply {
             if (mailboxId != null) put("inMailbox", mailboxId)
@@ -742,6 +816,7 @@ class JmapOAuthClient(
             put("position", position)
             put("limit", limit)
             if (calculateTotal) put("calculateTotal", true)
+            if (collapseThreads) put("collapseThreads", true)
         }
         return JSONArray().apply { put("Email/query"); put(params); put(callId) }
     }
@@ -751,13 +826,7 @@ class JmapOAuthClient(
         properties: List<String>?,
         backReferenceCallId: String
     ): JSONArray {
-        val defaultProperties = listOf(
-            "id", "threadId", "mailboxIds", "keywords", "size",
-            "receivedAt", "hasAttachment", "preview", "subject",
-            "from", "to", "cc", "bcc", "bodyStructure", "bodyValues",
-            "textBody", "htmlBody", "messageId", "inReplyTo", "references"
-        )
-        val requestedProperties = properties ?: defaultProperties
+        val requestedProperties = properties ?: DEFAULT_EMAIL_PROPERTIES
         val propertiesArray = JSONArray().apply { requestedProperties.forEach { put(it) } }
         val params = JSONObject().apply {
             put("accountId", accountId)
@@ -871,7 +940,28 @@ class JmapOAuthClient(
                     ))
                 }
                 list
+            },
+            attachments = json.optJSONArray("attachments")?.let { array ->
+                List(array.length()) { index -> parseBodyPart(array.getJSONObject(index)) }
             }
+        )
+    }
+
+    private fun parseBodyPart(part: JSONObject): JmapBodyPart {
+        val dispositionObject = part.optJSONObject("disposition")
+        val disposition = dispositionObject?.optStringOrNull("disposition")
+            ?: part.optStringOrNull("disposition")
+        val name = part.optStringOrNull("name")
+            ?: dispositionObject?.optJSONObject("params")?.optStringOrNull("filename")
+        return JmapBodyPart(
+            partId = part.optStringOrNull("partId"),
+            blobId = part.optStringOrNull("blobId"),
+            size = part.optLong("size", 0),
+            name = name,
+            type = part.optString("type", "").lowercase(),
+            subtype = part.optString("subtype", "").lowercase(),
+            disposition = disposition,
+            cid = part.optStringOrNull("cid")
         )
     }
 

@@ -28,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -174,7 +176,11 @@ fun EmailListItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (message.flags.starred || message.flags.important || message.flags.hasAttachments) {
+                    val hasFlagBadges = message.flags.starred ||
+                        message.flags.important ||
+                        message.flags.hasAttachments
+                    val hasThreadBadge = message.threadCount > 1
+                    if (hasFlagBadges || hasThreadBadge) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (message.flags.starred) {
                                 Icon(
@@ -199,6 +205,26 @@ fun EmailListItem(
                                     tint = cs.primary,
                                     modifier = Modifier.size(14.dp),
                                 )
+                            }
+                            if (hasThreadBadge) {
+                                val threadDescription = stringResource(
+                                    R.string.messages_thread_count_description,
+                                    message.threadCount
+                                )
+                                Surface(
+                                    color = cs.secondaryContainer,
+                                    contentColor = cs.onSecondaryContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .semantics { contentDescription = threadDescription },
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.message_thread_count, message.threadCount),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                         }
                     }

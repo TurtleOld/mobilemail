@@ -33,7 +33,6 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.mobilemail.data.repository.Mappers.toMessageListItem as entityToMessageListItem
-import com.mobilemail.data.repository.AttachmentParser.parseAttachments
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.repository.IMailRepository
 import com.mobilemail.domain.model.Folder as DomainFolder
@@ -413,7 +412,7 @@ class MailRepository(
                 dao.deleteMessageById(email.id, accountKey)
             } else {
                 dao.deleteMessageOutsideFolders(email.id, activeFolders, accountKey)
-                val item = email.toMessageListItem(::parseAttachments)
+                val item = email.toMessageListItem()
                 activeFolders.forEach { folderId ->
                     entities += item.toMessageEntity(folderId, accountId, accountKey).copy(syncedAt = now)
                 }
@@ -448,7 +447,7 @@ class MailRepository(
                 folderDao?.resetFolderSyncStates(key)
                 if (batch.emails.isNotEmpty()) {
                     val entities = batch.emails.map { email ->
-                        email.toMessageListItem(::parseAttachments)
+                        email.toMessageListItem()
                             .toMessageEntity(inbox.id, accountId, key)
                             .copy(syncedAt = now)
                     }
@@ -502,7 +501,8 @@ class MailRepository(
         folderId: String,
         position: Int = 0,
         limit: Int = 50,
-        @Suppress("UNUSED_PARAMETER") forceRefresh: Boolean = false
+        @Suppress("UNUSED_PARAMETER") forceRefresh: Boolean = false,
+        collapseThreads: Boolean = false
     ): Result<MessagePage> = runCatchingSuspend {
         Log.d("MailRepository", "Загрузка писем для папки: $folderId")
         val cachedMessages = localAccountId?.let {
@@ -528,13 +528,18 @@ class MailRepository(
                 limit = limit,
                 pendingActions = pendingActions,
                 expectedEpoch = fetchStartEpoch,
-                expectedEmailState = initialEmailState
+                expectedEmailState = initialEmailState,
+                collapseThreads = collapseThreads
             )
             if (fetched is PageFetchResult.Immediate) {
                 return@runCatchingSuspend fetched.page
             }
             val loaded = fetched as PageFetchResult.Loaded
-            val serverMessages = loaded.emails.map { it.toMessageListItem(::parseAttachments) }
+            val serverMessages = applyThreadCounts(
+                items = loaded.emails.map { it.toMessageListItem() },
+                accountId = accountId,
+                collapseThreads = collapseThreads
+            )
             val movedOnFirstPage = pendingMovedIdsForFirstPage(folderId, pendingActions)
             persistEmailsToRoom(
                 result = serverMessages,
@@ -566,7 +571,8 @@ class MailRepository(
                 limit = limit,
                 cachedMessages = cachedMessages,
                 queryState = folderMetadata?.queryState,
-                pendingActions = pendingActions
+                pendingActions = pendingActions,
+                collapseThreads = collapseThreads
             )
             if (fallback != null) return@runCatchingSuspend fallback
             throw e
@@ -591,14 +597,18 @@ class MailRepository(
         limit: Int,
         pendingActions: PendingLocalActions,
         expectedEpoch: Long,
-        expectedEmailState: String?
+        expectedEmailState: String?,
+        collapseThreads: Boolean
     ): PageFetchResult {
         val batch = client.queryAndGetEmailsWithState(
             mailboxId = folderId,
             accountId = accountId,
             position = position,
             limit = limit,
-            properties = LIST_PROPERTIES
+            filter = null,
+            searchText = null,
+            properties = LIST_PROPERTIES,
+            collapseThreads = collapseThreads
         )
         return if (batch.queryResult.ids.isEmpty()) {
             PageFetchResult.Immediate(
@@ -691,13 +701,35 @@ class MailRepository(
         pageSize >= limit
     }
 
+    private suspend fun applyThreadCounts(
+        items: List<MessageListItem>,
+        accountId: String,
+        collapseThreads: Boolean
+    ): List<MessageListItem> {
+        if (!collapseThreads) return items
+        val threadIds = items.map { it.threadId }.filter { it.isNotBlank() }.distinct()
+        if (threadIds.isEmpty()) return items
+        val counts = try {
+            client.getThreads(threadIds, accountId).associate { it.id to it.emailIds.size }
+        } catch (e: Exception) {
+            Log.e("MailRepository", "Не удалось получить размеры тредов", e)
+            emptyMap()
+        }
+        if (counts.isEmpty()) return items
+        return items.map { item ->
+            val count = counts[item.threadId]?.takeIf { it > 0 } ?: 1
+            item.copy(threadCount = count)
+        }
+    }
+
     private suspend fun cachedFallbackPage(
         folderId: String,
         position: Int,
         limit: Int,
         cachedMessages: List<MessageEntity>?,
         queryState: String?,
-        pendingActions: PendingLocalActions
+        pendingActions: PendingLocalActions,
+        collapseThreads: Boolean
     ): MessagePage? {
         val cached = cachedMessages ?: return null
         val items = cached.map { it.toMessageListItem() }
@@ -706,14 +738,54 @@ class MailRepository(
             items, folderId, pendingActions, position == 0, movedOnFirstPage
         )
         if (cached.isEmpty() && effective.isEmpty()) return null
+        val displayed = if (collapseThreads) collapseCachedThreads(folderId, effective) else effective
         Log.d("MailRepository", "Возвращаем кэшированные письма из-за ошибки сети")
         return MessagePage(
-            items = effective.map { it.toDomain() },
+            items = displayed.map { it.toDomain() },
             nextPosition = (position + cached.size).takeIf { cached.size >= limit },
             hasMore = cached.size >= limit,
             queryState = queryState,
             fromCache = true
         )
+    }
+
+    private suspend fun collapseCachedThreads(
+        folderId: String,
+        items: List<MessageListItem>
+    ): List<MessageListItem> {
+        val account = localAccountId ?: return items
+        val cachedThreadRows = messageDao
+            ?.getMessagesByFolderPaged(folderId, account, CACHE_THREAD_SCAN_LIMIT, 0)
+            .orEmpty()
+        val counts = cachedThreadRows.groupingBy { it.threadId }.eachCount()
+        return items.distinctBy { it.threadId }.map { item ->
+            item.copy(threadCount = maxOf(item.threadCount, counts[item.threadId] ?: 1))
+        }
+    }
+
+    /**
+     * Загружает все сообщения треда через JMAP `Thread/get` + `Email/get`
+     * в хронологическом порядке.
+     */
+    suspend fun getThreadMessages(threadId: String): Result<List<DomainMessageDetail>> = runCatchingSuspend {
+        if (threadId.isBlank()) error("Пустой threadId")
+        val accountId = resolveAccountId()
+        val thread = client.getThread(threadId, accountId) ?: error("Тред не найден")
+        if (thread.emailIds.isEmpty()) return@runCatchingSuspend emptyList()
+        val maxObjects = client.getSession().coreLimits?.maxObjectsInGet?.takeIf { it > 0 }
+            ?: DEFAULT_MAX_OBJECTS_IN_GET
+        val emails = thread.emailIds.chunked(maxObjects).flatMap { chunk ->
+            client.getEmails(ids = chunk, accountId = accountId, properties = DETAIL_PROPERTIES)
+        }
+        val pendingActions = pendingLocalActions()
+        val details = emails
+            .map { it.toMessageDetail() }
+            .map { detail -> detail.applyPendingFlags(pendingActions) }
+            .sortedBy { it.date.time }
+        details.forEach { cacheMessage(it) }
+        details.map { it.toDomain() }
+    }.onError { e ->
+        Log.e("MailRepository", "Ошибка загрузки треда threadId=$threadId", e)
     }
 
     private suspend fun pendingMovedIdsForFirstPage(
@@ -968,13 +1040,7 @@ class MailRepository(
         val emails = client.getEmails(
             ids = listOf(messageId),
             accountId = accountId,
-            properties = listOf(
-                "id", "threadId", "mailboxIds", "from", "to", "cc", "bcc",
-                "subject", "receivedAt", "bodyStructure",
-                "bodyValues", "textBody", "htmlBody",
-                "keywords", "size", "hasAttachment",
-                "messageId", "inReplyTo", "references"
-            )
+            properties = DETAIL_PROPERTIES
         )
         Log.d("MailRepository", "Получено писем в ответе: ${emails.size}")
         if (emails.isEmpty()) error("Письмо не найдено в ответе")
@@ -992,7 +1058,12 @@ class MailRepository(
         } else {
             Log.d("MailRepository", "Используем статус прочитанности с сервера")
         }
-        return email.toMessageDetail(::parseAttachments, pendingUnread)
+        val detail = email.toMessageDetail()
+        return if (pendingUnread != null) {
+            detail.copy(flags = detail.flags.copy(unread = pendingUnread))
+        } else {
+            detail
+        }
     }
 
     /**
@@ -1071,9 +1142,17 @@ class MailRepository(
         const val DEFAULT_SYNC_PAGE_SIZE = 50
         const val DEFAULT_MAX_OBJECTS_IN_GET = 100
         const val DEFAULT_MAX_CHANGES = 100
+        const val CACHE_THREAD_SCAN_LIMIT = 200
         val LIST_PROPERTIES = listOf(
             "id", "threadId", "from", "subject", "receivedAt",
-            "preview", "hasAttachment", "size", "keywords"
+            "preview", "hasAttachment", "size", "keywords", "attachments"
+        )
+        val DETAIL_PROPERTIES = listOf(
+            "id", "threadId", "mailboxIds", "from", "to", "cc", "bcc",
+            "subject", "receivedAt", "bodyStructure",
+            "bodyValues", "textBody", "htmlBody",
+            "keywords", "size", "hasAttachment",
+            "messageId", "inReplyTo", "references", "attachments"
         )
         private val syncMutexes = ConcurrentHashMap<String, Mutex>()
 

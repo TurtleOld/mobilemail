@@ -10,7 +10,8 @@ data class MessageListItem(
     val snippet: String,
     val date: Date,
     val flags: MessageFlags,
-    val size: Long
+    val size: Long,
+    val threadCount: Int = 1
 )
 
 data class MessageDetail(
@@ -28,7 +29,16 @@ data class MessageDetail(
     val flags: MessageFlags,
     val messageId: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val inlineResources: List<InlineResource> = emptyList()
+)
+
+data class InlineResource(
+    val contentId: String,
+    val blobId: String,
+    val mime: String,
+    val size: Long = 0,
+    val filename: String? = null
 )
 
 data class MessageFlags(
