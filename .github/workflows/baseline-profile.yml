@@ -49,6 +49,19 @@ jobs:
           fi
           echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
 
+      - name: Generate temporary CI keystore
+        run: |
+          mkdir -p .keystore
+          keytool -genkeypair -v \
+            -keystore .keystore/release.jks \
+            -storepass android \
+            -keypass android \
+            -alias ci \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=CI, OU=MobileMail, O=TurtleOld, C=US"
+
       - name: Generate baseline profile
         uses: reactivecircus/android-emulator-runner@v2
         env:
