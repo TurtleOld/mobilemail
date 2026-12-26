@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.7.0](https://github.com/TurtleOld/mobilemail/compare/v1.6.3...v1.7.0) (2026-12-26)
+
+
+### Features
+
+* **compose:** добавить CC/BCC, редактирование черновиков и пересылку вложений ([#236](https://github.com/TurtleOld/mobilemail/issues/236)) ([7c714cb](https://github.com/TurtleOld/mobilemail/commit/7c714cb67023ca67612cceaedbf2e8626e55f2a2))
+
+
+### Bug Fixes
+
+* **auth:** сбрасывать PIN и сохранять адрес сервера при выходе ([#235](https://github.com/TurtleOld/mobilemail/issues/235)) ([6dbcbaa](https://github.com/TurtleOld/mobilemail/commit/6dbcbaa655ab34929807afc4243a274fe1c77c57))
+
+
+### Performance Improvements
+
+* **sync:** ускорить загрузку и синхронизацию почты ([#232](https://github.com/TurtleOld/mobilemail/issues/232)) ([7b71826](https://github.com/TurtleOld/mobilemail/commit/7b718265af85c4a4afe6b320bc83eae0e6bde7b6)), refs [#196](https://github.com/TurtleOld/mobilemail/issues/196)
+
+
+### Refactoring
+
+* **app:** улучшить жизненный цикл, локализацию и CI ([#234](https://github.com/TurtleOld/mobilemail/issues/234)) ([6ee105f](https://github.com/TurtleOld/mobilemail/commit/6ee105f7938144ed5bf306bfc2902543ab047c15)), refs [#195](https://github.com/TurtleOld/mobilemail/issues/195)
+
 ## [1.6.3](https://github.com/TurtleOld/mobilemail/compare/v1.6.2...v1.6.3) (2026-12-26)
 
 
