@@ -34,6 +34,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,6 +73,9 @@ class JmapOAuthClient(
         private const val HTTP_SERVER_ERROR = 500
         private const val HTTP_OK = 200
         private const val HTTP_NOT_FOUND = 404
+        private const val MAX_SAME_ORIGIN_REDIRECTS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+        private val SAFE_REDIRECT_METHODS = setOf("GET", "HEAD")
         private val AUTH_ERROR_STATUS_CODES = setOf(400, 401, 403)
         private const val CAPABILITY_CORE = "urn:ietf:params:jmap:core"
         private const val CAPABILITY_MAIL = "urn:ietf:params:jmap:mail"
@@ -1038,21 +1044,61 @@ class JmapOAuthClient(
         }
     }
 
+    private fun resolveSameOriginRedirect(currentRequest: Request, response: Response): HttpUrl? {
+        val canRedirect = response.code in REDIRECT_STATUS_CODES &&
+            currentRequest.method in SAFE_REDIRECT_METHODS
+        val location = if (canRedirect) {
+            response.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val targetUrl = location?.let { currentRequest.url.resolve(it) } ?: return null
+        if (!OAuthOriginValidator.isSameOriginHttps(targetUrl, trustedOrigin)) {
+            Log.w(
+                "JmapOAuthClient",
+                "Blocked redirect to untrusted origin: " +
+                    "${targetUrl.scheme}://${targetUrl.host}:${targetUrl.port}"
+            )
+            return null
+        }
+        return targetUrl
+    }
+
     private suspend fun <T> executeCancellable(
         request: Request,
         block: suspend (Response) -> T
     ): T = withContext(Dispatchers.IO) {
-        val call = client.newCall(request)
+        val activeCall = AtomicReference<Call?>(null)
         val cancellationWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
-                call.cancel()
+                activeCall.get()?.cancel()
             }
         }
         try {
-            currentCoroutineContext().ensureActive()
-            call.execute().use { response -> block(response) }
+            var currentRequest = request
+            var hop = 0
+            var finalResponse: Response? = null
+            while (finalResponse == null) {
+                val call = client.newCall(currentRequest)
+                activeCall.set(call)
+                currentCoroutineContext().ensureActive()
+                val response = call.execute()
+                val redirectUrl = if (hop < MAX_SAME_ORIGIN_REDIRECTS) {
+                    resolveSameOriginRedirect(currentRequest, response)
+                } else {
+                    null
+                }
+                if (redirectUrl == null) {
+                    finalResponse = response
+                } else {
+                    response.close()
+                    hop++
+                    currentRequest = currentRequest.newBuilder().url(redirectUrl).build()
+                }
+            }
+            finalResponse.use { block(it) }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             throw e
