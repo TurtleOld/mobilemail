@@ -109,6 +109,15 @@ class OAuthDiscovery(client: OkHttpClient) {
                 }
             }
 
+            if (lastException is java.io.EOFException) {
+                throw lastException
+            }
+            if (lastException is java.net.ProtocolException &&
+                lastException.message.orEmpty().contains("unexpected end of stream", ignoreCase = true)
+            ) {
+                throw java.io.EOFException(lastException.message).apply { initCause(lastException) }
+            }
+
             throw OAuthException(
                 "Не удалось выполнить discovery запрос ни для одного endpoint'а: ${lastException?.message}",
                 statusCode = null,
@@ -128,6 +137,9 @@ class OAuthDiscovery(client: OkHttpClient) {
         val terminalError: Exception? = null
     )
 
+    private class MissingDiscoveryEndpointsException(message: String) :
+        OAuthException(message, statusCode = null)
+
     private suspend fun tryDiscoveryUrl(url: String, expectedOrigin: HttpUrl): UrlAttemptResult {
         Log.d("OAuthDiscovery", "Запрос discovery: $url")
         val request = buildDiscoveryRequest(url)
@@ -135,8 +147,12 @@ class OAuthDiscovery(client: OkHttpClient) {
 
         repeat(3) { attempt ->
             try {
-                val metadata = attemptSingleRequest(request, attempt, expectedOrigin)
+                val metadata = attemptSingleRequest(request, expectedOrigin)
                 return UrlAttemptResult(metadata = metadata)
+            } catch (e: MissingDiscoveryEndpointsException) {
+                // openid-configuration may omit device_authorization_endpoint; fall back to next URL.
+                Log.w("OAuthDiscovery", "Incomplete discovery metadata at $url: ${LogRedactor.redact(e.message)}")
+                return UrlAttemptResult(retryableError = e)
             } catch (e: OAuthException) {
                 if (e.statusCode == null) {
                     // Validation errors (e.g. unsupported grant type) are terminal — no point retrying.
@@ -169,32 +185,22 @@ class OAuthDiscovery(client: OkHttpClient) {
         .get()
         .build()
 
-    private suspend fun attemptSingleRequest(
+    private fun attemptSingleRequest(
         request: Request,
-        attempt: Int,
         expectedOrigin: HttpUrl
     ): OAuthServerMetadata {
-        val response = httpClient.newCall(request).execute()
-        val body = try {
-            response.body?.string() ?: ""
-        } catch (e: java.io.EOFException) {
-            Log.w("OAuthDiscovery", "EOFException при чтении ответа, попытка $attempt")
-            if (attempt < 2) {
-                kotlinx.coroutines.delay((attempt + 1) * 1000L)
-                throw e
-            } else {
-                ""
+        return httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string() ?: ""
+
+            if (!response.isSuccessful) {
+                throw OAuthException(
+                    "Discovery failed: код ${response.code}, ответ: ${LogRedactor.redact(body.take(200))}",
+                    response.code
+                )
             }
-        }
 
-        if (!response.isSuccessful) {
-            throw OAuthException(
-                "Discovery failed: код ${response.code}, ответ: ${LogRedactor.redact(body.take(200))}",
-                response.code
-            )
+            parseDiscoveryResponse(body, expectedOrigin)
         }
-
-        return parseDiscoveryResponse(body, expectedOrigin)
     }
 
     private fun parseDiscoveryResponse(body: String, expectedOrigin: HttpUrl): OAuthServerMetadata {
@@ -254,6 +260,8 @@ class OAuthDiscovery(client: OkHttpClient) {
                 responseTypesSupported = responseTypesSupported,
                 scopesSupported = scopesSupported
             )
+        } catch (e: MissingDiscoveryEndpointsException) {
+            throw e
         } catch (e: Exception) {
             Log.e("OAuthDiscovery", "Ошибка парсинга discovery ответа", e)
             throw OAuthException(
@@ -276,7 +284,7 @@ class OAuthDiscovery(client: OkHttpClient) {
         if (!hasIssuer || !hasDeviceAuthEndpoint || !hasTokenEndpoint) {
             Log.e("OAuthDiscovery", "Discovery response missing required fields!")
             Log.e("OAuthDiscovery", "Available fields: ${json.keys().asSequence().toList()}")
-            throw OAuthException("Discovery response missing required OAuth endpoints", null)
+            throw MissingDiscoveryEndpointsException("Discovery response missing required OAuth endpoints")
         }
 
         val grantTypes = json.optJsonArrayToList("grant_types_supported") ?: emptyList()
@@ -306,7 +314,7 @@ class OAuthDiscovery(client: OkHttpClient) {
     }
 }
 
-class OAuthException(
+open class OAuthException(
     override val message: String,
     val statusCode: Int? = null,
     val errorBody: String? = null,

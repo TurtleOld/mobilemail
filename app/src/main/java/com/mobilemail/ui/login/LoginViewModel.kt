@@ -60,6 +60,7 @@ interface LoginSessionStore {
     suspend fun clearSession()
     suspend fun getOAuthMetadata(server: String): OAuthServerMetadata?
     suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata)
+    suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String? = null) {}
 }
 
 fun interface LoginAccountLoader {
@@ -85,6 +86,8 @@ private class PreferencesLoginSessionStore(
         preferencesManager.getOAuthMetadata(server)
     override suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata) =
         preferencesManager.saveOAuthMetadata(server, metadata)
+    override suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String?) =
+        preferencesManager.clearOAuthMetadata(server, expectedTokenEndpoint)
 }
 
 class LoginViewModel(
@@ -99,7 +102,10 @@ class LoginViewModel(
             accountId = accountId,
             tokenStore = tokens,
             metadata = metadata,
-            clientId = BuildConfig.OAUTH_CLIENT_ID
+            clientId = BuildConfig.OAUTH_CLIENT_ID,
+            onMetadataInvalidated = { failedTokenEndpoint ->
+                sessionStore.clearOAuthMetadata(serverUrl, failedTokenEndpoint)
+            }
         )
         MailRepository(jmapClient).getAccount()
     }
@@ -225,7 +231,6 @@ class LoginViewModel(
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
                 if (e is com.mobilemail.data.jmap.OAuthTokenExpiredException) {
                     sessionStore.clearSession()
-                    tokenStore.clearTokens(server, email)
                     clearRemovedAccountCache(server, email)
                 }
             },

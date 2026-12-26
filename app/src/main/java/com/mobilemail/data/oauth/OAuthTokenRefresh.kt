@@ -16,6 +16,7 @@ class OAuthTokenRefresh(
     client: OkHttpClient
 ) {
     private val httpClient = client.newBuilder()
+        .retryOnConnectionFailure(false)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -41,7 +42,7 @@ class OAuthTokenRefresh(
         val request = Request.Builder()
             .url(metadata.tokenEndpoint)
             .header("Content-Type", "application/x-www-form-urlencoded")
-            .post(formBody)
+            .post(formBody.asOneShot())
             .build()
         
         Log.d("OAuthTokenRefresh", "Обновление токена: ${LogRedactor.redact(metadata.tokenEndpoint)}")

@@ -231,7 +231,17 @@ class KeystoreSecureStore(
     }
 
     override fun putBoolean(key: String, value: Boolean?) {
-        putString(key, value?.toString())
+        putBooleanSync(key, value)
+    }
+
+    fun putBooleanSync(key: String, value: Boolean?): Boolean {
+        val editor = prefs.edit()
+        if (value == null) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, encrypt(value.toString()))
+        }
+        return editor.commit()
     }
 
     override fun readBoolean(key: String): SecureReadResult<Boolean> =

@@ -13,8 +13,8 @@ object TokenRefreshWorkPolicy {
     const val TAG_PERIODIC = "token-refresh-periodic"
 
     const val BACKOFF_DELAY_SECONDS = 30L
-    const val PERIODIC_INTERVAL_HOURS = 6L
-    const val REFRESH_WINDOW_HOURS = 24L
+    const val PERIODIC_INTERVAL_MINUTES = 15L
+    const val REFRESH_WINDOW_MINUTES = 30L
 
     fun connectedConstraints(): Constraints {
         return Constraints.Builder()
@@ -23,12 +23,12 @@ object TokenRefreshWorkPolicy {
     }
 
     fun buildPeriodicWorkRequest(): PeriodicWorkRequest {
-        return PeriodicWorkRequestBuilder<TokenRefreshWorker>(PERIODIC_INTERVAL_HOURS, TimeUnit.HOURS)
+        return PeriodicWorkRequestBuilder<TokenRefreshWorker>(PERIODIC_INTERVAL_MINUTES, TimeUnit.MINUTES)
             .setConstraints(connectedConstraints())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, BACKOFF_DELAY_SECONDS, TimeUnit.SECONDS)
             .addTag(TAG_PERIODIC)
             .build()
     }
 
-    fun periodicExistingWorkPolicy(): ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.KEEP
+    fun periodicExistingWorkPolicy(): ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.UPDATE
 }

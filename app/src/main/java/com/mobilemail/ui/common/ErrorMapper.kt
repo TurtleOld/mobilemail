@@ -1,6 +1,7 @@
 package com.mobilemail.ui.common
 import android.util.Log
 import com.mobilemail.data.jmap.OAuthTokenExpiredException
+import com.mobilemail.data.oauth.OAuthTransientRefreshException
 import com.mobilemail.data.repository.MessageContentUnavailableOfflineException
 import com.mobilemail.util.LogRedactor
 import java.io.IOException
@@ -22,6 +23,14 @@ object ErrorMapper {
             return AppError.AuthError(
                 errorMessage = exception.message ?: "Сессия истекла. Требуется повторный вход.",
                 errorCause = exception
+            )
+        }
+
+        if (exception is OAuthTransientRefreshException) {
+            return AppError.NetworkError(
+                errorMessage = exception.message ?: "Временная ошибка обновления токена.",
+                errorCause = exception,
+                isConnectionError = true
             )
         }
 
