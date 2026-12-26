@@ -4,7 +4,13 @@ import android.app.Application
 import com.mobilemail.BuildConfig
 import com.mobilemail.data.jmap.JmapOAuthClient
 import com.mobilemail.data.jmap.TokenStoreAccess
+import com.mobilemail.data.oauth.OAuthDiscovery
+import com.mobilemail.data.oauth.OAuthDynamicClientRegistration
+import com.mobilemail.data.oauth.OAuthFlow
+import com.mobilemail.data.oauth.OAuthPkceClient
 import com.mobilemail.data.oauth.OAuthServerMetadata
+import com.mobilemail.data.oauth.PendingPkceSession
+import com.mobilemail.data.oauth.PendingPkceStore
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.preferences.SavedSession
@@ -14,6 +20,7 @@ import com.mobilemail.domain.model.Account
 import com.mobilemail.testing.TestTls
 import com.mobilemail.ui.navigation.AppRoutes
 import com.mobilemail.util.normalizeServerUrl
+import java.net.URLDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -22,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.setMain
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -95,7 +103,8 @@ class LoginViewModelTest {
                 autoLoginEnabled = true,
                 sessionStore = sessionStore,
                 tokenStore = tokenStore,
-                accountLoader = realAccountLoader(trustedClient)
+                accountLoader = realAccountLoader(trustedClient),
+                pkceStore = InMemoryPendingPkceStore()
             )
 
             runBlocking {
@@ -147,7 +156,8 @@ class LoginViewModelTest {
                 application = Application(),
                 autoLoginEnabled = true,
                 sessionStore = sessionStore,
-                tokenStore = tokenStore
+                tokenStore = tokenStore,
+                pkceStore = InMemoryPendingPkceStore()
             )
 
             assertEquals(0, server.requestCount)
@@ -178,7 +188,8 @@ class LoginViewModelTest {
                 preparedBeforeSessionSave = sessionStore.lastSavedSession == null
                 tokensSavedWhenPrepared = tokenStore.tokens.isNotEmpty()
                 true
-            }
+            },
+            pkceStore = InMemoryPendingPkceStore()
         )
 
         viewModel.handleOAuthTokenSuccess(
@@ -226,7 +237,8 @@ class LoginViewModelTest {
             accountLoader = LoginAccountLoader { _, _, _, _, _ ->
                 Result.Success(Account(id = "acc-1", email = "user@example.com", displayName = "User"))
             },
-            beforeSaveSession = { false }
+            beforeSaveSession = { false },
+            pkceStore = InMemoryPendingPkceStore()
         )
 
         viewModel.handleOAuthTokenSuccess(
@@ -260,12 +272,191 @@ class LoginViewModelTest {
             tokenStore = FakeTokenStore(),
             accountLoader = LoginAccountLoader { _, _, _, _, _ ->
                 error("auto login must not run")
-            }
+            },
+            pkceStore = InMemoryPendingPkceStore()
         )
 
         viewModel.updateServer("  mail.example.com/  ")
 
         assertEquals(listOf("https://mail.example.com"), sessionStore.savedServerUrls)
+    }
+
+    @Test
+    fun `pkce login uses DCR, survives recreated viewmodel, exchanges valid code and saves session`() = runBlocking {
+        val server = TestTls.httpsServer()
+        server.start()
+        try {
+            val origin = server.url("/").toString().normalizeServerUrl()
+            server.enqueue(MockResponse().setResponseCode(201).setBody("""{"client_id":"dcr-generated-id"}"""))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"access_token":"pkce-access","token_type":"Bearer","expires_in":3600,"refresh_token":"pkce-refresh"}"""
+                )
+            )
+            val sessionStore = FakeLoginSessionStore(metadata = pkceMetadata(origin))
+            val tokenStore = FakeTokenStore()
+            val pkceStore = InMemoryPendingPkceStore()
+            val trustedClient = TestTls.trustedClient()
+
+            val vmBeforeKill = createPkceViewModel(sessionStore, tokenStore, pkceStore, trustedClient)
+            vmBeforeKill.updateServer(origin)
+            vmBeforeKill.startOAuthLogin { }
+
+            withTimeout(5_000) {
+                vmBeforeKill.uiState.first { it.oauthAuthorizationUrl != null || it.error != null }
+            }
+            val authUrl = vmBeforeKill.uiState.value.oauthAuthorizationUrl!!.toHttpUrl()
+            assertEquals("dcr-generated-id", authUrl.queryParameter("client_id"))
+            assertEquals("dcr-generated-id", sessionStore.getOAuthClientId(origin))
+            val savedState = authUrl.queryParameter("state")!!
+            assertEquals(savedState, pkceStore.session?.state)
+
+            // Simulate process death: create a brand new ViewModel sharing only the persisted pkceStore.
+            val vmAfterRecreate = createPkceViewModel(sessionStore, tokenStore, pkceStore, trustedClient)
+            assertTrue(vmAfterRecreate.uiState.value.isWaitingForBrowserCallback)
+
+            vmAfterRecreate.processAuthorizationCallback(
+                "${OAuthPkceClient.DEFAULT_REDIRECT_URI}?code=code-ok&state=$savedState"
+            )
+
+            assertNull(vmAfterRecreate.uiState.value.error)
+            assertEquals("acc-pkce", vmAfterRecreate.uiState.value.loggedInSession?.accountId)
+            assertEquals("pkce-access", tokenStore.tokens["$origin|user@example.com"]?.accessToken)
+            assertNull(pkceStore.session)
+
+            assertEquals("/oauth/register", server.takeRequestOrFail().path)
+            val tokenReq = server.takeRequestOrFail()
+            assertEquals("/oauth/token", tokenReq.path)
+            val tokenForm = tokenReq.body.readUtf8()
+            assertTrue(tokenForm.contains("grant_type=authorization_code"))
+            assertTrue(tokenForm.contains("client_id=dcr-generated-id"))
+            val decodedVerifier = URLDecoder.decode(
+                tokenForm.substringAfter("code_verifier=").substringBefore("&"),
+                Charsets.UTF_8.name()
+            )
+            assertTrue(decodedVerifier.length in 43..128)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private fun pkceMetadata(origin: String): OAuthServerMetadata = OAuthServerMetadata(
+        issuer = origin,
+        deviceAuthorizationEndpoint = null,
+        tokenEndpoint = "$origin/oauth/token",
+        authorizationEndpoint = "$origin/oauth/authorize",
+        registrationEndpoint = "$origin/oauth/register",
+        introspectionEndpoint = null,
+        revocationEndpoint = null,
+        grantTypesSupported = listOf(OAuthServerMetadata.GRANT_AUTHORIZATION_CODE, "refresh_token"),
+        responseTypesSupported = listOf(OAuthServerMetadata.RESPONSE_CODE),
+        scopesSupported = null,
+        codeChallengeMethodsSupported = listOf(OAuthServerMetadata.PKCE_METHOD_S256)
+    )
+
+    private fun createPkceViewModel(
+        sessionStore: LoginSessionStore,
+        tokenStore: TokenStoreAccess,
+        pkceStore: PendingPkceStore,
+        trustedClient: OkHttpClient
+    ): LoginViewModel = LoginViewModel(
+        application = Application(),
+        autoLoginEnabled = false,
+        sessionStore = sessionStore,
+        tokenStore = tokenStore,
+        accountLoader = LoginAccountLoader { _, _, _, _, _ ->
+            Result.Success(Account(id = "acc-pkce", email = "user@example.com", displayName = "User"))
+        },
+        pkceStore = pkceStore,
+        pkceClient = OAuthPkceClient(trustedClient),
+        dcrClient = OAuthDynamicClientRegistration(trustedClient),
+        discoveryClientProvider = { OAuthDiscovery(trustedClient) }
+    )
+
+    @Test
+    fun `pkce callback with mismatched state is rejected without calling token endpoint`() = runBlocking {
+        val server = TestTls.httpsServer()
+        server.start()
+        try {
+            val origin = server.url("/").toString().normalizeServerUrl()
+            val pkceStore = InMemoryPendingPkceStore(
+                PendingPkceSession(
+                    serverUrl = origin,
+                    codeVerifier = "verifier-secret-value-12345678901234567890123",
+                    state = "expected-state-value",
+                    redirectUri = OAuthPkceClient.DEFAULT_REDIRECT_URI,
+                    clientId = "custom-id"
+                )
+            )
+            val viewModel = LoginViewModel(
+                application = Application(),
+                autoLoginEnabled = false,
+                sessionStore = FakeLoginSessionStore(),
+                tokenStore = FakeTokenStore(),
+                pkceStore = pkceStore,
+                pkceClient = OAuthPkceClient(TestTls.trustedClient())
+            )
+
+            viewModel.processAuthorizationCallback(
+                "${OAuthPkceClient.DEFAULT_REDIRECT_URI}?code=stolen-code&state=attacker-state"
+            )
+
+            assertEquals(0, server.requestCount)
+            assertTrue(viewModel.uiState.value.error != null)
+            assertFalse(viewModel.uiState.value.isWaitingForBrowserCallback)
+            assertNull(pkceStore.session)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `custom client_id overrides DCR and is saved per server`() = runBlocking {
+        val server = TestTls.httpsServer()
+        server.start()
+        try {
+            val origin = server.url("/").toString().normalizeServerUrl()
+            val pkceMetadata = OAuthServerMetadata(
+                issuer = origin,
+                deviceAuthorizationEndpoint = "$origin/oauth/device",
+                tokenEndpoint = "$origin/oauth/token",
+                authorizationEndpoint = "$origin/oauth/authorize",
+                registrationEndpoint = "$origin/oauth/register",
+                introspectionEndpoint = null,
+                revocationEndpoint = null,
+                grantTypesSupported = listOf(
+                    OAuthServerMetadata.GRANT_AUTHORIZATION_CODE,
+                    OAuthServerMetadata.GRANT_DEVICE_CODE
+                ),
+                responseTypesSupported = listOf(OAuthServerMetadata.RESPONSE_CODE),
+                scopesSupported = null,
+                codeChallengeMethodsSupported = listOf(OAuthServerMetadata.PKCE_METHOD_S256)
+            )
+            val sessionStore = FakeLoginSessionStore(metadata = pkceMetadata)
+            val viewModel = LoginViewModel(
+                application = Application(),
+                autoLoginEnabled = false,
+                sessionStore = sessionStore,
+                tokenStore = FakeTokenStore(),
+                pkceStore = InMemoryPendingPkceStore(),
+                pkceClient = OAuthPkceClient(TestTls.trustedClient()),
+                dcrClient = OAuthDynamicClientRegistration(TestTls.trustedClient())
+            )
+            viewModel.updateServer(origin)
+            viewModel.updateCustomClientId("my-keycloak-client")
+            viewModel.selectOAuthFlow(OAuthFlow.AUTHORIZATION_CODE_PKCE)
+            viewModel.startOAuthLogin { }
+
+            withTimeout(5_000) {
+                viewModel.uiState.first { it.oauthAuthorizationUrl != null || it.error != null }
+            }
+            val authUrl = viewModel.uiState.value.oauthAuthorizationUrl!!.toHttpUrl()
+            assertEquals("my-keycloak-client", authUrl.queryParameter("client_id"))
+            assertEquals("my-keycloak-client", sessionStore.getOAuthClientId(origin))
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
     }
 
     private fun realAccountLoader(client: OkHttpClient): LoginAccountLoader =
@@ -326,6 +517,7 @@ class LoginViewModelTest {
     ) : LoginSessionStore {
         val savedServerUrls = mutableListOf<String>()
         var lastSavedSession: SavedSession? = null
+        private val clientIds = mutableMapOf<String, String>()
 
         override suspend fun getServerUrl(): String? = serverUrl
 
@@ -349,6 +541,31 @@ class LoginViewModelTest {
         override suspend fun getOAuthMetadata(server: String): OAuthServerMetadata? = metadata
 
         override suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata) = Unit
+
+        override suspend fun getOAuthClientId(server: String): String? = clientIds[server]
+
+        override suspend fun saveOAuthClientId(server: String, clientId: String) {
+            clientIds[server] = clientId
+        }
+
+        override suspend fun clearOAuthClientId(server: String) {
+            clientIds.remove(server)
+        }
+    }
+
+    private class InMemoryPendingPkceStore(
+        var session: PendingPkceSession? = null
+    ) : PendingPkceStore {
+        override fun save(session: PendingPkceSession): Boolean {
+            this.session = session
+            return true
+        }
+
+        override fun load(): PendingPkceSession? = session
+
+        override fun clear() {
+            session = null
+        }
     }
 
     private class FakeTokenStore(

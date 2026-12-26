@@ -81,14 +81,17 @@ class DeviceFlowClient(
             }
             .build()
 
+        val deviceAuthEndpoint = metadata.deviceAuthorizationEndpoint?.takeIf { it.isNotBlank() }
+            ?: throw OAuthException("Сервер не поддерживает Device Authorization Flow", statusCode = null)
+
         val request = Request.Builder()
-            .url(metadata.deviceAuthorizationEndpoint)
+            .url(deviceAuthEndpoint)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .post(formBody)
             .build()
 
         Log.d("DeviceFlowClient", "=== REQUESTING DEVICE CODE ===")
-        Log.d("DeviceFlowClient", "Device authorization endpoint: ${LogRedactor.redact(metadata.deviceAuthorizationEndpoint)}")
+        Log.d("DeviceFlowClient", "Device authorization endpoint: ${LogRedactor.redact(deviceAuthEndpoint)}")
         Log.d("DeviceFlowClient", "Client ID: $clientId")
         Log.d("DeviceFlowClient", "Scopes: ${scopes.joinToString(", ")}")
 

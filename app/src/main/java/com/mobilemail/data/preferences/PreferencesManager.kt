@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mobilemail.BuildConfig
 import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.security.PinLockState
@@ -327,6 +328,36 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
             }
         }
     }
+
+    suspend fun saveOAuthClientId(server: String, clientId: String) {
+        val key = oauthClientIdKey(server)
+        val trimmed = clientId.trim()
+        dataStore.edit { preferences ->
+            if (trimmed.isBlank()) {
+                preferences.remove(key)
+            } else {
+                preferences[key] = trimmed
+            }
+        }
+    }
+
+    suspend fun getOAuthClientId(server: String): String? {
+        val key = oauthClientIdKey(server)
+        return dataStore.data.first()[key]?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun clearOAuthClientId(server: String) {
+        val key = oauthClientIdKey(server)
+        dataStore.edit { preferences ->
+            preferences.remove(key)
+        }
+    }
+
+    suspend fun resolveOAuthClientId(server: String): String =
+        getOAuthClientId(server) ?: BuildConfig.OAUTH_CLIENT_ID
+
+    private fun oauthClientIdKey(server: String) =
+        stringPreferencesKey("oauth_client_id_${server.normalizeServerUrl()}")
 }
 
 data class SavedSession(
@@ -367,6 +398,7 @@ internal fun serializeOAuthMetadata(
     put("grantTypesSupported", metadata.grantTypesSupported.joinToString(","))
     put("responseTypesSupported", metadata.responseTypesSupported?.joinToString(","))
     put("scopesSupported", metadata.scopesSupported?.joinToString(","))
+    put("codeChallengeMethodsSupported", metadata.codeChallengeMethodsSupported?.joinToString(","))
     put("cachedAt", cachedAtMillis)
 }.toString()
 
@@ -386,7 +418,7 @@ internal fun deserializeOAuthMetadata(
         return null
     }
     val issuer = json.getString("issuer")
-    val deviceAuthorizationEndpoint = json.getString("deviceAuthorizationEndpoint")
+    val deviceAuthorizationEndpoint = json.optNullableString("deviceAuthorizationEndpoint")
     val tokenEndpoint = json.getString("tokenEndpoint")
     val authorizationEndpoint = json.optNullableString("authorizationEndpoint")
     val registrationEndpoint = json.optNullableString("registrationEndpoint")
@@ -395,8 +427,11 @@ internal fun deserializeOAuthMetadata(
     val grantTypesSupported = json.optString("grantTypesSupported", "").split(",").filter { it.isNotBlank() }
     val responseTypesSupported = json.optNullableString("responseTypesSupported")?.split(",")?.filter { it.isNotBlank() }
     val scopesSupported = json.optNullableString("scopesSupported")?.split(",")?.filter { it.isNotBlank() }
+    val codeChallengeMethodsSupported = json.optNullableString("codeChallengeMethodsSupported")
+        ?.split(",")
+        ?.filter { it.isNotBlank() }
 
-    if (deviceAuthorizationEndpoint.isBlank() || tokenEndpoint.isBlank()) {
+    if (tokenEndpoint.isBlank() || (deviceAuthorizationEndpoint == null && authorizationEndpoint == null)) {
         return null
     }
     val metadata = OAuthServerMetadata(
@@ -409,7 +444,8 @@ internal fun deserializeOAuthMetadata(
         revocationEndpoint = revocationEndpoint,
         grantTypesSupported = grantTypesSupported,
         responseTypesSupported = responseTypesSupported,
-        scopesSupported = scopesSupported
+        scopesSupported = scopesSupported,
+        codeChallengeMethodsSupported = codeChallengeMethodsSupported
     )
     if (!OAuthOriginValidator.isMetadataValid(metadata, server)) {
         return null
