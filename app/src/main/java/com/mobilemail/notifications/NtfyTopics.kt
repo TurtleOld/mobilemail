@@ -26,6 +26,11 @@ object NtfyTopics {
         return topic.removePrefix(prefix).removeSuffix(suffix).takeIf { it.isNotBlank() }
     }
 
+    fun isTopicAllowedForAccounts(topic: String, accountIds: Collection<String>): Boolean {
+        val accountId = accountIdFromTopic(topic) ?: return false
+        return accountIds.any { it == accountId }
+    }
+
     fun subscribe(accountId: String) {
         FirebaseMessaging.getInstance().subscribeToTopic(forAccount(accountId))
     }

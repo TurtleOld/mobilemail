@@ -389,30 +389,29 @@ fun AppNavGraph(
                 factory = MessagesViewModelFactory(application, server, email, accountId, database)
             )
 
-            LaunchedEffect(pendingPushTarget, currentSession, savedAccounts) {
+            LaunchedEffect(pendingPushTarget, currentSession, savedAccounts, isPinLocked) {
                 val target = pendingPushTarget ?: return@LaunchedEffect
-                when (
-                    val action = resolvePushNavigationUseCase.resolveInMessages(
-                        ResolvePushNavigationUseCase.MessagesInput(
-                            target = target,
-                            currentSession = currentSession,
-                            savedAccounts = savedAccounts
-                        )
-                    )
-                ) {
-                    is ResolvePushNavigationUseCase.MessagesAction.SwitchSessionAndOpenInbox -> {
-                        preferencesManager.setActiveSession(action.session)
-                        navController.navigate(AppRoutes.messages(action.session)) {
+                executeMessagesPushNavigation(
+                    target = target,
+                    currentSession = currentSession,
+                    savedAccounts = savedAccounts,
+                    isPinLocked = { isPinLocked || com.mobilemail.data.security.PinLockState.isLocked.value },
+                    resolvePushNavigationUseCase = resolvePushNavigationUseCase,
+                    setActiveSessionIfUnlocked = { session, checkLocked ->
+                        preferencesManager.setActiveSessionIfUnlocked(session, checkLocked)
+                    },
+                    navigateToInbox = { session ->
+                        navController.navigate(AppRoutes.messages(session)) {
                             popUpTo(0) { inclusive = true }
                         }
-                    }
-                    is ResolvePushNavigationUseCase.MessagesAction.OpenMessage -> {
-                        PushNavigationStore.clear(target)
-                        navController.navigate(AppRoutes.message(currentSession, action.messageId)) {
+                    },
+                    navigateToMessage = { session, messageId ->
+                        navController.navigate(AppRoutes.message(session, messageId)) {
                             launchSingleTop = true
                         }
-                    }
-                }
+                    },
+                    clearTarget = PushNavigationStore::clear,
+                )
             }
 
             MessagesScreen(

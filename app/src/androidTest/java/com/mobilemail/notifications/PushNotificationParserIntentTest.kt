@@ -38,4 +38,33 @@ class PushNotificationParserIntentTest {
         assertNull(PushNotificationParser.fromIntent(intent))
         assertNull(PushNotificationParser.fromIntent(null))
     }
+
+    @Test
+    fun fromTrustedIntent_rejectsForgedRawExtras() {
+        val forged = Intent().apply {
+            putExtra(PushNotificationParser.EXTRA_MESSAGE_ID, "m-forged")
+            putExtra(PushNotificationParser.EXTRA_ACCOUNT_ID, "acc-victim")
+            putExtra(PushNotificationParser.EXTRA_SERVER, "https://mail.example.com")
+            putExtra(PushNotificationParser.EXTRA_EMAIL, "victim@example.com")
+        }
+
+        assertNull(PushNotificationParser.fromTrustedIntent(forged))
+    }
+
+    @Test
+    fun fromTrustedIntent_acceptsValidOneTimeTokenAndRejectsReplay() {
+        val target = PushMessageTarget(
+            messageId = "m-trusted",
+            server = "https://mail.example.com",
+            email = "user@example.com",
+            accountId = "acc-1",
+        )
+        val token = PushIntentTokenStore.issue(target, nowMillis = 1_000L)
+        val intent = Intent().apply {
+            putExtra(PushIntentTokenStore.EXTRA_TOKEN, token)
+        }
+
+        assertEquals(target, PushNotificationParser.fromTrustedIntent(intent, nowMillis = 1_100L))
+        assertNull(PushNotificationParser.fromTrustedIntent(intent, nowMillis = 1_200L))
+    }
 }

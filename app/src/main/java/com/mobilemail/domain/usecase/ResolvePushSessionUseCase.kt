@@ -9,9 +9,10 @@ class ResolvePushSessionUseCase {
         currentSession: SavedSession?,
         savedAccounts: List<SavedSession>
     ): SavedSession? {
-        currentSession?.takeIf { matches(target, it) }?.let { return it }
-        savedAccounts.firstOrNull { matches(target, it) }?.let { return it }
-        return currentSession ?: savedAccounts.lastOrNull()
+        if (currentSession != null && savedAccounts.contains(currentSession) && matches(target, currentSession)) {
+            return currentSession
+        }
+        return savedAccounts.firstOrNull { matches(target, it) }
     }
 
     private fun matches(target: PushMessageTarget, session: SavedSession): Boolean {

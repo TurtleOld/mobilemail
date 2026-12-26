@@ -10,7 +10,8 @@ class ResolvePushNavigationUseCase {
         val messagesPatternRoute: String,
         val target: PushMessageTarget,
         val activeSession: SavedSession?,
-        val savedAccounts: List<SavedSession>
+        val savedAccounts: List<SavedSession>,
+        val isPinLocked: Boolean = false,
     )
 
     sealed class RootAction {
@@ -21,15 +22,20 @@ class ResolvePushNavigationUseCase {
     data class MessagesInput(
         val target: PushMessageTarget,
         val currentSession: SavedSession,
-        val savedAccounts: List<SavedSession>
+        val savedAccounts: List<SavedSession>,
+        val isPinLocked: Boolean = false,
     )
 
     sealed class MessagesAction {
+        data object NoOp : MessagesAction()
         data class SwitchSessionAndOpenInbox(val session: SavedSession) : MessagesAction()
         data class OpenMessage(val messageId: String) : MessagesAction()
     }
 
     operator fun invoke(input: RootInput): RootAction {
+        if (input.isPinLocked) {
+            return RootAction.NoOp
+        }
         if (input.currentRoute == null ||
             input.currentRoute == input.pinLockRoute ||
             input.currentRoute == input.messagesPatternRoute
@@ -47,11 +53,15 @@ class ResolvePushNavigationUseCase {
     }
 
     fun resolveInMessages(input: MessagesInput): MessagesAction {
+        if (input.isPinLocked) {
+            return MessagesAction.NoOp
+        }
+
         val resolvedSession = resolvePushSessionUseCase(
             target = input.target,
             currentSession = input.currentSession,
             savedAccounts = input.savedAccounts
-        ) ?: return MessagesAction.OpenMessage(input.target.messageId)
+        ) ?: return MessagesAction.NoOp
 
         return if (resolvedSession != input.currentSession) {
             MessagesAction.SwitchSessionAndOpenInbox(resolvedSession)

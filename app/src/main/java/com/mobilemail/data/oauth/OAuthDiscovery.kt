@@ -133,7 +133,7 @@ class OAuthDiscovery(client: OkHttpClient) {
                     // Validation errors (e.g. unsupported grant type) are terminal — no point retrying.
                     return UrlAttemptResult(terminalError = e)
                 }
-                Log.w("OAuthDiscovery", "OAuthException при выполнении запроса, попытка ${attempt + 1}/3: ${e.message}")
+                Log.w("OAuthDiscovery", "OAuthException при выполнении запроса, попытка ${attempt + 1}/3: ${LogRedactor.redact(e.message)}")
                 lastException = e
                 if (attempt < 2) kotlinx.coroutines.delay((attempt + 1) * 1000L)
             } catch (e: java.io.EOFException) {
@@ -141,11 +141,11 @@ class OAuthDiscovery(client: OkHttpClient) {
                 lastException = e
                 if (attempt < 2) kotlinx.coroutines.delay((attempt + 1) * 1000L)
             } catch (e: java.io.IOException) {
-                Log.w("OAuthDiscovery", "IOException при выполнении запроса, попытка ${attempt + 1}/3: ${e.message}")
+                Log.w("OAuthDiscovery", "IOException при выполнении запроса, попытка ${attempt + 1}/3: ${LogRedactor.redact(e.message)}")
                 lastException = e
                 if (attempt < 2) kotlinx.coroutines.delay((attempt + 1) * 1000L)
             } catch (e: Exception) {
-                Log.w("OAuthDiscovery", "Ошибка при выполнении запроса, попытка ${attempt + 1}/3: ${e.message}")
+                Log.w("OAuthDiscovery", "Ошибка при выполнении запроса, попытка ${attempt + 1}/3: ${LogRedactor.redact(e.message)}")
                 lastException = e
                 if (attempt < 2) kotlinx.coroutines.delay((attempt + 1) * 1000L)
             }

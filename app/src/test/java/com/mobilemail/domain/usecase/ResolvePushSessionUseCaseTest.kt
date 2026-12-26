@@ -10,7 +10,7 @@ class ResolvePushSessionUseCaseTest {
     private val useCase = ResolvePushSessionUseCase()
 
     @Test
-    fun `prefers current session when it matches target`() {
+    fun `prefers current session when it is saved and matches target`() {
         val current = session("current@example.com", "current")
         val saved = session("saved@example.com", "saved")
 
@@ -22,10 +22,28 @@ class ResolvePushSessionUseCaseTest {
                 accountId = current.accountId
             ),
             currentSession = current,
-            savedAccounts = listOf(saved)
+            savedAccounts = listOf(current, saved)
         )
 
         assertEquals(current, result)
+    }
+
+    @Test
+    fun `returns null when current session is no longer in saved accounts`() {
+        val removed = session("removed@example.com", "removed")
+
+        val result = useCase(
+            target = PushMessageTarget(
+                messageId = "m-1",
+                server = removed.server,
+                email = removed.email,
+                accountId = removed.accountId
+            ),
+            currentSession = removed,
+            savedAccounts = emptyList()
+        )
+
+        assertNull(result)
     }
 
     @Test
@@ -43,7 +61,7 @@ class ResolvePushSessionUseCaseTest {
     }
 
     @Test
-    fun `falls back to current session when target is not tied to a saved account`() {
+    fun `returns null when target is not tied to current or saved account`() {
         val current = session("current@example.com", "current")
 
         val result = useCase(
@@ -52,11 +70,11 @@ class ResolvePushSessionUseCaseTest {
             savedAccounts = emptyList()
         )
 
-        assertEquals(current, result)
+        assertNull(result)
     }
 
     @Test
-    fun `falls back to last saved account when no current session exists`() {
+    fun `returns null when no current session matches target account`() {
         val first = session("first@example.com", "first")
         val last = session("last@example.com", "last")
 
@@ -66,7 +84,7 @@ class ResolvePushSessionUseCaseTest {
             savedAccounts = listOf(first, last)
         )
 
-        assertEquals(last, result)
+        assertNull(result)
     }
 
     @Test

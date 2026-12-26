@@ -11,7 +11,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.mobilemail.MainActivity
 import com.mobilemail.R
 import com.mobilemail.data.preferences.NotificationPrivacyMode
 
@@ -198,7 +197,7 @@ private class AndroidPushNotificationBoundary(context: Context) : PushNotificati
         val title = contentTitle(payload, fallbackTitle, privacyMode)
         val body = contentBody(payload, fallbackBody, privacyMode)
 
-        val intent = Intent(appContext, MainActivity::class.java).apply {
+        val intent = Intent(appContext, PushNotificationTrampolineActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(PushNotificationParser.EXTRA_MESSAGE_ID, payload.target.messageId)
             payload.target.accountId?.let { putExtra(PushNotificationParser.EXTRA_ACCOUNT_ID, it) }

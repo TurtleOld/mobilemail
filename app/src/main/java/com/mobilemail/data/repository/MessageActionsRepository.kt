@@ -4,6 +4,7 @@ import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.local.dao.MessageDao
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.domain.repository.IMessageActionsRepository
 
 class MessageActionsRepository(
@@ -17,8 +18,22 @@ class MessageActionsRepository(
     }
 
     override suspend fun updateKeywords(messageId: String, keywords: Map<String, Boolean>): Result<Boolean> = runCatchingSuspend {
+        updateKeywordsInternal(messageId, keywords, abortIfPinLocked = false)
+    }
+
+    private suspend fun updateKeywordsInternal(
+        messageId: String,
+        keywords: Map<String, Boolean>,
+        abortIfPinLocked: Boolean,
+    ): Boolean {
+        if (abortIfPinLocked) {
+            check(!PinLockState.isLocked.value) { "Application is locked" }
+        }
         val session = jmapClient.getSession()
-        val accountId = session.primaryAccounts?.mail 
+        if (abortIfPinLocked) {
+            check(!PinLockState.isLocked.value) { "Application is locked" }
+        }
+        val accountId = session.primaryAccounts?.mail
             ?: session.accounts.keys.firstOrNull()
             ?: error("AccountId не найден")
 
@@ -27,11 +42,18 @@ class MessageActionsRepository(
             actionName = "update keywords for $messageId"
         )
         applyKeywordCache(messageId, keywords)
-        success
+        return success
     }
 
-    override suspend fun markAsRead(messageId: String, isRead: Boolean): Result<Boolean> = runCatchingSuspend {
-        updateKeywords(messageId, mapOf("\$seen" to isRead)).getOrThrow()
+    override suspend fun markAsRead(messageId: String, isRead: Boolean): Result<Boolean> =
+        markAsRead(messageId, isRead, abortIfPinLocked = false)
+
+    suspend fun markAsRead(
+        messageId: String,
+        isRead: Boolean,
+        abortIfPinLocked: Boolean,
+    ): Result<Boolean> = runCatchingSuspend {
+        updateKeywordsInternal(messageId, mapOf("\$seen" to isRead), abortIfPinLocked = abortIfPinLocked)
     }
     
     override suspend fun toggleStarred(messageId: String, isStarred: Boolean): Result<Boolean> = runCatchingSuspend {
