@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,7 +104,7 @@ class LogoutAccountUseCaseTest {
     }
 
     @Test
-    fun `invoke clears local cache when preference is enabled`() = runTest {
+    fun `invoke always clears local cache`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
 
@@ -115,8 +116,7 @@ class LogoutAccountUseCaseTest {
             clearSession = { calls += "remove" },
             clearLocalCache = { clearedSession ->
                 calls += "clearCache:${clearedSession.server}:${clearedSession.email}"
-            },
-            shouldClearLocalCache = { true }
+            }
         )
 
         assertEquals(
@@ -163,7 +163,7 @@ class LogoutAccountUseCaseTest {
     }
 
     @Test
-    fun `invoke clears incoming attachment cache even when local cache preference is off`() = runTest {
+    fun `invoke clears incoming attachment cache`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
 
@@ -175,8 +175,7 @@ class LogoutAccountUseCaseTest {
             clearSession = {},
             clearIncomingAttachmentCache = { clearedSession ->
                 calls += "clearIncoming:${clearedSession.server}:${clearedSession.email}"
-            },
-            shouldClearLocalCache = { false }
+            }
         )
 
         assertEquals(
@@ -191,7 +190,7 @@ class LogoutAccountUseCaseTest {
     }
 
     @Test
-    fun `invoke clears local draft even when local cache preference is off`() = runTest {
+    fun `invoke clears local draft`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
 
@@ -201,13 +200,76 @@ class LogoutAccountUseCaseTest {
             revokeTokens = { _, _ -> },
             clearTokens = { _, _ -> },
             clearSession = {},
-            shouldClearLocalCache = { false },
             clearDraft = { clearedSession ->
                 calls += "clearDraft:${clearedSession.server}:${clearedSession.email}"
             }
         )
 
         assertEquals(listOf("clearDraft:https://mail.example.com:user@example.com"), calls)
+    }
+
+    @Test
+    fun `invoke clears local data and session before clearing pin`() = runTest {
+        val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
+        val calls = mutableListOf<String>()
+
+        val result = useCase(
+            session = session,
+            unsubscribeTopic = { calls += "unsubscribe" },
+            revokeTokens = { _, _ -> calls += "revoke" },
+            clearTokens = { _, _ -> calls += "clearTokens" },
+            clearDraft = { calls += "clearDraft" },
+            clearIncomingAttachmentCache = { calls += "clearIncoming" },
+            clearRemoteContentAllowances = { calls += "clearRemote" },
+            clearLocalCache = { calls += "clearLocalCache" },
+            clearJmapCache = { calls += "clearJmapCache" },
+            clearSession = { calls += "clearSession" },
+            clearPushState = { calls += "clearPushState" },
+            clearPin = {
+                calls += "clearPin"
+                true
+            }
+        )
+
+        assertTrue(result)
+        assertEquals(
+            listOf(
+                "unsubscribe",
+                "revoke",
+                "clearTokens",
+                "clearDraft",
+                "clearIncoming",
+                "clearRemote",
+                "clearLocalCache",
+                "clearJmapCache",
+                "clearSession",
+                "clearPushState",
+                "clearPin"
+            ),
+            calls
+        )
+    }
+
+    @Test
+    fun `invoke returns false when pin clear fails after local cleanup`() = runTest {
+        val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
+        val calls = mutableListOf<String>()
+
+        val result = useCase(
+            session = session,
+            unsubscribeTopic = {},
+            revokeTokens = { _, _ -> },
+            clearTokens = { _, _ -> },
+            clearLocalCache = { calls += "clearLocalCache" },
+            clearSession = { calls += "clearSession" },
+            clearPin = {
+                calls += "clearPin"
+                false
+            }
+        )
+
+        assertFalse(result)
+        assertEquals(listOf("clearLocalCache", "clearSession", "clearPin"), calls)
     }
 
     private fun payload(accountId: String, messageId: String): PushPayload {

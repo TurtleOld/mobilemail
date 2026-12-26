@@ -5,7 +5,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
@@ -17,7 +16,7 @@ internal fun RootPushNavigationEffect(
     navController: NavHostController,
     currentRoute: String?,
     pendingPushTarget: PushMessageTarget?,
-    preferencesManager: PreferencesManager,
+    getActiveSession: suspend () -> SavedSession?,
     resolvePushNavigationUseCase: ResolvePushNavigationUseCase,
     isPinLocked: Boolean = false,
 ) {
@@ -29,7 +28,7 @@ internal fun RootPushNavigationEffect(
             currentRoute = currentRoute,
             target = target,
             isPinLocked = { locked || PinLockState.isLocked.value },
-            getActiveSession = { preferencesManager.getSavedSession() },
+            getActiveSession = getActiveSession,
             resolvePushNavigationUseCase = resolvePushNavigationUseCase,
             navigateToMessages = { session ->
                 navController.navigate(AppRoutes.messages(session)) {

@@ -164,6 +164,8 @@ class LoginViewModelTest {
         val tokenStore = FakeTokenStore()
         val sessionStore = FakeLoginSessionStore()
         var loggedOutCallbackAccount: Account? = null
+        var preparedBeforeSessionSave: Boolean? = null
+        var tokensSavedWhenPrepared: Boolean? = null
         val viewModel = LoginViewModel(
             application = Application(),
             autoLoginEnabled = false,
@@ -171,6 +173,11 @@ class LoginViewModelTest {
             tokenStore = tokenStore,
             accountLoader = LoginAccountLoader { _, _, _, _, _ ->
                 Result.Success(Account(id = "acc-1", email = "user@example.com", displayName = "User"))
+            },
+            beforeSaveSession = {
+                preparedBeforeSessionSave = sessionStore.lastSavedSession == null
+                tokensSavedWhenPrepared = tokenStore.tokens.isNotEmpty()
+                true
             }
         )
 
@@ -191,6 +198,8 @@ class LoginViewModelTest {
             email = "user@example.com",
             accountId = "acc-1"
         )
+        assertEquals(true, preparedBeforeSessionSave)
+        assertEquals(false, tokensSavedWhenPrepared)
         assertEquals(expectedSession, sessionStore.lastSavedSession)
         assertEquals(expectedSession, viewModel.uiState.value.loggedInSession)
         assertEquals(expectedSession.accountId, loggedOutCallbackAccount?.id)
@@ -202,6 +211,42 @@ class LoginViewModelTest {
             "messages/https%3A%2F%2Fmail.example.com/user%40example.com/acc-1",
             AppRoutes.messages(expectedSession)
         )
+    }
+
+    @Test
+    fun `oauth completion does not save session or expose login when clearing old pin fails`() = runBlocking {
+        val tokenStore = FakeTokenStore()
+        val sessionStore = FakeLoginSessionStore()
+        var callbackAccount: Account? = null
+        val viewModel = LoginViewModel(
+            application = Application(),
+            autoLoginEnabled = false,
+            sessionStore = sessionStore,
+            tokenStore = tokenStore,
+            accountLoader = LoginAccountLoader { _, _, _, _, _ ->
+                Result.Success(Account(id = "acc-1", email = "user@example.com", displayName = "User"))
+            },
+            beforeSaveSession = { false }
+        )
+
+        viewModel.handleOAuthTokenSuccess(
+            server = "mail.example.com",
+            metadata = metadata(),
+            tokenResponse = TokenResponse(
+                accessToken = "access",
+                tokenType = "Bearer",
+                expiresIn = 3600,
+                refreshToken = "refresh"
+            ),
+            onSuccess = { callbackAccount = it }
+        )
+
+        assertNull(sessionStore.lastSavedSession)
+        assertNull(viewModel.uiState.value.loggedInSession)
+        assertNull(callbackAccount)
+        assertTrue(tokenStore.tokens.isEmpty())
+        assertTrue(viewModel.uiState.value.error != null)
+        assertFalse(viewModel.uiState.value.isLoading)
     }
 
     @Test

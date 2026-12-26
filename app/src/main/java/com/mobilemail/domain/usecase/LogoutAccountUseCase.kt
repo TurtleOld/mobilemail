@@ -16,9 +16,10 @@ class LogoutAccountUseCase {
         clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
         clearRemoteContentAllowances: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
-        shouldClearLocalCache: suspend () -> Boolean = { false },
-        clearDraft: suspend (SavedSession) -> Unit = {}
-    ) = withContext(NonCancellable) {
+        clearJmapCache: suspend () -> Unit = {},
+        clearDraft: suspend (SavedSession) -> Unit = {},
+        clearPin: suspend () -> Boolean = { true }
+    ): Boolean = withContext(NonCancellable) {
         unsubscribeTopic(session.accountId)
         try {
             revokeTokens(session.server, session.email)
@@ -29,10 +30,10 @@ class LogoutAccountUseCase {
         clearDraft(session)
         clearIncomingAttachmentCache(session)
         clearRemoteContentAllowances(session)
-        if (shouldClearLocalCache()) {
-            clearLocalCache(session)
-        }
+        clearLocalCache(session)
+        clearJmapCache()
         clearSession()
         clearPushState(session)
+        clearPin()
     }
 }

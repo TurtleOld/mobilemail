@@ -145,7 +145,6 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { preferences ->
             preferences.remove(SAVED_EMAIL_KEY)
             preferences.remove(SAVED_ACCOUNT_ID_KEY)
-            preferences.remove(SERVER_URL_KEY)
             preferences.remove(SAVED_ACCOUNTS_KEY)
             preferences[SESSION_SAVED_KEY] = false
         }

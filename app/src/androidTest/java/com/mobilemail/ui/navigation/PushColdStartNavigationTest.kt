@@ -13,6 +13,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.mobilemail.MainActivity
 import com.mobilemail.data.jmap.JmapOAuthClient
+import com.mobilemail.data.oauth.TokenResponse
+import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.security.PinLockState
@@ -96,20 +98,35 @@ class PushColdStartNavigationTest {
             putExtra(PushIntentTokenStore.EXTRA_TOKEN, token)
         }
 
-        ActivityScenario.launch<MainActivity>(intent).use {
-            composeRule.waitUntil(timeoutMillis = 15_000) {
-                composeRule.onAllNodesWithContentDescription("Выход")
-                    .fetchSemanticsNodes().isNotEmpty()
+        val tokenStore = TokenStore(context)
+        tokenStore.saveTokens(
+            session.server,
+            session.email,
+            TokenResponse(
+                accessToken = "access",
+                tokenType = "Bearer",
+                expiresIn = 3600,
+                refreshToken = "refresh"
+            )
+        )
+        try {
+            ActivityScenario.launch<MainActivity>(intent).use {
+                composeRule.waitUntil(timeoutMillis = 15_000) {
+                    composeRule.onAllNodesWithContentDescription("Выход")
+                        .fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Почта").assertExists()
+                if (composeRule.onAllNodesWithContentDescription("Меню").fetchSemanticsNodes().isNotEmpty()) {
+                    composeRule.onNodeWithContentDescription("Меню").performClick()
+                }
+                composeRule.waitUntil(timeoutMillis = 5_000) {
+                    composeRule.onAllNodesWithText(session.email).fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText(session.email).assertExists()
+                assertEquals(session, runBlocking { PreferencesManager(context).getSavedSession() })
             }
-            composeRule.onNodeWithText("Почта").assertExists()
-            if (composeRule.onAllNodesWithContentDescription("Меню").fetchSemanticsNodes().isNotEmpty()) {
-                composeRule.onNodeWithContentDescription("Меню").performClick()
-            }
-            composeRule.waitUntil(timeoutMillis = 5_000) {
-                composeRule.onAllNodesWithText(session.email).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText(session.email).assertExists()
-            assertEquals(session, runBlocking { PreferencesManager(context).getSavedSession() })
+        } finally {
+            tokenStore.clearTokens(session.server, session.email)
         }
     }
 
