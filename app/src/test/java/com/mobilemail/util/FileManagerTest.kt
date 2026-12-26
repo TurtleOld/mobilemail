@@ -143,6 +143,18 @@ class FileManagerTest {
         assertTrue(storage.closedBytes!!.size < source.length().toInt())
     }
 
+    @Test
+    fun `isPathInsideDirectory enforces separator boundary and rejects traversal`() {
+        val base = temporaryFolder.newFolder("incoming_attachments")
+        val inside = File(base, "sub/file.pdf")
+        val siblingPrefix = File(temporaryFolder.root, "incoming_attachments_evil/file.pdf")
+        val traversed = File(base, "../secret.txt")
+
+        assertTrue(isPathInsideDirectory(base, inside))
+        assertFalse(isPathInsideDirectory(base, siblingPrefix))
+        assertFalse(isPathInsideDirectory(base, traversed))
+    }
+
     private class RecordingStorage(
         private val outputFactory: () -> OutputStream? = { ByteArrayOutputStream() },
         private val publishResult: Int = 1,

@@ -61,6 +61,7 @@ import com.mobilemail.ui.login.LoginViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailScreen
 import com.mobilemail.ui.messagedetail.MessageDetailViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailViewModelFactory
+import com.mobilemail.ui.messagedetail.content.RemoteContentAllowanceStore
 import com.mobilemail.ui.messages.MessagesScreen
 import com.mobilemail.ui.messages.MessagesViewModel
 import com.mobilemail.ui.messages.MessagesViewModelFactory
@@ -217,6 +218,9 @@ fun AppNavGraph(
                                         withContext(Dispatchers.IO) {
                                             IncomingAttachmentStorage.forContext(application).clearAll()
                                         }
+                                    },
+                                    clearRemoteContentAllowances = {
+                                        RemoteContentAllowanceStore.clearAll()
                                     },
                                     clearPin = {
                                         withContext(Dispatchers.IO) { PinManager(application).clearPin() }
@@ -558,6 +562,13 @@ fun AppNavGraph(
                                     IncomingAttachmentStorage.forContext(application).clearAccount(localAccountId)
                                 }
                             },
+                            clearRemoteContentAllowances = { loggedOutSession ->
+                                val localAccountId = LocalAccountIdentity.of(
+                                    loggedOutSession.server,
+                                    loggedOutSession.email
+                                )
+                                RemoteContentAllowanceStore.clearAccount(localAccountId)
+                            },
                             clearLocalCache = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     val localAccountId = LocalAccountIdentity.of(
@@ -579,6 +590,7 @@ fun AppNavGraph(
                             shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
                         )
                         if (nextSession == null && preferencesManager.isClearCacheOnLogoutEnabled()) {
+                            RemoteContentAllowanceStore.clearAll()
                             withContext(Dispatchers.IO) {
                                 database.clearAllTables()
                                 OfflineAttachmentStorage.forContext(application).clearAll()

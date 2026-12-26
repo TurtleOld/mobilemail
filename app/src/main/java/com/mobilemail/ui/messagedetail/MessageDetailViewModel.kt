@@ -79,6 +79,7 @@ class MessageDetailViewModel(
     private val tokenStore by lazy { TokenStore(app) }
     private val preferencesManager by lazy { PreferencesManager(app) }
     private val attachmentJobs = ConcurrentHashMap.newKeySet<Job>()
+    val accountKey: String = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
 
     private var onReadStatusChangedCallback: ((String, Boolean) -> Unit)? = null
     private var pendingDetailAction: PendingDetailAction? = null
@@ -591,6 +592,10 @@ class MessageDetailViewModel(
             showUnavailableAttachment()
             return
         }
+        if (AttachmentSecurityPolicy.isInstallablePackage(filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
         launchAttachmentTask {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
@@ -622,6 +627,10 @@ class MessageDetailViewModel(
                         _uiState.value = _uiState.value.copy(notification = NotificationState.None)
                         return@fold
                     }
+                    if (AttachmentSecurityPolicy.isBlockedStoredFile(file, filename, mimeType)) {
+                        showBlockedInstallableAttachment()
+                        return@fold
+                    }
                     Log.d("MessageDetailViewModel", "Вложение загружено: ${file.length()} байт")
                     FileManager.getCacheUri(getApplication(), file).fold(
                         onError = { e ->
@@ -634,7 +643,7 @@ class MessageDetailViewModel(
                             )
                         },
                         onSuccess = { uri ->
-                            openFile(uri, mimeType)
+                            openFile(uri, file, filename, mimeType)
                             _uiState.value = _uiState.value.copy(
                                 notification = NotificationState.None
                             )
@@ -705,7 +714,7 @@ class MessageDetailViewModel(
                                     message = "Вложение загружено: $filename (${formatFileSize(file.length())})",
                                     actionLabel = "Открыть",
                                     onAction = {
-                                        viewModelScope.launch { openFile(uri, mimeType) }
+                                        viewModelScope.launch { openFile(uri, file, filename, mimeType) }
                                     },
                                     duration = com.mobilemail.ui.common.SnackbarDuration.Long
                                 )
@@ -744,6 +753,15 @@ class MessageDetailViewModel(
         )
     }
 
+    private fun showBlockedInstallableAttachment() {
+        _uiState.value = _uiState.value.copy(
+            notification = NotificationState.Snackbar(
+                message = "Открытие установочных пакетов Android из писем заблокировано",
+                duration = com.mobilemail.ui.common.SnackbarDuration.Long
+            )
+        )
+    }
+
     private fun updateAttachmentProgress(attachmentId: String, downloadedBytes: Long, totalBytes: Long?) {
         _uiState.update { state ->
             state.copy(
@@ -759,8 +777,12 @@ class MessageDetailViewModel(
         }
     }
     
-    private suspend fun openFile(uri: Uri, mimeType: String) {
+    private suspend fun openFile(uri: Uri, storedFile: java.io.File, filename: String, mimeType: String) {
         if (!canUseAttachments()) return
+        if (AttachmentSecurityPolicy.isBlockedStoredFile(storedFile, filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType)
