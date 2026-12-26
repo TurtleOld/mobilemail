@@ -18,8 +18,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
@@ -32,6 +32,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LoginViewModelTest {
@@ -99,12 +100,7 @@ class LoginViewModelTest {
 
             runBlocking {
                 withTimeout(5_000) {
-                    while (
-                        viewModel.uiState.value.account == null &&
-                        viewModel.uiState.value.error == null
-                    ) {
-                        delay(10)
-                    }
+                    viewModel.uiState.first { it.account != null || it.error != null }
                 }
             }
 
@@ -118,7 +114,7 @@ class LoginViewModelTest {
             assertEquals("new_access", refreshed?.accessToken)
             assertEquals("new_refresh", refreshed?.refreshToken)
 
-            val requestPaths = (0 until server.requestCount).map { server.takeRequest().path }
+            val requestPaths = (0 until server.requestCount).map { server.takeRequestOrFail().path }
             assertTrue(requestPaths.contains("/token"))
             assertTrue(requestPaths.contains("/.well-known/jmap"))
         } finally {

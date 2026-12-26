@@ -3,13 +3,25 @@ package com.mobilemail.data.update
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
 import com.mobilemail.domain.model.UpdateCheckResult
 import com.mobilemail.ui.common.AppError
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
+import mockwebserver3.MockResponse as MockResponse3
+import mockwebserver3.MockResponseBody
+import mockwebserver3.MockWebServer as MockWebServer3
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okio.BufferedSink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 private const val APPLICATION_ID = "app.turtleold.mobilemail"
 private const val DEVICE_SDK = 34
@@ -348,9 +360,9 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
             val second = repo.checkForUpdate(currentVersionCode = 1)
 
             assertEquals(first, second)
-            server.takeRequest() // initial releases request, no cached ETag yet
-            server.takeRequest() // metadata request for the first check
-            val secondReleasesRequest = server.takeRequest()
+            server.takeRequestOrFail() // initial releases request, no cached ETag yet
+            server.takeRequestOrFail() // metadata request for the first check
+            val secondReleasesRequest = server.takeRequestOrFail()
             assertEquals("\"v1\"", secondReleasesRequest.getHeader("If-None-Match"))
         } finally {
             server.shutdown()
@@ -358,24 +370,54 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
     }
 
     @Test
-    fun `maps an overall timeout across both stages to a timeout error`() = runTest {
-        val server = MockWebServer()
+    fun `maps an overall timeout across both stages to a timeout error`() = runBlocking {
+        val server = MockWebServer3()
         server.start()
+        val releaseFirstStage = CountDownLatch(1)
+        val metadataStarted = CountDownLatch(1)
+        val releaseMetadata = CountDownLatch(1)
+        var resultDeferred: kotlinx.coroutines.Deferred<UpdateCheckResult>? = null
         try {
-            // Каждый отдельный ответ приходит быстро, но обе стадии вместе
-            // превышают короткий общий бюджет — проверяем, что бюджет
-            // считается для checkForUpdate целиком, а не для одного запроса.
-            val delay = 60L
-            val delayUnit = java.util.concurrent.TimeUnit.MILLISECONDS
-            server.enqueue(
-                MockResponse().setResponseCode(200).setBodyDelay(delay, delayUnit).setBody(releasesBody(server))
-            )
-            server.enqueue(
-                MockResponse().setResponseCode(200).setBodyDelay(delay, delayUnit).setBody(metadataBody())
-            )
+            val releases = """
+                [
+                  {
+                    "tag_name": "v1.5.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "update-metadata.json", "size": 512, "browser_download_url": "${server.url("/assets/update-metadata.json")}"},
+                      {"name": "app-release.apk", "size": 12345678, "browser_download_url": "${server.url("/assets/app-release.apk")}"}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            val releasesResponseBody = object : MockResponseBody {
+                override val contentLength: Long = releases.toByteArray().size.toLong()
+
+                override fun writeTo(sink: BufferedSink) {
+                    releaseFirstStage.await()
+                    sink.writeUtf8(releases)
+                    sink.flush()
+                }
+            }
+            val metadata = metadataBody()
+            val metadataResponseBody = object : MockResponseBody {
+                override val contentLength: Long = metadata.toByteArray().size.toLong()
+
+                override fun writeTo(sink: BufferedSink) {
+                    metadataStarted.countDown()
+                    releaseMetadata.await()
+                    sink.writeUtf8(metadata)
+                    sink.flush()
+                }
+            }
+            server.enqueue(MockResponse3.Builder().code(200).body(releasesResponseBody).build())
+            server.enqueue(MockResponse3.Builder().code(200).body(metadataResponseBody).build())
 
             val repo = GithubReleaseUpdateRepository(
-                httpClient = OkHttpClient(),
+                httpClient = OkHttpClient.Builder()
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .build(),
                 repoOwnerAndName = "turtleold/mobilemail",
                 expectedApplicationId = APPLICATION_ID,
                 deviceSdkInt = DEVICE_SDK,
@@ -383,17 +425,41 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
                     apiBaseUrl = server.url("/").toString().trimEnd('/'),
                     isUrlAllowed = { true }
                 ),
-                overallTimeoutMillis = 50L
+                overallTimeoutMillis = 1_500L
             )
+            val startedAt = System.nanoTime()
+            val deferred = async(Dispatchers.IO) { repo.checkForUpdate(currentVersionCode = 1) }
+            resultDeferred = deferred
 
-            val result = repo.checkForUpdate(currentVersionCode = 1)
+            val releasesRequest = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull("запрос списка релизов не получен", releasesRequest)
+            assertTrue(releasesRequest!!.url.encodedPath.endsWith("/repos/turtleold/mobilemail/releases"))
+            val holdRemainingMillis = 1_100L - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            if (holdRemainingMillis > 0) Thread.sleep(holdRemainingMillis)
+            releaseFirstStage.countDown()
 
+            val metadataRequest = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull("запрос метаданных не получен", metadataRequest)
+            assertTrue(metadataRequest!!.url.encodedPath.endsWith("/assets/update-metadata.json"))
+            assertTrue(metadataStarted.await(5, TimeUnit.SECONDS))
+
+            // Общий бюджет истекает раньше собственного таймаута второго
+            // запроса (5 с), поэтому отпускаем ответ после общего дедлайна.
+            val releaseMetadataDelayMillis = 1_700L - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            if (releaseMetadataDelayMillis > 0) Thread.sleep(releaseMetadataDelayMillis)
+            releaseMetadata.countDown()
+
+            val result = withTimeoutOrNull(1_000L) { deferred.await() }
+            assertNotNull("общий таймаут должен сработать на стадии метаданных", result)
             assertTrue(result is UpdateCheckResult.Failed)
             val error = (result as UpdateCheckResult.Failed).error
             assertTrue(error is AppError.NetworkError)
             assertTrue((error as AppError.NetworkError).isTimeout)
         } finally {
-            server.shutdown()
+            releaseFirstStage.countDown()
+            releaseMetadata.countDown()
+            resultDeferred?.cancel()
+            server.close()
         }
     }
 

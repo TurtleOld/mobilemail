@@ -28,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 // mock at TestTls MockWebServer seam: exercises real OkHttp redirects, TLS origins, headers, and bodies
 class OAuthOriginSecurityIntegrationTest {
@@ -72,7 +73,7 @@ class OAuthOriginSecurityIntegrationTest {
             assertTrue("Expected redirect response to fail session fetch", result.isFailure)
             assertEquals(1, mailServer.requestCount)
             assertEquals(0, attackerServer.requestCount)
-            assertEquals("Bearer secret-access-token", mailServer.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer secret-access-token", mailServer.takeRequestOrFail().getHeader("Authorization"))
             assertEquals(0, tokenStore.saveCount)
         } finally {
             mailServer.shutdown()
@@ -539,13 +540,13 @@ class OAuthOriginSecurityIntegrationTest {
             )
             revokeSnapshotBestEffort(snapshot, client = TestTls.trustedClient())
 
-            val refreshBody = server.takeRequest().body.readUtf8()
+            val refreshBody = server.takeRequestOrFail().body.readUtf8()
             assertTrue(refreshBody.contains("client_id=$encodedExpectedClientId"))
             assertFalse(refreshBody.contains("client_id=${URLEncoder.encode(serverUrl, "UTF-8")}"))
             assertTrue(refreshBody.contains("token=refresh-abc"))
             assertTrue(refreshBody.contains("token_type_hint=refresh_token"))
 
-            val accessBody = server.takeRequest().body.readUtf8()
+            val accessBody = server.takeRequestOrFail().body.readUtf8()
             assertTrue(accessBody.contains("client_id=$encodedExpectedClientId"))
             assertFalse(accessBody.contains("client_id=${URLEncoder.encode(serverUrl, "UTF-8")}"))
             assertTrue(accessBody.contains("token=access-xyz"))

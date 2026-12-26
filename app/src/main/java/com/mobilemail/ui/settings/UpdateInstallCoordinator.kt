@@ -44,7 +44,7 @@ private data class InstallTarget(
  * невосстанавливаемая попытка не открывает системные экраны повторно, а новая
  * создаётся только по явной команде [install].
  */
-class UpdateInstallCoordinator(
+class UpdateInstallCoordinator private constructor(
     private val installPort: UpdateInstallPort,
     private val store: UpdateInstallPersistencePort,
     private val cleaner: UpdateApkCleanupPort,
@@ -300,8 +300,7 @@ class UpdateInstallCoordinator(
     companion object {
         /**
          * Создаёт координатор, начинает слушать результаты системного установщика
-         * и согласует сохранённую попытку с установленной версией. Обычный
-         * конструктор годится только для тестов.
+         * и согласует сохранённую попытку с установленной версией.
          */
         fun create(
             scope: CoroutineScope,

@@ -1,11 +1,15 @@
 package com.mobilemail.data.sync
 
+import androidx.work.BackoffPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
+import androidx.work.NetworkType
 import androidx.work.WorkInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,14 +52,50 @@ class OneTimeWorkSchedulerTest {
         val runtime = FakeOneTimeWorkManager()
         val scheduler = runtime.scheduler()
         val uniqueName = OfflineQueueWorkPolicy.UNIQUE_ONE_TIME
+        val enqueueEntered = CompletableDeferred<Unit>()
+        val releaseEnqueue = CompletableDeferred<Unit>()
+        runtime.beforeEnqueue = {
+            enqueueEntered.complete(Unit)
+            releaseEnqueue.await()
+        }
 
-        val results = (1..100).map {
-            async { scheduler.schedule(Unit, uniqueName, DEFAULT_POLICY) }
-        }.awaitAll()
+        val first = async { scheduler.schedule(Unit, uniqueName, DEFAULT_POLICY) }
+        enqueueEntered.await()
+        val second = async { scheduler.schedule(Unit, uniqueName, DEFAULT_POLICY) }
+        runCurrent()
 
-        assertTrue(results.all { it })
+        assertFalse("second trigger must wait for the first enqueue to finish", second.isCompleted)
+        releaseEnqueue.complete(Unit)
+        assertTrue(first.await())
+        assertTrue(second.await())
+        assertTrue(scheduler.schedule(Unit, uniqueName, DEFAULT_POLICY))
         assertEquals(1, runtime.enqueueCount(uniqueName))
         assertEquals(1, runtime.queuedCount(uniqueName))
+    }
+
+    @Test
+    fun `one time work request requires connected network and exponential backoff`() {
+        val request = OfflineQueueWorkPolicy.buildOneTimeWorkRequest()
+
+        assertEquals(NetworkType.CONNECTED, request.workSpec.constraints.requiredNetworkType)
+        assertEquals(BackoffPolicy.EXPONENTIAL, request.workSpec.backoffPolicy)
+        assertEquals(
+            TimeUnit.SECONDS.toMillis(OfflineQueueWorkPolicy.BACKOFF_DELAY_SECONDS),
+            request.workSpec.backoffDelayDuration
+        )
+        assertEquals(OfflineQueueWorker::class.java.name, request.workSpec.workerClassName)
+    }
+
+    @Test
+    fun `periodic work request requires connected network`() {
+        val request = OfflineQueueWorkPolicy.buildPeriodicWorkRequest()
+
+        assertEquals(NetworkType.CONNECTED, request.workSpec.constraints.requiredNetworkType)
+        assertEquals(
+            TimeUnit.MINUTES.toMillis(OfflineQueueWorkPolicy.PERIODIC_INTERVAL_MINUTES),
+            request.workSpec.intervalDuration
+        )
+        assertEquals(OfflineQueueWorker::class.java.name, request.workSpec.workerClassName)
     }
 
     @Test

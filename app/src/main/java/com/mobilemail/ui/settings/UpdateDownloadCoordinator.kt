@@ -46,7 +46,7 @@ private data class ActiveDownload(
  * реального статуса, исчезнувший файл не остаётся готовым к установке.
  */
 @Suppress("LongParameterList")
-class UpdateDownloadCoordinator(
+class UpdateDownloadCoordinator private constructor(
     private val downloadPort: UpdateDownloadPort,
     private val verifier: ApkVerifierPort,
     private val store: UpdateDownloadPersistencePort,
@@ -222,9 +222,7 @@ class UpdateDownloadCoordinator(
         /**
          * Создаёт координатор и сразу сверяет сохранённую операцию с фактическим
          * состоянием DownloadManager. Единственный способ создать координатор,
-         * готовый к использованию держателем (см. [UpdateDownloadCoordinatorHolder]);
-         * обычный конструктор годится только для тестов, которым нужен точный
-         * контроль над моментом восстановления.
+         * готовый к использованию держателем (см. [UpdateDownloadCoordinatorHolder]).
          */
         fun createAndRestore(
             scope: CoroutineScope,
@@ -233,10 +231,12 @@ class UpdateDownloadCoordinator(
             store: UpdateDownloadPersistencePort,
             apkFilePathFor: (UpdateReleaseManifest) -> String,
             cleaner: UpdateApkCleanupPort,
-            cleanupScheduler: UpdateCleanupSchedulerPort
+            cleanupScheduler: UpdateCleanupSchedulerPort,
+            now: () -> Long = System::currentTimeMillis
         ): UpdateDownloadCoordinator {
             val coordinator = UpdateDownloadCoordinator(
                 downloadPort, verifier, store, apkFilePathFor, cleaner, cleanupScheduler,
+                now = now,
                 operationScope = scope
             )
             coordinator.reconcile(scope)

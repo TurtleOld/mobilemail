@@ -17,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class JmapOAuthRotationIntegrationTest {
 
@@ -66,7 +67,7 @@ class JmapOAuthRotationIntegrationTest {
             }
 
             assertEquals("old_refresh", tokenAccess.currentToken?.refreshToken)
-            val requests = (0 until server.requestCount).map { server.takeRequest() }
+            val requests = (0 until server.requestCount).map { server.takeRequestOrFail() }
             assertTrue(
                 "Expected refresh request to hit /token",
                 requests.any { it.path == "/token" }
@@ -198,7 +199,7 @@ class JmapOAuthRotationIntegrationTest {
                 // Expected
             }
 
-            val requests = (0 until server.requestCount).map { server.takeRequest() }
+            val requests = (0 until server.requestCount).map { server.takeRequestOrFail() }
             val submissionRequests = requests.filter { it.body.readUtf8().contains("EmailSubmission/set") }
             assertEquals(1, submissionRequests.size)
         } finally {
@@ -304,8 +305,8 @@ class JmapOAuthRotationIntegrationTest {
             assertEquals("access_3", client.getValidAccessToken())
             assertEquals("refresh_3", tokenAccess.currentToken?.refreshToken)
 
-            val firstRefresh = server.takeRequest().body.readUtf8()
-            val secondRefresh = server.takeRequest().body.readUtf8()
+            val firstRefresh = server.takeRequestOrFail().body.readUtf8()
+            val secondRefresh = server.takeRequestOrFail().body.readUtf8()
             assertTrue(firstRefresh.contains("refresh_token=refresh_1"))
             assertTrue(secondRefresh.contains("refresh_token=refresh_2"))
         } finally {

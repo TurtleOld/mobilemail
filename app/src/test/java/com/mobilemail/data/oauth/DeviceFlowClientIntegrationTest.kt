@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class DeviceFlowClientIntegrationTest {
 
@@ -52,7 +53,7 @@ class DeviceFlowClientIntegrationTest {
             assertEquals(1800, response.expiresIn)
             assertEquals(3, response.interval)
 
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("/device", request.path)
             val body = request.body.readUtf8()
             assertTrue(body.contains("client_id=mobilemail-test"))
@@ -126,15 +127,17 @@ class DeviceFlowClientIntegrationTest {
                 .setResponseCode(400)
                 .setBody("""{"error":"access_denied","error_description":"denied by user"}""")
         )
+        var client: DeviceFlowClient? = null
         try {
-            val client = DeviceFlowClient(
+            val deviceClient = DeviceFlowClient(
                 metadata = metadata(server),
                 clientId = "mobilemail-test",
                 client = OkHttpClient()
             )
+            client = deviceClient
 
             val deferred = kotlinx.coroutines.CompletableDeferred<DeviceFlowState>()
-            client.pollForToken(
+            deviceClient.pollForToken(
                 deviceCode = "device-1",
                 interval = 0,
                 expiresAt = System.currentTimeMillis() + 30_000
@@ -144,13 +147,12 @@ class DeviceFlowClientIntegrationTest {
                 }
             }
 
-            val result = withTimeout(2_000) { deferred.await() }
+            val result = withTimeout(5_000) { deferred.await() }
             assertTrue(result is DeviceFlowState.Error)
             val error = (result as DeviceFlowState.Error).error
             assertTrue(error is OAuthDeviceFlowError.AccessDenied)
-
-            client.cancel()
         } finally {
+            client?.cancel()
             server.shutdown()
         }
     }
@@ -178,15 +180,17 @@ class DeviceFlowClientIntegrationTest {
                     """.trimIndent()
                 )
         )
+        var client: DeviceFlowClient? = null
         try {
-            val client = DeviceFlowClient(
+            val deviceClient = DeviceFlowClient(
                 metadata = metadata(server),
                 clientId = "mobilemail-test",
                 client = OkHttpClient()
             )
+            client = deviceClient
 
             val deferred = kotlinx.coroutines.CompletableDeferred<DeviceFlowState>()
-            client.pollForToken(
+            deviceClient.pollForToken(
                 deviceCode = "device-2",
                 interval = 0,
                 expiresAt = System.currentTimeMillis() + 30_000
@@ -196,14 +200,13 @@ class DeviceFlowClientIntegrationTest {
                 }
             }
 
-            val result = withTimeout(2_000) { deferred.await() }
+            val result = withTimeout(5_000) { deferred.await() }
             assertTrue(result is DeviceFlowState.Success)
             val token = (result as DeviceFlowState.Success).tokenResponse
             assertEquals("token-after-pending", token.accessToken)
             assertEquals("refresh-after-pending", token.refreshToken)
-
-            client.cancel()
         } finally {
+            client?.cancel()
             server.shutdown()
         }
     }

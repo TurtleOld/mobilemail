@@ -11,6 +11,7 @@ internal class FakePushNotificationBoundary(
     private val active = linkedMapOf<Pair<String?, Int>, PushPayload>()
 
     val postedKeys = mutableListOf<Pair<String?, Int>>()
+    val events = mutableListOf<String>()
 
     override fun ensureChannel() = Unit
 
@@ -32,6 +33,7 @@ internal class FakePushNotificationBoundary(
         val key = tag to id
         postedKeys += key
         active[key] = payload
+        events += "post:${payload.target.messageId}"
         return true
     }
 
@@ -41,10 +43,12 @@ internal class FakePushNotificationBoundary(
 
     override fun cancel(tag: String?, id: Int) {
         active.remove(tag to id)
+        events += "cancel:$tag:$id"
     }
 
     override fun cancelAll() {
         active.clear()
+        events += "cancel-all"
     }
 
     fun activeMessageIds(): List<String> = active.values.map { it.target.messageId }

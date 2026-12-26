@@ -19,6 +19,7 @@ internal class FakeOneTimeWorkManager {
     val enqueuedPolicies = mutableListOf<ExistingWorkPolicy>()
     var failNextEnqueue = false
     var failNextStateQuery = false
+    var beforeEnqueue: (suspend () -> Unit)? = null
 
     fun onWork(uniqueName: String, execute: suspend () -> ListenableWorker.Result) {
         actions[uniqueName] = execute
@@ -45,6 +46,10 @@ internal class FakeOneTimeWorkManager {
     }
 
     suspend fun enqueue(uniqueName: String, policy: ExistingWorkPolicy): Boolean {
+        beforeEnqueue?.let { block ->
+            beforeEnqueue = null
+            block()
+        }
         if (failNextEnqueue) {
             failNextEnqueue = false
             error("enqueue failed")

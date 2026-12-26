@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 class OAuthDiscoveryIntegrationTest {
 
@@ -39,7 +40,7 @@ class OAuthDiscoveryIntegrationTest {
             assertEquals(origin, metadata.issuer)
             assertEquals("$origin/oauth/device", metadata.deviceAuthorizationEndpoint)
             assertEquals("$origin/oauth/token", metadata.tokenEndpoint)
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
+            assertEquals("/.well-known/openid-configuration", server.takeRequestOrFail().path)
         } finally {
             server.shutdown()
         }
@@ -72,10 +73,10 @@ class OAuthDiscoveryIntegrationTest {
             val metadata = discovery.discover(server.url("/").toString())
 
             assertEquals("$origin/oauth/token", metadata.tokenEndpoint)
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
-            assertEquals("/.well-known/oauth-authorization-server", server.takeRequest().path)
+            assertEquals("/.well-known/openid-configuration", server.takeRequestOrFail().path)
+            assertEquals("/.well-known/openid-configuration", server.takeRequestOrFail().path)
+            assertEquals("/.well-known/openid-configuration", server.takeRequestOrFail().path)
+            assertEquals("/.well-known/oauth-authorization-server", server.takeRequestOrFail().path)
         } finally {
             server.shutdown()
         }
@@ -209,8 +210,8 @@ class OAuthDiscoveryIntegrationTest {
 
             assertEquals("$origin/oauth/device", metadata.deviceAuthorizationEndpoint)
             assertEquals("$origin/oauth/token", metadata.tokenEndpoint)
-            assertEquals("/.well-known/openid-configuration", server.takeRequest().path)
-            assertEquals("/.well-known/oauth-authorization-server", server.takeRequest().path)
+            assertEquals("/.well-known/openid-configuration", server.takeRequestOrFail().path)
+            assertEquals("/.well-known/oauth-authorization-server", server.takeRequestOrFail().path)
         } finally {
             server.shutdown()
         }

@@ -1,27 +1,31 @@
 package com.mobilemail.ui.navigation
 
 import android.content.Context
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
+import android.content.Intent
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.mobilemail.MainActivity
+import com.mobilemail.data.jmap.JmapOAuthClient
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
-import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
+import com.mobilemail.data.security.PinLockState
+import com.mobilemail.data.security.PinManager
+import com.mobilemail.notifications.PushIntentTokenStore
 import com.mobilemail.notifications.PushMessageTarget
 import com.mobilemail.notifications.PushNavigationStore
+import com.mobilemail.notifications.PushNotificationParser
 import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -31,76 +35,104 @@ import org.junit.runner.RunWith
 class PushColdStartNavigationTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createEmptyComposeRule()
+
+    private val context: Context
+        get() = ApplicationProvider.getApplicationContext()
 
     private val session = SavedSession(
-        server = "mail.example.com",
-        email = "user@host.com",
+        server = "https://mail.example.com",
+        email = "user@example.com",
         accountId = "acc-1"
     )
 
+    private var previousSession: SavedSession? = null
+
     @Before
     fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        PinManager(context).clearPin()
+        PinLockState.update(false)
+        PushNavigationStore.clear()
+        JmapOAuthClient.clearCache()
         runBlocking {
-            PreferencesManager(context).saveSession(
+            val preferencesManager = PreferencesManager(context)
+            previousSession = preferencesManager.getSavedSession()
+            preferencesManager.saveSession(
                 server = session.server,
                 email = session.email,
                 accountId = session.accountId
             )
         }
-        PushNavigationStore.clear()
     }
 
-    @Test
-    fun pushFromLoginRoute_navigatesToMessagesInbox() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val preferencesManager = PreferencesManager(context)
-        val resolvePushNavigationUseCase = ResolvePushNavigationUseCase()
-
-        composeRule.setContent {
-            MaterialTheme {
-                val navController = rememberNavController()
-                val currentBackStackEntry by navController.currentBackStackEntryAsState()
-                val pendingPushTarget by PushNavigationStore.pendingTarget.collectAsState()
-                LaunchedEffect(Unit) {
-                    PushNavigationStore.publish(
-                        PushMessageTarget(
-                            messageId = "m-push-1",
-                            server = session.server,
-                            email = session.email,
-                            accountId = session.accountId
-                        )
-                    )
-                }
-                NavHost(
-                    navController = navController,
-                    startDestination = AppRoutes.Login,
-                ) {
-                    composable(AppRoutes.Login) {
-                        Text("Login", modifier = Modifier.testTag("login-screen"))
-                    }
-                    composable(AppRoutes.MessagesPattern) {
-                        Text("Messages", modifier = Modifier.testTag("messages-screen"))
-                    }
-                }
-                RootPushNavigationEffect(
-                    navController = navController,
-                    currentRoute = currentBackStackEntry?.destination?.route,
-                    pendingPushTarget = pendingPushTarget,
-                    preferencesManager = preferencesManager,
-                    resolvePushNavigationUseCase = resolvePushNavigationUseCase,
+    @After
+    fun tearDown() {
+        PushNavigationStore.clear()
+        JmapOAuthClient.clearCache()
+        PinLockState.update(false)
+        runBlocking {
+            val preferencesManager = PreferencesManager(context)
+            preferencesManager.clearSession()
+            previousSession?.let { previous ->
+                preferencesManager.saveSession(
+                    server = previous.server,
+                    email = previous.email,
+                    accountId = previous.accountId
                 )
             }
         }
+    }
 
-        composeRule.waitUntil(timeoutMillis = 10_000) {
-            try {
-                composeRule.onNodeWithTag("messages-screen").assertExists()
-                true
-            } catch (_: AssertionError) {
-                false
+    @Test
+    fun trustedPushIntentFromMainActivityOpensSavedAccountMessagesFolder() {
+        val target = PushMessageTarget(
+            messageId = "m-push-1",
+            server = session.server,
+            email = session.email,
+            accountId = session.accountId
+        )
+        val token = PushIntentTokenStore.issue(target, nowMillis = System.currentTimeMillis())
+        val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(PushIntentTokenStore.EXTRA_TOKEN, token)
+        }
+
+        ActivityScenario.launch<MainActivity>(intent).use {
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                composeRule.onAllNodesWithContentDescription("Выход")
+                    .fetchSemanticsNodes().isNotEmpty()
             }
+            composeRule.onNodeWithText("Почта").assertExists()
+            if (composeRule.onAllNodesWithContentDescription("Меню").fetchSemanticsNodes().isNotEmpty()) {
+                composeRule.onNodeWithContentDescription("Меню").performClick()
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText(session.email).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(session.email).assertExists()
+            assertEquals(session, runBlocking { PreferencesManager(context).getSavedSession() })
+        }
+    }
+
+    @Test
+    fun forgedPushIntentFromMainActivityStaysOnLoginAndPublishesNothing() {
+        val forged = Intent(context, MainActivity::class.java).apply {
+            putExtra(PushNotificationParser.EXTRA_MESSAGE_ID, "m-forged")
+            putExtra(PushNotificationParser.EXTRA_ACCOUNT_ID, session.accountId)
+            putExtra(PushNotificationParser.EXTRA_SERVER, session.server)
+            putExtra(PushNotificationParser.EXTRA_EMAIL, session.email)
+        }
+
+        ActivityScenario.launch<MainActivity>(forged).use {
+            composeRule.waitUntil(timeoutMillis = 15_000) {
+                composeRule.onAllNodesWithText("Войти через OAuth")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Войти через OAuth").assertExists()
+            assertNull(PushNavigationStore.pendingTarget.value)
+            assertTrue(
+                "Messages screen must not open for forged extras",
+                composeRule.onAllNodesWithContentDescription("Выход").fetchSemanticsNodes().isEmpty()
+            )
         }
     }
 }

@@ -360,7 +360,7 @@ class OfflineQueueManagerProcessTest {
     }
 
     @Test
-    fun `late trigger during retry keeps backoff and preserves failed operation delay`() = runTest {
+    fun `late trigger during retry reuses queued retry and preserves failed operation delay`() = runTest {
         val dao = FakePendingOperationDao(
             listOf(operation(id = 1, type = OfflineQueueManager.TYPE_DELETE))
         )
