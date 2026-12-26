@@ -93,6 +93,7 @@ fun MessagesScreen(
     onComposeClick: () -> Unit = {},
     onAddAccountClick: () -> Unit = {},
     onSwitchAccount: (SavedSession) -> Unit = {},
+    onOutboxClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     swipeRightAction: SwipeAction = SwipeAction.ARCHIVE,
@@ -186,6 +187,7 @@ fun MessagesScreen(
                     onSwitchAccount(account)
                 },
                 onCompose = onComposeClick,
+                onOutbox = onOutboxClick,
                 onSettings = onSettingsClick,
             )
         } else {
@@ -203,6 +205,7 @@ fun MessagesScreen(
                     if (!isExpandedLayout) scope.launch { drawerState.close() }
                     onSwitchAccount(account)
                 },
+                onOutboxClick = onOutboxClick,
                 onSettingsClick = onSettingsClick,
                 onFolderSelected = { folder ->
                     viewModel.selectFolder(folder)
@@ -322,7 +325,7 @@ fun MessagesScreen(
                     .padding(padding)
             ) {
                 OfflineBanner()
-                MessagesQueueCountersBar(uiState = uiState)
+                MessagesQueueCountersBar(uiState = uiState, onQueueClick = onOutboxClick)
                 if (uiState.error is AppError.AuthError) {
                     AuthExpiredBanner(onRelogin = onLogout)
                 }
@@ -420,6 +423,7 @@ private fun MailNavigationContent(
     onComposeClick: () -> Unit,
     onAddAccountClick: () -> Unit,
     onSwitchAccount: (SavedSession) -> Unit,
+    onOutboxClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onFolderSelected: (com.mobilemail.domain.model.Folder) -> Unit
 ) {
@@ -489,6 +493,14 @@ private fun MailNavigationContent(
             label = { Text("Написать письмо") },
             selected = false,
             onClick = onComposeClick,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+
+        NavigationDrawerItem(
+            icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+            label = { Text("Очередь синхронизации") },
+            selected = false,
+            onClick = onOutboxClick,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
         )
 
@@ -617,7 +629,8 @@ fun FolderItem(
 @Composable
 internal fun MessagesQueueCountersBar(
     uiState: MessagesUiState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onQueueClick: () -> Unit = {}
 ) {
     val pendingCount = uiState.pendingQueueCount
     val attentionCount = uiState.queueAttentionCount
@@ -633,7 +646,8 @@ internal fun MessagesQueueCountersBar(
                 icon = Icons.Default.Refresh,
                 text = "В очереди: $pendingCount",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                onClick = onQueueClick
             )
         }
         if (attentionCount > 0) {
@@ -641,7 +655,8 @@ internal fun MessagesQueueCountersBar(
                 icon = Icons.Default.Report,
                 text = "Требуют внимания: $attentionCount",
                 containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                onClick = onQueueClick
             )
         }
     }
@@ -652,9 +667,11 @@ private fun QueueCounterChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     text: String,
     containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color
+    contentColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
 ) {
     Surface(
+        onClick = onClick,
         shape = MaterialTheme.shapes.small,
         color = containerColor,
         contentColor = contentColor

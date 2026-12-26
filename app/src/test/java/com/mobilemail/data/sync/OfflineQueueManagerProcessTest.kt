@@ -53,6 +53,36 @@ class OfflineQueueManagerProcessTest {
     }
 
     @Test
+    fun `worker uses fresh attempt count after manual retry resets it before claim`() = runTest {
+        val base = FakePendingOperationDao(
+            listOf(
+                operation(
+                    id = 11,
+                    type = OfflineQueueManager.TYPE_TOGGLE_STAR,
+                    status = OfflineQueueManager.STATUS_FAILED,
+                    attemptCount = 7
+                )
+            )
+        )
+        val dao = object : PendingOperationDao by base {
+            override suspend fun claimRunning(id: Long, updatedAt: Long): Int {
+                val claimed = base.claimRunning(id, updatedAt)
+                if (claimed > 0) {
+                    base.updateStatus(id, OfflineQueueManager.STATUS_RUNNING, 0, null, updatedAt)
+                }
+                return claimed
+            }
+        }
+
+        OfflineQueueManager.processOperations(dao, limit = 25) { _, _ ->
+            Result.Error(IOException("временный сбой"))
+        }
+
+        assertEquals(OfflineQueueManager.STATUS_FAILED, dao.getById(11)?.status)
+        assertEquals(1, dao.getById(11)?.attemptCount)
+    }
+
+    @Test
     fun `operation left running by a killed process is processed again`() = runTest {
         val stuck = operation(id = 7, type = OfflineQueueManager.TYPE_DELETE, status = OfflineQueueManager.STATUS_RUNNING)
         val dao = FakePendingOperationDao(listOf(stuck))
@@ -526,7 +556,9 @@ class OfflineQueueManagerProcessTest {
             }
         }
 
-        override suspend fun deleteById(id: Long) {
+        override suspend fun updatePayload(id: Long, payload: String): Int = 0
+
+    override suspend fun deleteById(id: Long) {
             deletedIds += id
             operations.removeAll { it.id == id }
         }
@@ -564,7 +596,7 @@ class OfflineQueueManagerProcessTest {
         override suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity> =
             getAll().filter { it.server == server && it.email == email }
 
-        override suspend fun getById(id: Long): PendingOperationEntity? = error("not used")
+        override suspend fun getById(id: Long): PendingOperationEntity? = operations.firstOrNull { it.id == id }
 
         override suspend fun getUnknownOutcomeCountForAccount(server: String, email: String): Int =
             getAll().count { it.server == server && it.email == email && it.status == "unknown_outcome" }

@@ -123,6 +123,8 @@ class JmapOAuthClientIntegrationTest {
             } catch (error: Exception) {
                 assertTrue(error.message.orEmpty().contains("JMAP session failed"))
                 assertTrue(error.message.orEmpty().contains("500"))
+                assertTrue(error is JmapHttpException)
+                assertEquals(500, (error as JmapHttpException).statusCode)
             }
         } finally {
             server.shutdown()

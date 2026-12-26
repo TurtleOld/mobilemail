@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +63,7 @@ fun MailDrawerContent(
     onFolderSelected: (Folder) -> Unit,
     onSwitchAccount: (SavedSession) -> Unit,
     onCompose: () -> Unit,
+    onOutbox: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -101,6 +103,7 @@ fun MailDrawerContent(
             // Действия
             Spacer(Modifier.padding(4.dp))
             DrawerActionItem("Написать письмо", Icons.Default.Edit, onClick = onCompose)
+            DrawerActionItem("Очередь синхронизации", Icons.Default.Refresh, onClick = onOutbox)
             DrawerActionItem("Настройки", Icons.Default.Settings, onClick = onSettings)
 
             HorizontalDivider(

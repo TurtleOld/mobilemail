@@ -1,5 +1,6 @@
 package com.mobilemail.data.sync
 
+import com.mobilemail.data.local.LocalAccountIdentity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -32,6 +33,19 @@ class AttachmentFileStoreTest {
         assertNotEquals(first.parentFile, second.parentFile)
         assertEquals("report.pdf", first.name.substringAfter('_'))
         assertTrue(first.readBytes().contentEquals(byteArrayOf(1)))
+    }
+
+    @Test
+    fun `copies of same email on different servers use separate local identity directories`() {
+        val firstKey = LocalAccountIdentity.of("https://first.example.com", "user@example.com")
+        val secondKey = LocalAccountIdentity.of("https://second.example.com", "user@example.com")
+        val first = File(store.persist(firstKey, "report.pdf", byteArrayOf(1)))
+        val second = File(store.persist(secondKey, "report.pdf", byteArrayOf(2)))
+
+        assertNotEquals(first.parentFile, second.parentFile)
+        store.clearAccount(firstKey)
+        assertFalse(first.exists())
+        assertTrue(second.exists())
     }
 
     @Test

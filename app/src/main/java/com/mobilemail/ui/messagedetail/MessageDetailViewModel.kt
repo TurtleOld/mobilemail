@@ -54,7 +54,8 @@ class MessageDetailViewModel(
     application: Application,
     private val session: SavedSession,
     private val messageId: String,
-    private val database: AppDatabase? = null
+    private val database: AppDatabase? = null,
+    private val onOpenOutbox: () -> Unit = {}
 ) : AndroidViewModel(application) {
 
     private var repository: MailRepository? = null
@@ -320,6 +321,8 @@ class MessageDetailViewModel(
                                 message = currentMessage.copy(flags = currentMessage.flags.copy(unread = newReadStatus)),
                                 notification = NotificationState.Snackbar(
                                     message = "Нет сети. Изменение прочитанности поставлено в очередь.",
+                                    actionLabel = "Очередь",
+                                    onAction = onOpenOutbox,
                                     duration = com.mobilemail.ui.common.SnackbarDuration.Long
                                 )
                             )
@@ -383,6 +386,8 @@ class MessageDetailViewModel(
                                 message = currentMessage.copy(flags = currentMessage.flags.copy(starred = newStarredStatus)),
                                 notification = NotificationState.Snackbar(
                                     message = "Нет сети. Изменение избранного поставлено в очередь.",
+                                    actionLabel = "Очередь",
+                                    onAction = onOpenOutbox,
                                     duration = com.mobilemail.ui.common.SnackbarDuration.Long
                                 )
                             )
@@ -550,6 +555,8 @@ class MessageDetailViewModel(
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
                             message = "Нет сети. Действие поставлено в очередь и будет повторено автоматически.",
+                            actionLabel = "Очередь",
+                            onAction = onOpenOutbox,
                             duration = com.mobilemail.ui.common.SnackbarDuration.Long
                         )
                     )

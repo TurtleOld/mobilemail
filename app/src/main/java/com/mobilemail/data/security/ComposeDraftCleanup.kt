@@ -2,6 +2,7 @@ package com.mobilemail.data.security
 
 import android.app.Application
 import com.mobilemail.data.sync.QueuedAttachmentCleanup
+import com.mobilemail.data.sync.withAttachmentStorageLock
 
 /**
  * Удаляет локальные черновики и освобождает их файлы вложений при выходе или сбросе.
@@ -10,14 +11,15 @@ import com.mobilemail.data.sync.QueuedAttachmentCleanup
  */
 class ComposeDraftCleanup(
     private val store: ComposeDraftStore,
-    private val releasePaths: suspend (Collection<String?>) -> Unit
+    private val releasePaths: suspend (Collection<String?>) -> Unit,
+    private val withLock: suspend (suspend () -> Unit) -> Unit = { block -> block() }
 ) {
     suspend fun clearAccount(accountKey: String) {
-        release(store.deleteAccount(accountKey))
+        withLock { release(store.deleteAccount(accountKey)) }
     }
 
     suspend fun clearAll() {
-        release(store.clearAll())
+        withLock { release(store.clearAll()) }
     }
 
     private suspend fun release(drafts: List<StoredComposeDraft>) {
@@ -32,7 +34,8 @@ class ComposeDraftCleanup(
     companion object {
         fun forApplication(application: Application): ComposeDraftCleanup = ComposeDraftCleanup(
             store = ComposeDraftStore.forContext(application),
-            releasePaths = { paths -> QueuedAttachmentCleanup.release(application, paths) }
+            releasePaths = { paths -> QueuedAttachmentCleanup.releaseUnderLock(application, paths) },
+            withLock = { block -> withAttachmentStorageLock { block() } }
         )
     }
 }

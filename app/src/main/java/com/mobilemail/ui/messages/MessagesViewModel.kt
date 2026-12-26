@@ -78,7 +78,8 @@ class MessagesViewModel(
     private val server: String,
     private val email: String,
     private val accountId: String,
-    private val database: AppDatabase? = null
+    private val database: AppDatabase? = null,
+    private val onOpenOutbox: () -> Unit = {}
 ) : ViewModel() {
 
     private var repository: MailRepository? = null
@@ -656,6 +657,8 @@ class MessagesViewModel(
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
                             message = "Нет сети. Действие поставлено в очередь и будет повторено автоматически.",
+                            actionLabel = "Очередь",
+                            onAction = onOpenOutbox,
                             duration = SnackbarDuration.Long
                         )
                     )
@@ -703,10 +706,14 @@ class MessagesViewModel(
                             )
                             queueStats.messagesAttentionCount > 0 -> NotificationState.Snackbar(
                                 message = "Есть операции, требующие внимания: ${queueStats.messagesAttentionCount}",
+                                actionLabel = "Очередь",
+                                onAction = onOpenOutbox,
                                 duration = SnackbarDuration.Long
                             )
                             queueStats.messagesQueueCount > 0 -> NotificationState.Snackbar(
                                 message = "Ожидают синхронизации: ${queueStats.messagesQueueCount}",
+                                actionLabel = "Очередь",
+                                onAction = onOpenOutbox,
                                 duration = SnackbarDuration.Short
                             )
                             else -> _uiState.value.notification
