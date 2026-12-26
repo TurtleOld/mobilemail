@@ -8,11 +8,15 @@ import org.json.JSONObject
 /** Локальный снимок редактируемого письма, включая предзаполнение и вложения. */
 data class StoredComposeDraft(
     val to: String = "",
+    val cc: String = "",
+    val bcc: String = "",
     val subject: String = "",
     val body: String = "",
     val attachments: List<Attachment> = emptyList(),
     val autoSignatureBody: String? = null,
-    val draftId: String? = null
+    val draftId: String? = null,
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 )
 
 /** Минимальное строковое хранилище, поверх которого работает [SecureComposeDraftStore]. */
@@ -35,9 +39,18 @@ interface SecureStringStore {
 interface ComposeDraftStore {
     fun load(accountKey: String, draftKey: String): StoredComposeDraft?
 
+    /** Находит локальный снимок аккаунта, привязанный к серверному [draftId]. */
+    fun loadByDraftId(accountKey: String, draftId: String): StoredComposeDraft?
+
     fun save(accountKey: String, draftKey: String, draft: StoredComposeDraft)
 
     fun delete(accountKey: String, draftKey: String)
+
+    /** Удаляет все локальные снимки аккаунта, привязанные к серверному [draftId]. */
+    fun deleteByDraftId(accountKey: String, draftId: String): List<StoredComposeDraft>
+
+    /** Переносит привязку локальных снимков со старого серверного черновика на новый. */
+    fun rebindDraftId(accountKey: String, oldDraftId: String, newDraftId: String)
 
     fun deleteAccount(accountKey: String): List<StoredComposeDraft>
 
@@ -64,8 +77,17 @@ class SecureComposeDraftStore internal constructor(
     override fun load(accountKey: String, draftKey: String): StoredComposeDraft? =
         readAccount(accountKey)[draftKey]
 
+    override fun loadByDraftId(accountKey: String, draftId: String): StoredComposeDraft? =
+        readAccount(accountKey).values.firstOrNull { it.draftId == draftId }
+
     override fun save(accountKey: String, draftKey: String, draft: StoredComposeDraft) {
         val drafts = readAccount(accountKey).toMutableMap()
+        val draftId = draft.draftId
+        if (draftId != null) {
+            // Один серверный черновик — один локальный снимок: снимок из другого редактора
+            // (например, "new" после правки через "drafts") не должен восстанавливать старый текст.
+            drafts.entries.removeAll { (key, existing) -> key != draftKey && existing.draftId == draftId }
+        }
         drafts[draftKey] = draft
         writeAccount(accountKey, drafts)
         updateIndex(accountKey, present = true)
@@ -80,6 +102,34 @@ class SecureComposeDraftStore internal constructor(
         } else {
             writeAccount(accountKey, drafts)
         }
+    }
+
+    override fun deleteByDraftId(accountKey: String, draftId: String): List<StoredComposeDraft> {
+        val drafts = readAccount(accountKey).toMutableMap()
+        val removed = drafts.filterValues { it.draftId == draftId }
+        if (removed.isEmpty()) return emptyList()
+        removed.keys.forEach { drafts.remove(it) }
+        if (drafts.isEmpty()) {
+            secureStore.remove(accountStorageKey(accountKey))
+            updateIndex(accountKey, present = false)
+        } else {
+            writeAccount(accountKey, drafts)
+        }
+        return removed.values.toList()
+    }
+
+    override fun rebindDraftId(accountKey: String, oldDraftId: String, newDraftId: String) {
+        val drafts = readAccount(accountKey)
+        var changed = false
+        val rebound = drafts.mapValues { (_, draft) ->
+            if (draft.draftId == oldDraftId) {
+                changed = true
+                draft.copy(draftId = newDraftId)
+            } else {
+                draft
+            }
+        }
+        if (changed) writeAccount(accountKey, rebound)
     }
 
     override fun deleteAccount(accountKey: String): List<StoredComposeDraft> {
@@ -148,10 +198,14 @@ internal object ComposeDraftJson {
 
     fun encodeObject(draft: StoredComposeDraft): JSONObject = JSONObject().apply {
         put("to", draft.to)
+        put("cc", draft.cc)
+        put("bcc", draft.bcc)
         put("subject", draft.subject)
         put("body", draft.body)
         put("autoSignatureBody", draft.autoSignatureBody ?: JSONObject.NULL)
         put("draftId", draft.draftId ?: JSONObject.NULL)
+        put("inReplyTo", JSONArray().apply { draft.inReplyTo.forEach { put(it) } })
+        put("references", JSONArray().apply { draft.references.forEach { put(it) } })
         put("attachments", JSONArray().apply {
             draft.attachments.forEach { attachment ->
                 put(
@@ -171,12 +225,26 @@ internal object ComposeDraftJson {
 
     fun decodeObject(json: JSONObject): StoredComposeDraft = StoredComposeDraft(
         to = json.optString("to", ""),
+        cc = json.optString("cc", ""),
+        bcc = json.optString("bcc", ""),
         subject = json.optString("subject", ""),
         body = json.optString("body", ""),
         autoSignatureBody = json.stringOrNull("autoSignatureBody"),
         attachments = decodeAttachments(json.optJSONArray("attachments")),
-        draftId = json.stringOrNull("draftId")
+        draftId = json.stringOrNull("draftId"),
+        inReplyTo = decodeStrings(json.optJSONArray("inReplyTo")),
+        references = decodeStrings(json.optJSONArray("references"))
     )
+
+    private fun decodeStrings(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val value = array.optString(index)
+                if (value.isNotBlank()) add(value)
+            }
+        }
+    }
 
     fun encodeAccount(drafts: Map<String, StoredComposeDraft>): String = JSONArray().apply {
         drafts.forEach { (draftKey, draft) ->

@@ -34,6 +34,7 @@ import androidx.navigation.navArgument
 import com.mobilemail.data.jmap.JmapOAuthClient
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
+import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.data.oauth.OAuthTokenRevocation
 import com.mobilemail.data.oauth.TokenStore
@@ -400,13 +401,25 @@ fun AppNavGraph(
                 viewModel = viewModel,
                 currentSession = currentSession,
                 onMessageClick = { messageId ->
-                    navController.navigate(
-                        AppRoutes.message(
-                            SavedSession(server, email, accountId),
-                            messageId,
-                            viewModel.uiState.value.selectedFolder?.id
+                    val selectedFolder = viewModel.uiState.value.selectedFolder
+                    if (selectedFolder?.role == FolderRole.DRAFTS) {
+                        navController.navigate(
+                            AppRoutes.compose(
+                                server,
+                                email,
+                                accountId,
+                                ComposePrefillStore.draftEditToken(messageId)
+                            )
                         )
-                    )
+                    } else {
+                        navController.navigate(
+                            AppRoutes.message(
+                                SavedSession(server, email, accountId),
+                                messageId,
+                                selectedFolder?.id
+                            )
+                        )
+                    }
                 },
                 detailPane = { selectedMessageId ->
                     if (selectedMessageId == null) {
@@ -597,6 +610,7 @@ fun AppNavGraph(
             val draftToken = routeArgs.draftToken
             val prefill = remember(draftToken) { ComposePrefillStore.consume(draftToken) }
             val draftKey = remember(draftToken) { ComposePrefillStore.draftKeyForToken(draftToken) }
+            val existingDraftId = remember(draftToken) { ComposePrefillStore.draftEditIdFromToken(draftToken) }
 
             val viewModel: ComposeViewModel = viewModel(
                 factory = ComposeViewModelFactory(
@@ -605,7 +619,8 @@ fun AppNavGraph(
                     email,
                     accountId,
                     draftKey,
-                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
+                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) },
+                    initialDraftId = existingDraftId
                 )
             )
             NewMessageScreen(
@@ -616,6 +631,11 @@ fun AppNavGraph(
                 initialTo = prefill?.to.orEmpty(),
                 initialSubject = prefill?.subject.orEmpty(),
                 initialBody = prefill?.body.orEmpty(),
+                initialCc = prefill?.cc.orEmpty(),
+                initialBcc = prefill?.bcc.orEmpty(),
+                initialAttachments = prefill?.attachments.orEmpty(),
+                initialInReplyTo = prefill?.inReplyTo.orEmpty(),
+                initialReferences = prefill?.references.orEmpty(),
                 onBack = { navController.popBackStack() },
                 onPostSendWarning = { warning ->
                     android.widget.Toast.makeText(
@@ -639,13 +659,25 @@ fun AppNavGraph(
             SearchScreen(
                 viewModel = viewModel,
                 onMessageClick = { messageId ->
-                    navController.navigate(
-                        AppRoutes.message(
-                            SavedSession(server, email, accountId),
-                            messageId,
-                            viewModel.uiState.value.selectedFolder?.id
+                    val selectedFolder = viewModel.uiState.value.selectedFolder
+                    if (selectedFolder?.role == FolderRole.DRAFTS) {
+                        navController.navigate(
+                            AppRoutes.compose(
+                                server,
+                                email,
+                                accountId,
+                                ComposePrefillStore.draftEditToken(messageId)
+                            )
                         )
-                    )
+                    } else {
+                        navController.navigate(
+                            AppRoutes.message(
+                                SavedSession(server, email, accountId),
+                                messageId,
+                                selectedFolder?.id
+                            )
+                        )
+                    }
                 },
                 onBack = { navController.popBackStack() }
             )

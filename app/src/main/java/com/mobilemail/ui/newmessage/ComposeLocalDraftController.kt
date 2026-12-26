@@ -19,7 +19,8 @@ const val DEFAULT_COMPOSE_DRAFT_KEY = "new"
 class ComposeLocalDraftController(
     private val accountKey: String,
     private val draftKey: String,
-    private val storeProvider: () -> ComposeDraftStore?
+    private val storeProvider: () -> ComposeDraftStore?,
+    private val initialDraftId: String? = null
 ) {
     private val store: ComposeDraftStore? by lazy {
         runCatching { storeProvider() }
@@ -28,7 +29,11 @@ class ComposeLocalDraftController(
     }
 
     private val restoredSnapshot: StoredComposeDraft? by lazy {
-        runCatching { store?.load(accountKey, draftKey) }
+        runCatching {
+            val currentStore = store ?: return@runCatching null
+            currentStore.load(accountKey, draftKey)
+                ?: initialDraftId?.let { draftId -> currentStore.loadByDraftId(accountKey, draftId) }
+        }
             .onFailure { Log.w(TAG, "Не удалось прочитать локальный черновик", it) }
             .getOrNull()
     }
@@ -41,14 +46,21 @@ class ComposeLocalDraftController(
 
     private var currentDraftId: String? = restoredSnapshot?.draftId
 
+    val draftId: String?
+        get() = currentDraftId
+
     fun restoredEditorDraft(): ComposeDraft {
         val snapshot = restoredSnapshot ?: return ComposeDraft()
         return ComposeDraft(
             to = snapshot.to,
+            cc = snapshot.cc,
+            bcc = snapshot.bcc,
             subject = snapshot.subject,
             body = snapshot.body,
             attachments = snapshot.attachments,
-            autoSignatureBody = snapshot.autoSignatureBody
+            autoSignatureBody = snapshot.autoSignatureBody,
+            inReplyTo = snapshot.inReplyTo,
+            references = snapshot.references
         )
     }
 
@@ -81,14 +93,34 @@ class ComposeLocalDraftController(
         currentDraftId = draftId
     }
 
+    fun rebindDraftId(oldDraftId: String, newDraftId: String) {
+        runCatching { store?.rebindDraftId(accountKey, oldDraftId, newDraftId) }
+            .onFailure { Log.w(TAG, "Не удалось обновить привязку локального черновика", it) }
+    }
+
+    /** Удаляет снимки, привязанные к [draftId], и возвращает пути их локальных вложений. */
+    fun clearForDraftId(draftId: String): List<String> {
+        return runCatching {
+            store?.deleteByDraftId(accountKey, draftId)
+                .orEmpty()
+                .flatMap { snapshot -> snapshot.attachments }
+                .mapNotNull { attachment -> attachment.localFilePath?.takeIf { it.isNotBlank() } }
+        }.onFailure { Log.w(TAG, "Не удалось удалить связанные локальные черновики", it) }
+            .getOrDefault(emptyList())
+    }
+
     fun persist(draft: ComposeDraft, attachments: List<Attachment>) {
         val snapshot = StoredComposeDraft(
             to = draft.to,
+            cc = draft.cc,
+            bcc = draft.bcc,
             subject = draft.subject,
             body = draft.body,
             attachments = attachments,
             autoSignatureBody = draft.autoSignatureBody,
-            draftId = currentDraftId
+            draftId = currentDraftId,
+            inReplyTo = draft.inReplyTo,
+            references = draft.references
         )
         val effective = draft.copy(attachments = attachments)
         runCatching {

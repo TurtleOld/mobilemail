@@ -339,5 +339,40 @@ class DraftSyncCoordinatorTest {
         assertTrue((result as DraftSaveResult.Failure).error is com.mobilemail.ui.common.AppError.AuthError)
     }
 
+    @Test
+    fun `delete waits for active save and removes the newest draft id`() = runTest {
+        val events = mutableListOf<String>()
+        val coordinator = DraftSyncCoordinator(
+            scope = backgroundScope,
+            saveDraft = { _, _ ->
+                events += "save-start"
+                delay(SAVE_DELAY_MS)
+                events += "save"
+                Result.Success("draft-new")
+            },
+            sendMessage = unexpectedSend
+        )
+        coordinator.requestSave(DraftSnapshot(subject = "edited"))
+        runCurrent()
+
+        val deleteResult = async {
+            coordinator.deleteDraft({ draftId ->
+                events += "delete:$draftId"
+                Result.Success(Unit)
+            })
+        }
+        runCurrent()
+
+        assertEquals("delete must wait for the active save", listOf("save-start"), events)
+        assertFalse(deleteResult.isCompleted)
+        advanceTimeBy(STEP_MS)
+        runCurrent()
+
+        assertTrue(deleteResult.await().isSuccess)
+        assertEquals(listOf("save-start", "save", "delete:draft-new"), events)
+        assertNull(coordinator.draftId)
+        assertFalse(coordinator.isSaving.value)
+    }
+
     private data class RecordedCall(val subject: String, val draftId: String?)
 }

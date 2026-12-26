@@ -537,7 +537,8 @@ class MailRepository(
                 "id", "threadId", "mailboxIds", "from", "to", "cc", "bcc",
                 "subject", "receivedAt", "bodyStructure",
                 "bodyValues", "textBody", "htmlBody",
-                "keywords", "size", "hasAttachment"
+                "keywords", "size", "hasAttachment",
+                "messageId", "inReplyTo", "references"
             )
         )
         Log.d("MailRepository", "Получено писем в ответе: ${emails.size}")

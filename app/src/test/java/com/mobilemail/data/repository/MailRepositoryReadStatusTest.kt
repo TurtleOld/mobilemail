@@ -502,7 +502,11 @@ class MailRepositoryReadStatusTest {
             attachments: List<Attachment>,
             draftId: String?,
             accountId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
         ): String = error("unused")
 
         override suspend fun getEmailSubmission(
@@ -517,7 +521,11 @@ class MailRepositoryReadStatusTest {
             body: String,
             attachments: List<Attachment>,
             draftId: String?,
-            accountId: String?
+            accountId: String?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ): String = error("unused")
     }
 }

@@ -3,14 +3,17 @@
 package com.mobilemail.ui.newmessage
 
 import android.net.TestUri
+import androidx.lifecycle.viewModelScope
 import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.domain.common.Result
 import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -306,6 +309,200 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
         val notification = viewModel.uiState.value.notification as NotificationState.Snackbar
         assertTrue("Expected final delivered message, got: ${notification.message}", notification.message.contains("доставлено"))
         assertTrue("Expected SMTP reply detail, got: ${notification.message}", notification.message.contains("250 2.0.0 Delivered"))
+    }
+
+    @Test
+    fun `delivery status check and final notice continue after editor screen closes`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val notices = mutableListOf<String>()
+        var statusCalls = 0
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            onGetEmailSubmissionStatus = { id ->
+                statusCalls += 1
+                Result.Success(
+                    com.mobilemail.domain.model.EmailSubmissionStatus(
+                        id = id,
+                        delivered = true,
+                        failed = false,
+                        lastStatusText = "250 2.0.0 Delivered"
+                    )
+                )
+            }
+        }
+        val viewModel = createViewModel(repository, sendStatusScope = backgroundScope)
+        viewModel.updateTo("recipient@example.com")
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+
+        viewModel.sendMessage(
+            to = listOf("recipient@example.com"),
+            subject = "Тема",
+            body = "Текст",
+            onSuccess = { viewModel.viewModelScope.cancel() },
+            onPostSendWarning = { notices += it }
+        )
+        runCurrent()
+
+        assertTrue(viewModel.uiState.value.isSent)
+        assertEquals("status check must wait for the first poll interval", 0, statusCalls)
+
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertEquals(1, statusCalls)
+        assertTrue(
+            "Expected final delivery notice, got: $notices",
+            notices.any { it.contains("доставлено") && it.contains("250 2.0.0 Delivered") }
+        )
+    }
+
+    @Test
+    fun `delivery status check warns when polling attempts are exhausted`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val notices = mutableListOf<String>()
+        var statusCalls = 0
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            onGetEmailSubmissionStatus = { id ->
+                statusCalls += 1
+                Result.Success(
+                    com.mobilemail.domain.model.EmailSubmissionStatus(
+                        id = id,
+                        delivered = null,
+                        failed = null,
+                        lastStatusText = "250 2.0.0 Queued"
+                    )
+                )
+            }
+        }
+        val viewModel = createViewModel(repository, sendStatusScope = backgroundScope)
+        viewModel.updateTo("recipient@example.com")
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+
+        viewModel.sendMessage(
+            to = listOf("recipient@example.com"),
+            subject = "Тема",
+            body = "Текст",
+            onSuccess = {},
+            onPostSendWarning = { notices += it }
+        )
+        runCurrent()
+        advanceTimeBy(60_000)
+        runCurrent()
+
+        assertEquals(12, statusCalls)
+        assertTrue("Expected unknown status warning, got: $notices", notices.any { it.contains("неизвестен") })
+        val notification = viewModel.uiState.value.notification as NotificationState.Snackbar
+        assertTrue(notification.message.contains("неизвестен"))
+    }
+
+    @Test
+    fun `delivery status check warns when a later status request fails`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val notices = mutableListOf<String>()
+        var statusCalls = 0
+        val statuses = listOf(
+            Result.Success(
+                com.mobilemail.domain.model.EmailSubmissionStatus(
+                    id = "submission-1",
+                    delivered = null,
+                    failed = null,
+                    lastStatusText = "250 2.0.0 Queued"
+                )
+            ),
+            Result.Error(IOException("таймаут проверки статуса"))
+        )
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            onGetEmailSubmissionStatus = {
+                statusCalls += 1
+                statuses[statusCalls - 1]
+            }
+        }
+        val viewModel = createViewModel(repository, sendStatusScope = backgroundScope)
+        viewModel.updateTo("recipient@example.com")
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+
+        viewModel.sendMessage(
+            to = listOf("recipient@example.com"),
+            subject = "Тема",
+            body = "Текст",
+            onSuccess = {},
+            onPostSendWarning = { notices += it }
+        )
+        runCurrent()
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertEquals(2, statusCalls)
+        assertTrue("Expected unknown status warning, got: $notices", notices.any { it.contains("неизвестен") })
+        val notification = viewModel.uiState.value.notification as NotificationState.Snackbar
+        assertTrue(notification.message.contains("неизвестен"))
+    }
+
+    @Test
+    fun `sending draft opened from drafts clears earlier new compose snapshot bound to same draft`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val storeFile = File(tempDir, "linked-new-snapshot-send.json")
+        val firstRepository = RecordingRepository()
+        val first = createViewModel(
+            repository = firstRepository,
+            draftStore = openDraftStore(storeFile),
+            sendStatusScope = backgroundScope
+        )
+        first.updateTo("to@example.com")
+        first.updateBody("Текст нового черновика")
+        assertTrue(first.flushDraft())
+        assertEquals("draft-1", openDraftStore(storeFile).snapshot(draftKey = "new")?.draftId)
+
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            draftToLoad = Result.Success(
+                com.mobilemail.domain.model.MessageDetail(
+                    id = "draft-1",
+                    threadId = "thread-draft-1",
+                    mailboxIds = setOf("drafts"),
+                    from = com.mobilemail.domain.model.EmailAddress(email = EMAIL),
+                    to = listOf(com.mobilemail.domain.model.EmailAddress(email = "to@example.com")),
+                    subject = "Черновик",
+                    date = java.util.Date(1_700_000_000_000L),
+                    body = com.mobilemail.domain.model.MessageBody(text = "Текст"),
+                    flags = com.mobilemail.domain.model.MessageFlags(unread = false)
+                )
+            )
+            onGetEmailSubmissionStatus = { id ->
+                Result.Success(
+                    com.mobilemail.domain.model.EmailSubmissionStatus(id = id, delivered = true)
+                )
+            }
+        }
+        val opened = createViewModel(
+            repository = repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = "draft:draft-1",
+            initialDraftId = "draft-1",
+            sendStatusScope = backgroundScope
+        )
+        withTimeout(5_000) {
+            opened.uiState.first { !it.isLoadingDraft }
+        }
+
+        opened.sendMessage(
+            to = listOf("to@example.com"),
+            subject = "Черновик",
+            body = "Текст",
+            onSuccess = {}
+        )
+        runCurrent()
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertTrue(opened.uiState.value.isSent)
+        assertNull(openDraftStore(storeFile).snapshot(draftKey = "new"))
+        assertNull(openDraftStore(storeFile).snapshot(draftKey = "draft:draft-1"))
     }
 
     private suspend fun ComposeViewModel.awaitSendFinished() {

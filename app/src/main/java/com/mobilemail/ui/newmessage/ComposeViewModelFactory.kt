@@ -10,7 +10,8 @@ class ComposeViewModelFactory(
     private val email: String,
     private val accountId: String,
     private val draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY,
-    private val onOpenOutbox: () -> Unit = {}
+    private val onOpenOutbox: () -> Unit = {},
+    private val initialDraftId: String? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -21,7 +22,8 @@ class ComposeViewModelFactory(
                 email,
                 accountId,
                 draftKey = draftKey,
-                onOpenOutbox = onOpenOutbox
+                onOpenOutbox = onOpenOutbox,
+                initialDraftId = initialDraftId
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")

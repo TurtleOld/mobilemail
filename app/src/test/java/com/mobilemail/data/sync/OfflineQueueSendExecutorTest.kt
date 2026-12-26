@@ -5,6 +5,7 @@ import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.repository.IComposeRepository
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -112,6 +113,28 @@ class OfflineQueueSendExecutorTest {
         assertTrue(repository.sentAttachments.isEmpty())
     }
 
+    @Test
+    fun `queued send preserves cc bcc and thread headers`() = runTest {
+        val payload = JSONObject(payload()).apply {
+            put("cc", JSONArray().put("cc@example.com"))
+            put("bcc", JSONArray().put("bcc@example.com"))
+            put("inReplyTo", JSONArray().put("original@example.com"))
+            put("references", JSONArray().put("root@example.com").put("original@example.com"))
+        }.toString()
+        val dao = FakePendingOperationDao(
+            listOf(operation(id = 1, type = OfflineQueueManager.TYPE_SEND, payload = payload))
+        )
+        val repository = RecordingRepository()
+
+        val result = runAttempt(dao, repository)
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("cc@example.com"), repository.sentCc)
+        assertEquals(listOf("bcc@example.com"), repository.sentBcc)
+        assertEquals(listOf("original@example.com"), repository.sentInReplyTo)
+        assertEquals(listOf("root@example.com", "original@example.com"), repository.sentReferences)
+    }
+
     private suspend fun runAttempt(
         dao: FakePendingOperationDao,
         repository: RecordingRepository
@@ -173,6 +196,10 @@ class OfflineQueueSendExecutorTest {
     private class RecordingRepository : IComposeRepository {
         val uploadedFiles = mutableListOf<String>()
         val sentAttachments = mutableListOf<List<Attachment>>()
+        var sentCc: List<String> = emptyList()
+        var sentBcc: List<String> = emptyList()
+        var sentInReplyTo: List<String> = emptyList()
+        var sentReferences: List<String> = emptyList()
         var uploadFailureFor: String? = null
         var sendFailure: Throwable? = null
         var beforeUploadSuccess: (suspend () -> Unit)? = null
@@ -203,10 +230,18 @@ class OfflineQueueSendExecutorTest {
             body: String,
             attachments: List<Attachment>,
             draftId: String?,
-            onBeforeSubmission: (suspend () -> Unit)?
+            onBeforeSubmission: (suspend () -> Unit)?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ): Result<String> {
             onBeforeSubmission?.invoke()
             sentAttachments += attachments
+            sentCc = cc
+            sentBcc = bcc
+            sentInReplyTo = inReplyTo
+            sentReferences = references
             val failure = sendFailure
             return if (failure != null) Result.Error(failure) else Result.Success("submission-1")
         }
@@ -217,8 +252,14 @@ class OfflineQueueSendExecutorTest {
             subject: String,
             body: String,
             attachments: List<Attachment>,
-            draftId: String?
+            draftId: String?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ): Result<String> = error("not used")
+
+        override suspend fun loadDraft(draftId: String): Result<MessageDetail> = error("not used")
 
         override suspend fun deleteDraft(draftId: String): Result<Unit> = error("not used")
 

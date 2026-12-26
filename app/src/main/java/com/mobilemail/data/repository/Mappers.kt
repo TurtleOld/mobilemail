@@ -65,6 +65,9 @@ object Mappers {
         )
     }
 
+    fun toMessageDetailWithAttachments(email: JmapEmail): MessageDetail =
+        email.toMessageDetail(AttachmentParser::parseAttachments)
+
     fun JmapEmail.toMessageDetail(
         parseAttachments: (Any?) -> List<Attachment>,
         pendingUnread: Boolean? = null
@@ -97,7 +100,10 @@ object Mappers {
                 starred = isStarred,
                 important = isImportant,
                 hasAttachments = hasAttachment == true || attachments.isNotEmpty()
-            )
+            ),
+            messageId = messageId,
+            inReplyTo = inReplyTo,
+            references = references
         )
     }
 
@@ -212,7 +218,10 @@ object Mappers {
                 starred = this.isStarred,
                 important = this.isImportant,
                 hasAttachments = this.hasAttachments
-            )
+            ),
+            messageId = MessageDetailCodec.decodeStringList(this.messageIdHeaders),
+            inReplyTo = MessageDetailCodec.decodeStringList(this.inReplyToHeaders),
+            references = MessageDetailCodec.decodeStringList(this.referenceHeaders)
         )
     }
 
@@ -270,6 +279,9 @@ object Mappers {
             bccAddresses = MessageDetailCodec.encodeAddresses(this.bcc),
             attachments = MessageDetailCodec.encodeAttachments(this.attachments),
             mailboxIds = MessageDetailCodec.encodeMailboxIds(this.mailboxIds),
+            messageIdHeaders = MessageDetailCodec.encodeStringList(this.messageId),
+            inReplyToHeaders = MessageDetailCodec.encodeStringList(this.inReplyTo),
+            referenceHeaders = MessageDetailCodec.encodeStringList(this.references),
             contentLoaded = true
         )
     }
@@ -291,6 +303,9 @@ object Mappers {
         bccAddresses = MessageDetailCodec.encodeAddresses(detail.bcc),
         attachments = MessageDetailCodec.encodeAttachments(detail.attachments),
         mailboxIds = MessageDetailCodec.encodeMailboxIds(detail.mailboxIds),
+        messageIdHeaders = MessageDetailCodec.encodeStringList(detail.messageId),
+        inReplyToHeaders = MessageDetailCodec.encodeStringList(detail.inReplyTo),
+        referenceHeaders = MessageDetailCodec.encodeStringList(detail.references),
         contentLoaded = true
     )
 }

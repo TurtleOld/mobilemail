@@ -535,7 +535,7 @@ class JmapOAuthClient(
             "id", "threadId", "mailboxIds", "keywords", "size",
             "receivedAt", "hasAttachment", "preview", "subject",
             "from", "to", "cc", "bcc", "bodyStructure", "bodyValues",
-            "textBody", "htmlBody"
+            "textBody", "htmlBody", "messageId", "inReplyTo", "references"
         )
 
         val requestedProperties = properties ?: defaultProperties
@@ -636,7 +636,7 @@ class JmapOAuthClient(
             "id", "threadId", "mailboxIds", "keywords", "size",
             "receivedAt", "hasAttachment", "preview", "subject",
             "from", "to", "cc", "bcc", "bodyStructure", "bodyValues",
-            "textBody", "htmlBody"
+            "textBody", "htmlBody", "messageId", "inReplyTo", "references"
         )
         val requestedProperties = properties ?: defaultProperties
         val propertiesArray = JSONArray().apply { requestedProperties.forEach { put(it) } }
@@ -672,6 +672,11 @@ class JmapOAuthClient(
 
     private fun parseEmailList(list: JSONArray): List<JmapEmail> =
         List(list.length()) { i -> parseEmail(list.getJSONObject(i)) }
+
+    private fun parseStringArray(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return List(array.length()) { i -> array.optString(i) }.filter { it.isNotBlank() }
+    }
 
     private fun parseEmail(json: JSONObject): JmapEmail {
         fun parseEmailAddresses(array: JSONArray?): List<EmailAddress>? {
@@ -710,6 +715,9 @@ class JmapOAuthClient(
             to = parseEmailAddresses(json.optJSONArray("to")),
             cc = parseEmailAddresses(json.optJSONArray("cc")),
             bcc = parseEmailAddresses(json.optJSONArray("bcc")),
+            messageId = parseStringArray(json.optJSONArray("messageId")),
+            inReplyTo = parseStringArray(json.optJSONArray("inReplyTo")),
+            references = parseStringArray(json.optJSONArray("references")),
             bodyStructure = json.opt("bodyStructure"),
             bodyValues = json.optJSONObject("bodyValues")?.let { obj ->
                 val map = mutableMapOf<String, BodyValue>()
@@ -1178,11 +1186,15 @@ class JmapOAuthClient(
         subject: String,
         body: String,
         attachments: List<Attachment>,
-        draftsMailboxId: String
+        draftsMailboxId: String,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ): JSONObject {
-        val toArray = JSONArray().apply {
-            to.filter { it.isNotBlank() }.forEach { put(JSONObject().apply { put("email", it.trim()) }) }
-        }
+        val toArray = emailAddressArray(to)
+        val ccArray = emailAddressArray(cc)
+        val bccArray = emailAddressArray(bcc)
         val fromArray = JSONArray().apply {
             put(JSONObject().apply { put("email", from.trim()) })
         }
@@ -1209,9 +1221,23 @@ class JmapOAuthClient(
             })
             put("from", fromArray)
             put("to", toArray)
+            if (ccArray.length() > 0) put("cc", ccArray)
+            if (bccArray.length() > 0) put("bcc", bccArray)
             put("subject", subject)
+            if (inReplyTo.isNotEmpty()) {
+                put("inReplyTo", JSONArray().apply { inReplyTo.forEach { put(it) } })
+            }
+            if (references.isNotEmpty()) {
+                put("references", JSONArray().apply { references.forEach { put(it) } })
+            }
             put("bodyStructure", bodyStructure)
             put("bodyValues", bodyValues)
+        }
+    }
+
+    private fun emailAddressArray(addresses: List<String>): JSONArray = JSONArray().apply {
+        addresses.filter { it.isNotBlank() }.forEach { address ->
+            put(JSONObject().apply { put("email", address.trim()) })
         }
     }
 
@@ -1240,9 +1266,26 @@ class JmapOAuthClient(
         body: String,
         attachments: List<Attachment>,
         draftId: String?,
-        accountId: String?
-    ): String = saveDraftWithMailboxes(from, to, subject, body, attachments, draftId, accountId).draftId
+        accountId: String?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
+    ): String = saveDraftWithMailboxes(
+        from = from,
+        to = to,
+        subject = subject,
+        body = body,
+        attachments = attachments,
+        draftId = draftId,
+        accountId = accountId,
+        cc = cc,
+        bcc = bcc,
+        inReplyTo = inReplyTo,
+        references = references
+    ).draftId
 
+    @Suppress("LongParameterList")
     private suspend fun saveDraftWithMailboxes(
         from: String,
         to: List<String>,
@@ -1250,12 +1293,16 @@ class JmapOAuthClient(
         body: String,
         attachments: List<Attachment>,
         draftId: String?,
-        accountId: String?
+        accountId: String?,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ): DraftSaveResult {
         Log.d(
             "JmapOAuthClient",
-            "saveDraft: from=$from, toCount=${to.size}, subject=${subject.length}ch, " +
-                "body=${body.length}ch, attachments=${attachments.size}, draftId=$draftId"
+            "saveDraft: from=$from, toCount=${to.size}, ccCount=${cc.size}, bccCount=${bcc.size}, " +
+                "subject=${subject.length}ch, body=${body.length}ch, attachments=${attachments.size}, draftId=$draftId"
         )
         val targetAccountId = resolveAccountId(accountId)
 
@@ -1264,7 +1311,18 @@ class JmapOAuthClient(
             ?: error("Drafts mailbox not found")
         val sentMailbox = mailboxes.firstOrNull { it.role == "sent" }
 
-        val createEmailObject = buildDraftEmailJson(from, to, subject, body, attachments, draftsMailbox.id)
+        val createEmailObject = buildDraftEmailJson(
+            from = from,
+            to = to,
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftsMailboxId = draftsMailbox.id,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
+        )
 
         val setParams = JSONObject().apply {
             put("accountId", targetAccountId)
@@ -1347,7 +1405,7 @@ class JmapOAuthClient(
         resolvedDraftId: String,
         identityId: String,
         from: String,
-        to: List<String>,
+        recipients: List<String>,
         draftsMailboxId: String?,
         sentMailboxId: String?
     ): JSONObject {
@@ -1371,8 +1429,10 @@ class JmapOAuthClient(
                     put("envelope", JSONObject().apply {
                         put("mailFrom", JSONObject().apply { put("email", from.trim()) })
                         put("rcptTo", JSONArray().apply {
-                            to.filter { it.isNotBlank() }
-                                .forEach { address -> put(JSONObject().apply { put("email", address.trim()) }) }
+                            recipients.map { it.trim() }
+                                .filter { it.isNotBlank() }
+                                .distinctBy { it.lowercase() }
+                                .forEach { address -> put(JSONObject().apply { put("email", address) }) }
                         })
                     })
                 })
@@ -1406,7 +1466,11 @@ class JmapOAuthClient(
         attachments: List<Attachment>,
         draftId: String?,
         accountId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): String = sendEmailWithResult(
         from = from,
         to = to,
@@ -1415,9 +1479,14 @@ class JmapOAuthClient(
         attachments = attachments,
         draftId = draftId,
         accountId = accountId,
-        onBeforeSubmission = onBeforeSubmission
+        onBeforeSubmission = onBeforeSubmission,
+        cc = cc,
+        bcc = bcc,
+        inReplyTo = inReplyTo,
+        references = references
     ).submissionId
 
+    @Suppress("LongParameterList")
     override suspend fun sendEmailWithResult(
         from: String,
         to: List<String>,
@@ -1426,16 +1495,32 @@ class JmapOAuthClient(
         attachments: List<Attachment>,
         draftId: String?,
         accountId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): JmapSendResult {
         Log.d(
             "JmapOAuthClient",
-            "sendEmail: from=$from, toCount=${to.size}, subject=${subject.length}ch, " +
-                "body=${body.length}ch, attachments=${attachments.size}, draftId=$draftId"
+            "sendEmail: from=$from, toCount=${to.size}, ccCount=${cc.size}, bccCount=${bcc.size}, " +
+                "subject=${subject.length}ch, body=${body.length}ch, attachments=${attachments.size}, draftId=$draftId"
         )
         val targetAccountId = resolveAccountId(accountId)
 
-        val draftResult = saveDraftWithMailboxes(from, to, subject, body, attachments, draftId, targetAccountId)
+        val draftResult = saveDraftWithMailboxes(
+            from = from,
+            to = to,
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftId = draftId,
+            accountId = targetAccountId,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
+        )
         val resolvedDraftId = draftResult.draftId
 
         val identityId = getIdentityId(targetAccountId, from)
@@ -1447,7 +1532,7 @@ class JmapOAuthClient(
             resolvedDraftId = resolvedDraftId,
             identityId = identityId,
             from = from,
-            to = to,
+            recipients = to + cc + bcc,
             draftsMailboxId = draftResult.draftsMailboxId,
             sentMailboxId = draftResult.sentMailboxId
         )

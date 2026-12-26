@@ -5,6 +5,7 @@ import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.model.Attachment
 import com.mobilemail.data.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.model.toData
 import com.mobilemail.domain.repository.IComposeRepository
@@ -16,6 +17,7 @@ class ComposeRepository(
     private val jmapClient: JmapApi
 ) : IComposeRepository {
 
+    @Suppress("LongParameterList")
     override suspend fun sendMessage(
         from: String,
         to: List<String>,
@@ -23,14 +25,22 @@ class ComposeRepository(
         body: String,
         attachments: List<DomainAttachment>,
         draftId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): Result<String> = when (
-        val result = sendMessageWithResult(from, to, subject, body, attachments, draftId, onBeforeSubmission)
+        val result = sendMessageWithResult(
+            from, to, subject, body, attachments, draftId, onBeforeSubmission,
+            cc, bcc, inReplyTo, references
+        )
     ) {
         is Result.Success -> Result.Success(result.data.submissionId)
         is Result.Error -> result
     }
 
+    @Suppress("LongParameterList")
     override suspend fun sendMessageWithResult(
         from: String,
         to: List<String>,
@@ -38,7 +48,11 @@ class ComposeRepository(
         body: String,
         attachments: List<DomainAttachment>,
         draftId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): Result<SendMessageResult> = runCatchingSuspend {
         val session = jmapClient.getSession()
         val accountId = session.primaryAccounts?.mail
@@ -55,7 +69,11 @@ class ComposeRepository(
             attachments = attachments.map { it.toData() },
             draftId = draftId,
             accountId = accountId,
-            onBeforeSubmission = onBeforeSubmission
+            onBeforeSubmission = onBeforeSubmission,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
         )
         SendMessageResult(
             submissionId = sendResult.submissionId,
@@ -63,13 +81,18 @@ class ComposeRepository(
         )
     }
 
+    @Suppress("LongParameterList")
     override suspend fun saveDraft(
         from: String,
         to: List<String>,
         subject: String,
         body: String,
         attachments: List<DomainAttachment>,
-        draftId: String?
+        draftId: String?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): Result<String> = runCatchingSuspend {
         val session = jmapClient.getSession()
         val accountId = session.primaryAccounts?.mail
@@ -83,8 +106,31 @@ class ComposeRepository(
             body = body,
             attachments = attachments.map { it.toData() },
             draftId = draftId,
-            accountId = accountId
+            accountId = accountId,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
         )
+    }
+
+    override suspend fun loadDraft(draftId: String): Result<MessageDetail> = runCatchingSuspend {
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+        val emails = jmapClient.getEmails(
+            ids = listOf(draftId),
+            accountId = accountId,
+            properties = listOf(
+                "id", "threadId", "mailboxIds", "from", "to", "cc", "bcc",
+                "subject", "receivedAt", "bodyStructure", "bodyValues",
+                "textBody", "htmlBody", "keywords", "size", "hasAttachment",
+                "messageId", "inReplyTo", "references"
+            )
+        )
+        val email = emails.firstOrNull { it.id == draftId } ?: error("Черновик не найден")
+        Mappers.toMessageDetailWithAttachments(email).toDomain()
     }
 
     override suspend fun deleteDraft(draftId: String): Result<Unit> = runCatchingSuspend {

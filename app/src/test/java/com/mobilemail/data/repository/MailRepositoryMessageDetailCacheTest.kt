@@ -49,6 +49,12 @@ class MailRepositoryMessageDetailCacheTest {
         assertEquals("file.pdf", attachment.filename)
         assertEquals("application/pdf", attachment.mime)
         assertEquals(42L, attachment.size)
+        assertEquals(listOf("msg-m1@example.test"), restored.messageId)
+        assertEquals(listOf("parent-m1@example.test"), restored.inReplyTo)
+        assertEquals(
+            listOf("root@example.test", "parent-m1@example.test"),
+            restored.references
+        )
     }
 
     @Test
@@ -120,6 +126,12 @@ class MailRepositoryMessageDetailCacheTest {
         assertEquals("<p>html m1</p>", restored.body.html)
         assertEquals(listOf("to@example.test"), restored.to.map { it.email })
         assertEquals(listOf("file.pdf"), restored.attachments.map { it.filename })
+        assertEquals(listOf("msg-m1@example.test"), restored.messageId)
+        assertEquals(listOf("parent-m1@example.test"), restored.inReplyTo)
+        assertEquals(
+            listOf("root@example.test", "parent-m1@example.test"),
+            restored.references
+        )
     }
 
     @Test
@@ -154,6 +166,12 @@ class MailRepositoryMessageDetailCacheTest {
         assertEquals("<p>html m1</p>", restored.body.html)
         assertEquals(listOf("to@example.test"), restored.to.map { it.email })
         assertEquals(listOf("file.pdf"), restored.attachments.map { it.filename })
+        assertEquals(listOf("msg-m1@example.test"), restored.messageId)
+        assertEquals(listOf("parent-m1@example.test"), restored.inReplyTo)
+        assertEquals(
+            listOf("root@example.test", "parent-m1@example.test"),
+            restored.references
+        )
     }
 
     private fun cachedMessageCopy(folderId: String, contentLoaded: Boolean) = MessageEntity(
@@ -182,6 +200,13 @@ class MailRepositoryMessageDetailCacheTest {
             null
         },
         mailboxIds = if (contentLoaded) """["inbox","archive"]""" else null,
+        messageIdHeaders = if (contentLoaded) """["msg-m1@example.test"]""" else null,
+        inReplyToHeaders = if (contentLoaded) """["parent-m1@example.test"]""" else null,
+        referenceHeaders = if (contentLoaded) {
+            """["root@example.test","parent-m1@example.test"]"""
+        } else {
+            null
+        },
         contentLoaded = contentLoaded
     )
 
@@ -214,7 +239,10 @@ class MailRepositoryMessageDetailCacheTest {
             bodyStructure = bodyStructure,
             bodyValues = bodyValues,
             textBody = textParts,
-            htmlBody = htmlParts
+            htmlBody = htmlParts,
+            messageId = listOf("msg-$id@example.test"),
+            inReplyTo = listOf("parent-$id@example.test"),
+            references = listOf("root@example.test", "parent-$id@example.test")
         )
     }
 
@@ -308,7 +336,11 @@ class MailRepositoryMessageDetailCacheTest {
             attachments: List<Attachment>,
             draftId: String?,
             accountId: String?,
-            onBeforeSubmission: (suspend () -> Unit)?
+            onBeforeSubmission: (suspend () -> Unit)?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ) = error("not used")
 
         override suspend fun getEmailSubmission(submissionId: String, accountId: String?) = error("not used")
@@ -320,7 +352,11 @@ class MailRepositoryMessageDetailCacheTest {
             body: String,
             attachments: List<Attachment>,
             draftId: String?,
-            accountId: String?
+            accountId: String?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>
         ) = error("not used")
 
         private companion object {

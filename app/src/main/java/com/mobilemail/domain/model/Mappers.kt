@@ -84,7 +84,10 @@ fun DataMessageDetail.toDomain() = MessageDetail(
     date = date,
     body = body.toDomain(),
     attachments = attachments.map { it.toDomain() },
-    flags = flags.toDomain()
+    flags = flags.toDomain(),
+    messageId = messageId,
+    inReplyTo = inReplyTo,
+    references = references
 )
 
 fun DataEmailSubmissionStatus.toDomain() = EmailSubmissionStatus(

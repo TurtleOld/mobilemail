@@ -20,10 +20,15 @@ data class DraftSnapshot(
     val to: List<String> = emptyList(),
     val subject: String = "",
     val body: String = "",
-    val attachments: List<Attachment> = emptyList()
+    val attachments: List<Attachment> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 ) {
     val isEmpty: Boolean
-        get() = to.isEmpty() && subject.isBlank() && body.isBlank() && attachments.isEmpty()
+        get() = to.isEmpty() && cc.isEmpty() && bcc.isEmpty() && subject.isBlank() &&
+            body.isBlank() && attachments.isEmpty()
 }
 
 sealed interface DraftSaveResult {
@@ -47,7 +52,8 @@ class DraftSyncCoordinator(
     private val saveDraft: suspend (snapshot: DraftSnapshot, draftId: String?) -> Result<String>,
     private val sendMessage: suspend (snapshot: DraftSnapshot, draftId: String?) -> Result<String>,
     initialDraftId: String? = null,
-    private val onDraftIdChanged: (String?) -> Unit = {}
+    private val onDraftIdChanged: (String?) -> Unit = {},
+    private val onDraftSent: (String?) -> Unit = {}
 ) {
 
     private val mutex = Mutex()
@@ -95,6 +101,34 @@ class DraftSyncCoordinator(
         _isSaving.value = false
     }
 
+    /**
+     * Удаляет черновик, дожидаясь завершения активного сохранения и отменяя ещё не начатые.
+     * Возвращает идентификатор, который был актуальным на момент удаления.
+     */
+    suspend fun deleteDraft(
+        delete: suspend (draftId: String) -> Result<Unit>,
+        onDeleted: (String?) -> Unit = {}
+    ): Result<Unit> = mutex.withLock {
+        if (discarded || sent) return@withLock Result.Success(Unit)
+        val targetId = draftId
+        val result = if (targetId == null) {
+            Result.Success(Unit)
+        } else {
+            delete(targetId)
+        }
+        if (result.isSuccess) {
+            pending.value = null
+            discarded = true
+            draftId = null
+            persisted = null
+            _isSaving.value = false
+            onDeleted(targetId)
+        } else {
+            _isSaving.value = pending.value != null
+        }
+        result
+    }
+
     /** Дожидается текущего сохранения и отправляет последний снимок с актуальным draftId. */
     suspend fun send(snapshot: DraftSnapshot): Result<String> = mutex.withLock {
         if (discarded) return@withLock Result.Error(IllegalStateException("Черновик удалён"))
@@ -108,6 +142,7 @@ class DraftSyncCoordinator(
             if (previousDraftId != null) {
                 onDraftIdChanged(null)
             }
+            onDraftSent(previousDraftId)
         } else if (result is Result.Error &&
             com.mobilemail.data.sync.OfflineQueueManager.isSendOutcomeUnknown(result.exception)
         ) {
@@ -153,12 +188,9 @@ class DraftSyncCoordinator(
             if (discarded) {
                 onDraftIdChanged(newDraftId)
             } else {
-                val changed = draftId != newDraftId
                 draftId = newDraftId
                 persisted = snapshot
-                if (changed) {
-                    onDraftIdChanged(newDraftId)
-                }
+                onDraftIdChanged(newDraftId)
             }
         }
     }

@@ -20,6 +20,7 @@ import com.mobilemail.domain.model.MessageFlags
 import com.mobilemail.domain.repository.IComposeRepository
 import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -97,6 +98,7 @@ abstract class ComposeViewModelTestBase {
         }
     }
 
+    @Suppress("LongParameterList")
     protected fun createViewModel(
         repository: IComposeRepository,
         attachmentStore: AttachmentFileStore = AttachmentFileStore(tempDir),
@@ -104,7 +106,9 @@ abstract class ComposeViewModelTestBase {
         server: String = SERVER,
         email: String = EMAIL,
         accountId: String = "account-1",
-        draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY
+        draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY,
+        initialDraftId: String? = null,
+        sendStatusScope: CoroutineScope = ComposeBackgroundScope.scope
     ): ComposeViewModel = ComposeViewModel(
         application = Application(),
         server = server,
@@ -113,7 +117,9 @@ abstract class ComposeViewModelTestBase {
         repositoryOverride = repository,
         attachmentStoreOverride = attachmentStore,
         draftStoreOverride = draftStore,
-        draftKey = draftKey
+        draftKey = draftKey,
+        initialDraftId = initialDraftId,
+        sendStatusScope = sendStatusScope
     )
 }
 
@@ -137,6 +143,7 @@ internal class RecordingRepository : IComposeRepository {
     val saveCalls = mutableListOf<SavedDraft>()
     val sendCalls = mutableListOf<SavedDraft>()
     val deletedDraftIds = mutableListOf<String>()
+    val loadedDraftIds = mutableListOf<String>()
     var deleteFailure: Throwable? = null
     var deleteGate: CompletableDeferred<Unit>? = null
     var uploadAttempts = 0
@@ -150,6 +157,7 @@ internal class RecordingRepository : IComposeRepository {
     var savedDraftId: String? = null
     var sendResult: Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
     var onGetEmailSubmissionStatus: (suspend (String) -> Result<EmailSubmissionStatus>)? = null
+    var draftToLoad: Result<MessageDetail> = Result.Error(IllegalStateException("черновик не ожидался"))
 
     override suspend fun saveDraft(
         from: String,
@@ -157,18 +165,32 @@ internal class RecordingRepository : IComposeRepository {
         subject: String,
         body: String,
         attachments: List<Attachment>,
-        draftId: String?
+        draftId: String?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): Result<String> {
         saveCalls += SavedDraft(
+            to = to,
+            cc = cc,
+            bcc = bcc,
             subject = subject,
             body = body,
             attachments = attachments,
-            draftId = draftId
+            draftId = draftId,
+            inReplyTo = inReplyTo,
+            references = references
         )
         onSave?.invoke()
         val failure = saveFailure
         if (failure != null) return Result.Error(failure)
         return Result.Success(savedDraftId ?: "draft-${saveCalls.size}")
+    }
+
+    override suspend fun loadDraft(draftId: String): Result<MessageDetail> {
+        loadedDraftIds += draftId
+        return draftToLoad
     }
 
     override suspend fun uploadAttachment(
@@ -200,13 +222,22 @@ internal class RecordingRepository : IComposeRepository {
         body: String,
         attachments: List<Attachment>,
         draftId: String?,
-        onBeforeSubmission: (suspend () -> Unit)?
+        onBeforeSubmission: (suspend () -> Unit)?,
+        cc: List<String>,
+        bcc: List<String>,
+        inReplyTo: List<String>,
+        references: List<String>
     ): Result<String> {
         sendCalls += SavedDraft(
+            to = to,
+            cc = cc,
+            bcc = bcc,
             subject = subject,
             body = body,
             attachments = attachments,
-            draftId = draftId
+            draftId = draftId,
+            inReplyTo = inReplyTo,
+            references = references
         )
         onSend?.invoke()
         return sendResult
@@ -228,5 +259,10 @@ internal data class SavedDraft(
     val subject: String,
     val body: String,
     val attachments: List<Attachment>,
-    val draftId: String? = null
+    val draftId: String? = null,
+    val to: List<String> = emptyList(),
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 )

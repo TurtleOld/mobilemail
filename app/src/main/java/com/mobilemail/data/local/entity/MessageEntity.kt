@@ -45,6 +45,9 @@ data class MessageEntity(
     val bccAddresses: String? = null,
     val attachments: String? = null,
     val mailboxIds: String? = null,
+    val messageIdHeaders: String? = null,
+    val inReplyToHeaders: String? = null,
+    val referenceHeaders: String? = null,
     @ColumnInfo(defaultValue = "0")
     val contentLoaded: Boolean = false
 )

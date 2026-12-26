@@ -14,8 +14,11 @@ import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.data.sync.AttachmentFileStore
 import com.mobilemail.data.sync.OfflineAttachmentStorage
 import com.mobilemail.data.sync.OfflineQueueManager
+import com.mobilemail.data.sync.QueuedAttachmentCleanup
 import com.mobilemail.data.sync.withAttachmentStorageLock
 import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.domain.model.MessageDetail
+import com.mobilemail.util.isValidEmail
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.security.ComposeDraftStore
 import com.mobilemail.ui.common.AppError
@@ -41,8 +44,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private object DraftDeleteScope {
+internal object ComposeBackgroundScope {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
+
+private object DraftDeleteScope {
+    val scope: CoroutineScope = ComposeBackgroundScope.scope
 }
 
 data class ComposeUiState(
@@ -51,6 +58,8 @@ data class ComposeUiState(
     val isDiscarded: Boolean = false,
     val isDiscarding: Boolean = false,
     val isSavingDraft: Boolean = false,
+    val isLoadingDraft: Boolean = false,
+    val isDraftLoadFailed: Boolean = false,
     val attachments: List<Attachment> = emptyList(),
     val missingAttachmentIds: Set<String> = emptySet(),
     override val error: AppError? = null,
@@ -67,7 +76,9 @@ class ComposeViewModel(
     private val attachmentStoreOverride: AttachmentFileStore? = null,
     private val draftStoreOverride: ComposeDraftStore? = null,
     private val draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY,
-    private val onOpenOutbox: () -> Unit = {}
+    private val onOpenOutbox: () -> Unit = {},
+    private val initialDraftId: String? = null,
+    private val sendStatusScope: CoroutineScope = ComposeBackgroundScope.scope
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(ComposeUiState())
@@ -75,6 +86,7 @@ class ComposeViewModel(
 
     private var repository: IComposeRepository? = null
     private var pendingPostSendWarning: String? = null
+    private var pendingClearedDraftPaths: List<String> = emptyList()
 
     private val attachmentStore by lazy {
         attachmentStoreOverride ?: OfflineAttachmentStorage.forContext(getApplication())
@@ -88,26 +100,36 @@ class ComposeViewModel(
         draftKey = draftKey,
         storeProvider = {
             draftStoreOverride ?: ComposeDraftStore.forContext(getApplication())
-        }
+        },
+        initialDraftId = initialDraftId
     )
+
+    private val shouldLoadExistingDraft: Boolean =
+        initialDraftId != null && !localDrafts.hasRestoredDraft
 
     private val draftSync = DraftSyncCoordinator(
         scope = viewModelScope,
         saveDraft = ::saveDraftRemotely,
         sendMessage = ::sendRemotely,
-        initialDraftId = localDrafts.restoredDraftId,
-        onDraftIdChanged = ::onDraftIdChanged
+        initialDraftId = localDrafts.restoredDraftId ?: initialDraftId,
+        onDraftIdChanged = ::onDraftIdChanged,
+        onDraftSent = ::onDraftSent
     )
 
     private val draftEditor = ComposeDraftEditor(
         saveDraft = ::saveDraftToServer,
         initialDraft = localDrafts.restoredEditorDraft(),
-        initialSeeded = localDrafts.hasRestoredDraft
+        initialSeeded = localDrafts.hasRestoredDraft,
+        initialConfirmed = false
     )
     val draft: StateFlow<ComposeDraft> = draftEditor.draft
 
     init {
         _uiState.value = localDrafts.restoreUiState(_uiState.value)
+        if (shouldLoadExistingDraft) {
+            _uiState.value = _uiState.value.copy(isLoadingDraft = true)
+            localDrafts.updateDraftId(initialDraftId)
+        }
         viewModelScope.launch {
             draftSync.isSaving.collect { saving ->
                 _uiState.value = _uiState.value.copy(isSavingDraft = saving)
@@ -115,22 +137,96 @@ class ComposeViewModel(
         }
         if (repositoryOverride != null) {
             repository = repositoryOverride
+            if (shouldLoadExistingDraft) {
+                viewModelScope.launch { loadExistingDraft(repositoryOverride) }
+            }
         } else {
             viewModelScope.launch {
                 try {
                     val jmapClient = MailClientFactory.create(getApplication(), server, email, accountId)
-                    repository = ComposeRepository(jmapClient)
+                    val repo = ComposeRepository(jmapClient)
+                    repository = repo
+                    if (shouldLoadExistingDraft) loadExistingDraft(repo)
                 } catch (e: Exception) {
                     Log.e("ComposeViewModel", "Ошибка инициализации клиента", e)
-                    _uiState.value = _uiState.value.copy(error = ErrorMapper.mapException(e))
+                    _uiState.value = _uiState.value.copy(
+                        error = ErrorMapper.mapException(e),
+                        isLoadingDraft = false,
+                        isDraftLoadFailed = shouldLoadExistingDraft
+                    )
                 }
             }
         }
     }
 
-    fun seedDraft(to: String, subject: String, body: String) {
+    private suspend fun loadExistingDraft(repo: IComposeRepository) {
+        val draftId = initialDraftId ?: return
+        repo.loadDraft(draftId).fold(
+            onError = { e ->
+                Log.w("ComposeViewModel", "Не удалось загрузить черновик", e)
+                _uiState.value = _uiState.value.copy(
+                    isLoadingDraft = false,
+                    isDraftLoadFailed = true,
+                    error = ErrorMapper.mapException(e)
+                )
+            },
+            onSuccess = { message ->
+                val draft = message.toComposeDraft()
+                draftEditor.loadInitial(draft)
+                localDrafts.updateDraftId(message.id)
+                _uiState.value = _uiState.value.copy(
+                    isLoadingDraft = false,
+                    isDraftLoadFailed = false,
+                    attachments = draft.attachments,
+                    missingAttachmentIds = emptySet()
+                )
+                persistLocalDraft()
+            }
+        )
+    }
+
+    private fun MessageDetail.toComposeDraft(): ComposeDraft {
+        val plainBody = body.text?.takeIf { it.isNotBlank() }
+            ?: ComposePrefillStore.messagePlainBody(this)
+        return ComposeDraft(
+            to = to.joinToString(", ") { it.email },
+            cc = cc.orEmpty().joinToString(", ") { it.email },
+            bcc = bcc.orEmpty().joinToString(", ") { it.email },
+            subject = subject,
+            body = plainBody,
+            attachments = attachments.filter { it.isBlobId && it.id.isNotBlank() },
+            inReplyTo = inReplyTo,
+            references = references
+        )
+    }
+
+    fun seedDraft(
+        to: String,
+        subject: String,
+        body: String,
+        cc: String = "",
+        bcc: String = "",
+        attachments: List<Attachment> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
+    ) {
         if (!canEditDraft) return
-        draftEditor.seed(to, subject, body)
+        val applied = draftEditor.seed(
+            to = to,
+            subject = subject,
+            body = body,
+            cc = cc,
+            bcc = bcc,
+            attachments = attachments,
+            inReplyTo = inReplyTo,
+            references = references
+        )
+        if (applied && attachments.isNotEmpty()) {
+            _uiState.value = _uiState.value.copy(
+                attachments = attachments,
+                missingAttachmentIds = emptySet()
+            )
+        }
         persistLocalDraft()
     }
 
@@ -143,6 +239,18 @@ class ComposeViewModel(
     fun updateTo(value: String) {
         if (!canEditDraft) return
         draftEditor.updateTo(value)
+        persistLocalDraft()
+    }
+
+    fun updateCc(value: String) {
+        if (!canEditDraft) return
+        draftEditor.updateCc(value)
+        persistLocalDraft()
+    }
+
+    fun updateBcc(value: String) {
+        if (!canEditDraft) return
+        draftEditor.updateBcc(value)
         persistLocalDraft()
     }
 
@@ -160,19 +268,23 @@ class ComposeViewModel(
 
     fun discardDraft(onDiscarded: () -> Unit = {}) {
         if (!canEditDraft) return
-        val serverDraftId = draftSync.draftId
-        if (serverDraftId == null) {
-            completeDraftDiscard(onDiscarded)
-            return
-        }
         _uiState.value = _uiState.value.copy(isDiscarding = true)
         DraftDeleteScope.scope.launch {
-            val result = deleteDraftOrQueue(serverDraftId)
+            var linkedPaths: List<String> = emptyList()
+            val result = draftSync.deleteDraft(
+                delete = { draftId -> deleteDraftOrQueue(draftId) },
+                onDeleted = { deletedDraftId ->
+                    if (deletedDraftId != null) {
+                        linkedPaths = localDrafts.clearForDraftId(deletedDraftId)
+                    }
+                }
+            )
             if (result.isSuccess) {
-                completeDraftDiscard(onDiscarded)
+                completeDraftDiscard(onDiscarded, linkedPaths)
             } else {
                 _uiState.value = _uiState.value.copy(isDiscarding = false)
-                val error = result.exceptionOrNull() ?: IllegalStateException("Не удалось удалить черновик")
+                val error = (result as? Result.Error)?.exception
+                    ?: IllegalStateException("Не удалось удалить черновик")
                 Log.w("ComposeViewModel", "Не удалось удалить черновик на сервере", error)
                 _uiState.value = _uiState.value.copy(
                     notification = NotificationState.Snackbar(
@@ -184,8 +296,8 @@ class ComposeViewModel(
         }
     }
 
-    private fun completeDraftDiscard(onDiscarded: () -> Unit) {
-        val paths = _uiState.value.attachments.mapNotNull { it.localFilePath }
+    private fun completeDraftDiscard(onDiscarded: () -> Unit, linkedAttachmentPaths: List<String> = emptyList()) {
+        val paths = (_uiState.value.attachments.mapNotNull { it.localFilePath } + linkedAttachmentPaths).distinct()
         draftSync.discard()
         draftEditor.discard()
         _uiState.value = _uiState.value.copy(
@@ -286,25 +398,31 @@ class ComposeViewModel(
         )
     }
 
+    @Suppress("LongParameterList")
     fun sendMessage(
         to: List<String>,
         subject: String,
         body: String,
         onSuccess: () -> Unit,
-        onPostSendWarning: (String) -> Unit = {}
+        onPostSendWarning: (String) -> Unit = {},
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList()
     ) {
         if (!canEditDraft) return
         val recipients = to.map { it.trim() }.filter { it.isNotBlank() }
+        val ccRecipients = cc.map { it.trim() }.filter { it.isNotBlank() }
+        val bccRecipients = bcc.map { it.trim() }.filter { it.isNotBlank() }
         val trimmedSubject = subject.trim()
         val trimmedBody = body.trim()
         Log.d(
             "ComposeViewModel",
-            "Отправка письма: toCount=${recipients.size}, subject=${trimmedSubject.length}ch, " +
+            "Отправка письма: toCount=${recipients.size}, ccCount=${ccRecipients.size}, " +
+                "bccCount=${bccRecipients.size}, subject=${trimmedSubject.length}ch, " +
                 "body=${trimmedBody.length}ch, attachments=${_uiState.value.attachments.size}, " +
                 "draftId=${draftSync.draftId}"
         )
 
-        if (!validateSendInputs(recipients, trimmedSubject, trimmedBody)) return
+        if (!validateSendInputs(recipients, ccRecipients, bccRecipients, trimmedSubject, trimmedBody)) return
 
         _uiState.value = _uiState.value.copy(isSending = true)
         viewModelScope.launch {
@@ -328,22 +446,43 @@ class ComposeViewModel(
                     _uiState.value = _uiState.value.copy(isSending = false)
                     return@withLock
                 }
+                val currentDraft = draftEditor.draft.value
                 val snapshot = DraftSnapshot(
                     to = recipients,
+                    cc = ccRecipients,
+                    bcc = bccRecipients,
                     subject = trimmedSubject,
                     body = trimmedBody,
-                    attachments = resolvedAttachments
+                    attachments = resolvedAttachments,
+                    inReplyTo = currentDraft.inReplyTo,
+                    references = currentDraft.references
                 )
                 dispatchSend(snapshot, onSuccess, onPostSendWarning)
             }
         }
     }
 
-    private fun validateSendInputs(recipients: List<String>, trimmedSubject: String, trimmedBody: String): Boolean {
+    private fun validateSendInputs(
+        recipients: List<String>,
+        cc: List<String>,
+        bcc: List<String>,
+        trimmedSubject: String,
+        trimmedBody: String
+    ): Boolean {
         if (recipients.isEmpty()) {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
                     message = "Введите адрес получателя",
+                    duration = com.mobilemail.ui.common.SnackbarDuration.Short
+                )
+            )
+            return false
+        }
+        val invalid = (recipients + cc + bcc).firstOrNull { !it.isValidEmail() }
+        if (invalid != null) {
+            _uiState.value = _uiState.value.copy(
+                notification = NotificationState.Snackbar(
+                    message = "Некорректный адрес: $invalid",
                     duration = com.mobilemail.ui.common.SnackbarDuration.Short
                 )
             )
@@ -367,11 +506,13 @@ class ComposeViewModel(
         onPostSendWarning: (String) -> Unit
     ) {
         pendingPostSendWarning = null
+        pendingClearedDraftPaths = emptyList()
         draftSync.send(snapshot).fold(
             onError = { e ->
                 pendingPostSendWarning = null
+                pendingClearedDraftPaths = emptyList()
                 Log.e("ComposeViewModel", "Ошибка отправки письма", e)
-                handleSendError(e, snapshot, onSuccess)
+                handleSendError(e, snapshot, onSuccess, onPostSendWarning)
             },
             onSuccess = { submissionId ->
                 val warning = pendingPostSendWarning
@@ -379,10 +520,11 @@ class ComposeViewModel(
                 Log.d("ComposeViewModel", "EmailSubmission создан, submissionId=$submissionId")
                 _uiState.value = _uiState.value.copy(isSent = true)
                 // Подтверждённая отправка — единственный момент, когда копии точно больше не нужны.
-                localDrafts.clearAndReleaseCopies(
-                    getApplication(),
-                    snapshot.attachments.mapNotNull { it.localFilePath }
-                )
+                val releasedPaths = (
+                    snapshot.attachments.mapNotNull { it.localFilePath } + pendingClearedDraftPaths
+                    ).distinct()
+                pendingClearedDraftPaths = emptyList()
+                localDrafts.clearAndReleaseCopies(getApplication(), releasedPaths)
                 val notification = if (warning != null) {
                     NotificationState.Snackbar(message = warning, duration = SnackbarDuration.Long)
                 } else {
@@ -401,7 +543,7 @@ class ComposeViewModel(
                     onPostSendWarning(warning)
                 }
                 onSuccess()
-                viewModelScope.launch { pollSubmissionStatus(submissionId) }
+                sendStatusScope.launch { pollSubmissionStatus(submissionId, onPostSendWarning) }
             }
         )
     }
@@ -409,7 +551,8 @@ class ComposeViewModel(
     private suspend fun handleSendError(
         e: Throwable,
         snapshot: DraftSnapshot,
-        onSuccess: () -> Unit
+        onSuccess: () -> Unit,
+        onPostSendWarning: (String) -> Unit
     ) {
         val outcomeUnknown = OfflineQueueManager.isSendOutcomeUnknown(e)
         when {
@@ -417,6 +560,9 @@ class ComposeViewModel(
                 if (outcomeUnknown) {
                     Log.w("ComposeViewModel", "Результат отправки неизвестен", e)
                 }
+                val linkedPaths = draftSync.draftId
+                    ?.let { localDrafts.clearForDraftId(it) }
+                    .orEmpty()
                 withAttachmentStorageLock {
                     OfflineQueueManager.enqueueSend(
                         application = getApplication(),
@@ -428,9 +574,22 @@ class ComposeViewModel(
                         body = snapshot.body,
                         attachments = snapshot.attachments.map { it.toData() },
                         draftId = draftSync.draftId,
-                        outcomeUnknown = outcomeUnknown
+                        outcomeUnknown = outcomeUnknown,
+                        cc = snapshot.cc,
+                        bcc = snapshot.bcc,
+                        inReplyTo = snapshot.inReplyTo,
+                        references = snapshot.references
                     )
                     localDrafts.clear()
+                    if (linkedPaths.isNotEmpty()) {
+                        QueuedAttachmentCleanup.releaseUnderLock(getApplication(), linkedPaths)
+                    }
+                }
+                val warningMessage = if (outcomeUnknown) {
+                    "Не удалось подтвердить отправку: сервер мог принять письмо. " +
+                        "Автоматического повтора не будет — проверьте «Отправленные» и очередь."
+                } else {
+                    "Нет сети. Письмо поставлено в очередь на отправку."
                 }
                 _uiState.value = _uiState.value.copy(
                     isSending = false,
@@ -438,17 +597,15 @@ class ComposeViewModel(
                     attachments = emptyList(),
                     missingAttachmentIds = emptySet(),
                     notification = NotificationState.Snackbar(
-                        message = if (outcomeUnknown) {
-                            "Не удалось подтвердить отправку: сервер мог принять письмо. " +
-                                "Автоматического повтора не будет — проверьте «Отправленные» и очередь."
-                        } else {
-                            "Нет сети. Письмо поставлено в очередь на отправку."
-                        },
+                        message = warningMessage,
                         actionLabel = "Очередь",
                         onAction = onOpenOutbox,
                         duration = SnackbarDuration.Long
                     )
                 )
+                if (outcomeUnknown) {
+                    onPostSendWarning(warningMessage)
+                }
                 onSuccess()
             }
             else -> {
@@ -463,35 +620,50 @@ class ComposeViewModel(
         }
     }
 
-    private suspend fun pollSubmissionStatus(submissionId: String) {
+    private suspend fun pollSubmissionStatus(submissionId: String, onPostSendWarning: (String) -> Unit) {
         val repo = repository ?: return
-        // Пробуем 12 раз с интервалом 5 сек (≈ 1 минута)
-        repeat(12) { attempt ->
-            if (!viewModelScope.isActive) return
+        // Пробуем 12 раз с интервалом 5 сек (≈ 1 минута); экран редактора к этому моменту может быть закрыт.
+        repeat(12) {
             kotlinx.coroutines.delay(5000)
 
             repo.getEmailSubmissionStatus(submissionId).fold(
                 onError = { e ->
                     Log.w("ComposeViewModel", "EmailSubmission/get недоступен или ошибка статуса", e)
-                    if (attempt == 0) {
-                        _uiState.value = _uiState.value.copy(
-                            notification = NotificationState.Snackbar(
-                                message = "Не удалось проверить статус доставки (сервер не поддерживает EmailSubmission/get)",
-                                duration = SnackbarDuration.Short
-                            )
-                        )
-                    }
+                    notifyDeliveryStatusUnknown(
+                        "Статус доставки письма неизвестен: не удалось проверить результат отправки. " +
+                            "Проверьте «Отправленные».",
+                        onPostSendWarning
+                    )
                     return
                 },
                 onSuccess = { status ->
                     val finalNotification = resolveSubmissionNotification(status)
                     if (finalNotification != null) {
-                        _uiState.value = _uiState.value.copy(notification = finalNotification)
+                        notifyDeliveryStatus(finalNotification, onPostSendWarning)
                         return
                     }
                 }
             )
         }
+        notifyDeliveryStatusUnknown(
+            "Статус доставки письма неизвестен: сервер не сообщил результат за 1 минуту. " +
+                "Проверьте «Отправленные».",
+            onPostSendWarning
+        )
+    }
+
+    private fun notifyDeliveryStatusUnknown(message: String, onPostSendWarning: (String) -> Unit) {
+        val notification = NotificationState.Snackbar(message = message, duration = SnackbarDuration.Long)
+        _uiState.value = _uiState.value.copy(notification = notification)
+        onPostSendWarning(message)
+    }
+
+    private fun notifyDeliveryStatus(
+        notification: NotificationState.Snackbar,
+        onPostSendWarning: (String) -> Unit
+    ) {
+        _uiState.value = _uiState.value.copy(notification = notification)
+        onPostSendWarning(notification.message)
     }
 
     fun addAttachment(
@@ -671,35 +843,47 @@ class ComposeViewModel(
         if (_uiState.value.isDiscarded) {
             if (draftId != null) {
                 DraftDeleteScope.scope.launch {
-                    deleteDraftOrQueue(draftId).exceptionOrNull()?.let { error ->
-                        Log.w("ComposeViewModel", "Не удалось удалить черновик на сервере", error)
-                        _uiState.value = _uiState.value.copy(
-                            notification = NotificationState.Snackbar(
-                                message = "Не удалось удалить черновик: ${ErrorMapper.mapException(error).getUserMessage()}",
-                                duration = SnackbarDuration.Long
+                    deleteDraftOrQueue(draftId).fold(
+                        onError = { error ->
+                            Log.w("ComposeViewModel", "Не удалось удалить черновик на сервере", error)
+                            _uiState.value = _uiState.value.copy(
+                                notification = NotificationState.Snackbar(
+                                    message = "Не удалось удалить черновик: ${ErrorMapper.mapException(error).getUserMessage()}",
+                                    duration = SnackbarDuration.Long
+                                )
                             )
-                        )
-                    }
+                        },
+                        onSuccess = {}
+                    )
                 }
             }
             return
+        }
+        val previousDraftId = localDrafts.draftId
+        if (draftId != null && previousDraftId != null && previousDraftId != draftId) {
+            localDrafts.rebindDraftId(previousDraftId, draftId)
         }
         localDrafts.updateDraftId(draftId)
         persistLocalDraft()
     }
 
-    private suspend fun deleteDraftOrQueue(draftId: String): kotlin.Result<Unit> {
+    private fun onDraftSent(draftId: String?) {
+        val resolvedDraftId = draftId ?: localDrafts.draftId ?: return
+        pendingClearedDraftPaths = localDrafts.clearForDraftId(resolvedDraftId)
+    }
+
+    private suspend fun deleteDraftOrQueue(draftId: String): Result<Unit> {
         val enqueue = suspend {
-            runCatching {
+            runCatchingSuspend {
                 OfflineQueueManager.enqueueDelete(getApplication(), server, email, accountId, draftId)
-            }
+            }.map { Unit }
         }
         val repo = repository ?: return enqueue()
         return repo.deleteDraft(draftId).fold(
             onError = { error ->
-                if (OfflineQueueManager.shouldQueue(error)) enqueue() else kotlin.Result.failure(error)
+                if (OfflineQueueManager.shouldQueue(error)) enqueue() else Result.Error(error)
             },
-            onSuccess = { kotlin.Result.success(Unit) }
+            onSuccess = { Result.Success(Unit) }
         )
     }
 
@@ -707,7 +891,8 @@ class ComposeViewModel(
         get() = _uiState.value.isSent || _uiState.value.isDiscarded
 
     private val canEditDraft: Boolean
-        get() = !_uiState.value.isSending && !_uiState.value.isDiscarding && !isComposeTerminal
+        get() = !_uiState.value.isSending && !_uiState.value.isDiscarding &&
+            !_uiState.value.isLoadingDraft && !_uiState.value.isDraftLoadFailed && !isComposeTerminal
 
     private fun persistLocalDraft() {
         if (isComposeTerminal) return
@@ -721,19 +906,25 @@ class ComposeViewModel(
      */
     fun saveDraft(to: List<String>, subject: String, body: String) {
         if (!canEditDraft) return
+        val currentDraft = draftEditor.draft.value
         val snapshot = DraftSnapshot(
             to = to.map { it.trim() }.filter { it.isNotBlank() },
+            cc = parseRecipients(currentDraft.cc),
+            bcc = parseRecipients(currentDraft.bcc),
             subject = subject.trim(),
             body = body.trim(),
-            attachments = uploadedAttachments(_uiState.value.attachments)
+            attachments = uploadedAttachments(_uiState.value.attachments),
+            inReplyTo = currentDraft.inReplyTo,
+            references = currentDraft.references
         )
         if (snapshot.isEmpty) return
 
         Log.d(
             "ComposeViewModel",
-            "Сохранение черновика: toCount=${snapshot.to.size}, " +
-                "subject=${snapshot.subject.length}ch, body=${snapshot.body.length}ch, " +
-                "attachments=${snapshot.attachments.size}, draftId=${draftSync.draftId}"
+            "Сохранение черновика: toCount=${snapshot.to.size}, ccCount=${snapshot.cc.size}, " +
+                "bccCount=${snapshot.bcc.size}, subject=${snapshot.subject.length}ch, " +
+                "body=${snapshot.body.length}ch, attachments=${snapshot.attachments.size}, " +
+                "draftId=${draftSync.draftId}"
         )
 
         draftSync.requestSave(snapshot)
@@ -747,7 +938,11 @@ class ComposeViewModel(
             subject = snapshot.subject,
             body = snapshot.body,
             attachments = snapshot.attachments,
-            draftId = draftId
+            draftId = draftId,
+            cc = snapshot.cc,
+            bcc = snapshot.bcc,
+            inReplyTo = snapshot.inReplyTo,
+            references = snapshot.references
         )
     }
 
@@ -759,7 +954,11 @@ class ComposeViewModel(
             subject = snapshot.subject,
             body = snapshot.body,
             attachments = snapshot.attachments,
-            draftId = draftId
+            draftId = draftId,
+            cc = snapshot.cc,
+            bcc = snapshot.bcc,
+            inReplyTo = snapshot.inReplyTo,
+            references = snapshot.references
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->
@@ -778,10 +977,14 @@ class ComposeViewModel(
 
     private suspend fun saveDraftToServer(draft: ComposeDraft): Boolean {
         val snapshot = DraftSnapshot(
-            to = draft.to.split(",", ";").map { it.trim() }.filter { it.isNotBlank() },
+            to = parseRecipients(draft.to),
+            cc = parseRecipients(draft.cc),
+            bcc = parseRecipients(draft.bcc),
             subject = draft.subject.trim(),
             body = draft.body.trim(),
-            attachments = uploadedAttachments(draft.attachments)
+            attachments = uploadedAttachments(draft.attachments),
+            inReplyTo = draft.inReplyTo,
+            references = draft.references
         )
         return when (val result = draftSync.save(snapshot)) {
             DraftSaveResult.Success -> true

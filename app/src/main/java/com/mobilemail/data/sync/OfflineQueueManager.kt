@@ -28,7 +28,11 @@ data class SendParams(
     val subject: String,
     val body: String,
     val attachments: List<com.mobilemail.data.model.Attachment>,
-    val draftId: String?
+    val draftId: String?,
+    val cc: List<String> = emptyList(),
+    val bcc: List<String> = emptyList(),
+    val inReplyTo: List<String> = emptyList(),
+    val references: List<String> = emptyList()
 )
 
 data class OfflineQueueSummary(
@@ -98,6 +102,10 @@ object OfflineQueueManager {
             accountId = accountId,
             payload = JSONObject().apply {
                 put("to", JSONArray().apply { params.to.forEach { put(it) } })
+                put("cc", JSONArray().apply { params.cc.forEach { put(it) } })
+                put("bcc", JSONArray().apply { params.bcc.forEach { put(it) } })
+                put("inReplyTo", JSONArray().apply { params.inReplyTo.forEach { put(it) } })
+                put("references", JSONArray().apply { params.references.forEach { put(it) } })
                 put("subject", params.subject)
                 put("body", params.body)
                 put("draftId", params.draftId)
@@ -132,13 +140,27 @@ object OfflineQueueManager {
         body: String,
         attachments: List<Attachment>,
         draftId: String?,
-        outcomeUnknown: Boolean = false
+        outcomeUnknown: Boolean = false,
+        cc: List<String> = emptyList(),
+        bcc: List<String> = emptyList(),
+        inReplyTo: List<String> = emptyList(),
+        references: List<String> = emptyList()
     ) = enqueueSend(
         application = application,
         server = server,
         email = email,
         accountId = accountId,
-        params = SendParams(to = to, subject = subject, body = body, attachments = attachments, draftId = draftId),
+        params = SendParams(
+            to = to,
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftId = draftId,
+            cc = cc,
+            bcc = bcc,
+            inReplyTo = inReplyTo,
+            references = references
+        ),
         outcomeUnknown = outcomeUnknown
     )
 

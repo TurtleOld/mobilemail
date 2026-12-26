@@ -83,6 +83,9 @@ interface MessageDao {
                     bccAddresses = detailSource.bccAddresses,
                     attachments = detailSource.attachments,
                     mailboxIds = detailSource.mailboxIds,
+                    messageIdHeaders = detailSource.messageIdHeaders,
+                    inReplyToHeaders = detailSource.inReplyToHeaders,
+                    referenceHeaders = detailSource.referenceHeaders,
                     contentLoaded = detailSource.contentLoaded
                 )
             }

@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -52,6 +53,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+@Suppress("LargeClass")
 class ComposeViewModelTest : ComposeViewModelTestBase() {
 
     @Test
@@ -689,6 +691,346 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
         assertEquals("", secondAgain.draft.value.subject)
         assertEquals("Второй", secondAgain.draft.value.body)
     }
+
+    @Test
+    fun `draft save and send pass cc bcc and thread headers`() = runTest {
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            onGetEmailSubmissionStatus = { id ->
+                Result.Success(EmailSubmissionStatus(id = id, delivered = true))
+            }
+        }
+        val viewModel = createViewModel(repository, sendStatusScope = backgroundScope)
+        viewModel.seedDraft(
+            to = "to@example.com, second@example.com",
+            subject = "Re: Тема",
+            body = "Текст",
+            cc = "cc@example.com, CC2@example.com",
+            bcc = "bcc@example.com",
+            inReplyTo = listOf("original@example.com"),
+            references = listOf("root@example.com", "original@example.com")
+        )
+
+        assertTrue(viewModel.flushDraft())
+        val saved = repository.saveCalls.single()
+        assertEquals(listOf("to@example.com", "second@example.com"), saved.to)
+        assertEquals(listOf("cc@example.com", "CC2@example.com"), saved.cc)
+        assertEquals(listOf("bcc@example.com"), saved.bcc)
+        assertEquals(listOf("original@example.com"), saved.inReplyTo)
+        assertEquals(listOf("root@example.com", "original@example.com"), saved.references)
+
+        var sent = false
+        val current = viewModel.draft.value
+        viewModel.sendMessage(
+            to = parseRecipients(current.to),
+            cc = parseRecipients(current.cc),
+            bcc = parseRecipients(current.bcc),
+            subject = current.subject,
+            body = current.body,
+            onSuccess = { sent = true }
+        )
+        runCurrent()
+
+        assertTrue(sent)
+        val sentDraft = repository.sendCalls.single()
+        assertEquals(listOf("to@example.com", "second@example.com"), sentDraft.to)
+        assertEquals(listOf("cc@example.com", "CC2@example.com"), sentDraft.cc)
+        assertEquals(listOf("bcc@example.com"), sentDraft.bcc)
+        assertEquals(listOf("original@example.com"), sentDraft.inReplyTo)
+        assertEquals(listOf("root@example.com", "original@example.com"), sentDraft.references)
+    }
+
+    @Test
+    fun `invalid cc address blocks send`() = runTest {
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+        }
+        val viewModel = createViewModel(repository, sendStatusScope = backgroundScope)
+        viewModel.updateTo("to@example.com")
+        viewModel.updateCc("not-an-email")
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+        var sent = false
+        val current = viewModel.draft.value
+
+        viewModel.sendMessage(
+            to = parseRecipients(current.to),
+            cc = parseRecipients(current.cc),
+            subject = current.subject,
+            body = current.body,
+            onSuccess = { sent = true }
+        )
+
+        assertFalse(sent)
+        assertTrue(repository.sendCalls.isEmpty())
+        val notification = viewModel.uiState.value.notification as NotificationState.Snackbar
+        assertTrue(notification.message.contains("Некорректный адрес: not-an-email"))
+    }
+
+    @Test
+    fun `draft opened from drafts folder keeps server draft id for saving`() = runTest {
+        val storeFile = File(tempDir, "open-draft-edit.json")
+        val repository = RecordingRepository().apply {
+            draftToLoad = Result.Success(
+                loadedDraftMessage(
+                    id = "draft-42",
+                    attachments = listOf(
+                        Attachment(id = "blob-1", filename = "report.pdf", mime = "application/pdf", size = 10)
+                    )
+                )
+            )
+        }
+        val viewModel = createViewModel(
+            repository = repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = "draft:draft-42",
+            initialDraftId = "draft-42",
+            sendStatusScope = backgroundScope
+        )
+        withTimeout(5_000) {
+            viewModel.uiState.first { !it.isLoadingDraft }
+        }
+
+        assertEquals(listOf("draft-42"), repository.loadedDraftIds)
+        assertEquals("to@example.com", viewModel.draft.value.to)
+        assertEquals("cc@example.com", viewModel.draft.value.cc)
+        assertEquals("bcc@example.com", viewModel.draft.value.bcc)
+        assertEquals("Черновик", viewModel.draft.value.subject)
+        assertEquals("Сохранённый текст", viewModel.draft.value.body)
+        assertEquals(listOf("orig@example.com"), viewModel.draft.value.inReplyTo)
+        assertEquals(listOf("root@example.com", "orig@example.com"), viewModel.draft.value.references)
+        assertEquals(listOf("report.pdf"), viewModel.uiState.value.attachments.map { it.filename })
+
+        viewModel.updateBody("Изменённый текст")
+        assertTrue(viewModel.flushDraft())
+
+        val saved = repository.saveCalls.single()
+        assertEquals("draft-42", saved.draftId)
+        assertEquals(listOf("to@example.com"), saved.to)
+        assertEquals(listOf("cc@example.com"), saved.cc)
+        assertEquals(listOf("bcc@example.com"), saved.bcc)
+        assertEquals(listOf("blob-1"), saved.attachments.map { it.id })
+        assertEquals(listOf("orig@example.com"), saved.inReplyTo)
+        assertEquals(listOf("root@example.com", "orig@example.com"), saved.references)
+    }
+
+    @Test
+    fun `draft opened from drafts prefers newer local snapshot over stale server version`() = runTest {
+        val storeFile = File(tempDir, "open-draft-local-newer.json")
+        val accountKey = LocalAccountIdentity.of(SERVER, EMAIL)
+        openDraftStore(storeFile).save(
+            accountKey,
+            "new",
+            StoredComposeDraft(
+                to = "to@example.com",
+                subject = "Свежая тема",
+                body = "Свежая локальная версия",
+                draftId = "draft-42",
+                inReplyTo = listOf("orig@example.com"),
+                references = listOf("root@example.com", "orig@example.com")
+            )
+        )
+        val repository = RecordingRepository().apply {
+            savedDraftId = "draft-42"
+            draftToLoad = Result.Success(
+                loadedDraftMessage(id = "draft-42").copy(
+                    subject = "Старая серверная тема",
+                    body = MessageBody(text = "Старая серверная версия")
+                )
+            )
+        }
+
+        val viewModel = createViewModel(
+            repository = repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = "draft:draft-42",
+            initialDraftId = "draft-42",
+            sendStatusScope = backgroundScope
+        )
+        runCurrent()
+
+        assertEquals("Свежая локальная версия", viewModel.draft.value.body)
+        assertEquals("Свежая тема", viewModel.draft.value.subject)
+        assertTrue("server draft must not be loaded when a local snapshot exists", repository.loadedDraftIds.isEmpty())
+        assertFalse(viewModel.uiState.value.isLoadingDraft)
+        assertEquals(
+            "local snapshot must stay intact",
+            "Свежая локальная версия",
+            openDraftStore(storeFile).snapshot(draftKey = "new")?.body
+        )
+        assertEquals(listOf("orig@example.com"), viewModel.draft.value.inReplyTo)
+        assertEquals(listOf("root@example.com", "orig@example.com"), viewModel.draft.value.references)
+
+        assertTrue("restored local snapshot must flush fresh text to the server", viewModel.flushDraft())
+        val saved = repository.saveCalls.single()
+        assertEquals("draft-42", saved.draftId)
+        assertEquals("Свежая тема", saved.subject)
+        assertEquals("Свежая локальная версия", saved.body)
+        assertEquals(listOf("orig@example.com"), saved.inReplyTo)
+        assertEquals(listOf("root@example.com", "orig@example.com"), saved.references)
+        val migrated = openDraftStore(storeFile).snapshot(draftKey = "draft:draft-42")
+        assertEquals("draft-42", migrated?.draftId)
+        assertEquals("Свежая локальная версия", migrated?.body)
+        assertNull("older new snapshot is superseded by the synced draft", openDraftStore(storeFile).snapshot(draftKey = "new"))
+        assertTrue(viewModel.flushDraft())
+        assertEquals("confirmed draft must not be saved twice", 1, repository.saveCalls.size)
+    }
+
+    @Test
+    fun `explicitly deleting opened draft removes it from the server`() = runTest {
+        val storeFile = File(tempDir, "open-draft-delete.json")
+        val repository = RecordingRepository().apply {
+            draftToLoad = Result.Success(loadedDraftMessage(id = "draft-42"))
+        }
+        val viewModel = createViewModel(
+            repository = repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = "draft:draft-42",
+            initialDraftId = "draft-42",
+            sendStatusScope = backgroundScope
+        )
+        withTimeout(5_000) {
+            viewModel.uiState.first { !it.isLoadingDraft }
+        }
+        var discarded = false
+
+        viewModel.discardDraft(onDiscarded = { discarded = true })
+        runCurrent()
+
+        assertEquals(listOf("draft-42"), repository.deletedDraftIds)
+        assertTrue(discarded)
+        assertTrue(viewModel.uiState.value.isDiscarded)
+        assertNull(openDraftStore(storeFile).snapshot(draftKey = "draft:draft-42"))
+    }
+
+    @Test
+    fun `deleting draft opened from drafts clears earlier new compose snapshot bound to same draft`() = runTest {
+        val storeFile = File(tempDir, "linked-new-snapshot-delete.json")
+        val firstRepository = RecordingRepository()
+        val first = createViewModel(
+            repository = firstRepository,
+            draftStore = openDraftStore(storeFile),
+            sendStatusScope = backgroundScope
+        )
+        first.updateTo("to@example.com")
+        first.updateBody("Текст нового черновика")
+        assertTrue(first.flushDraft())
+        assertEquals("draft-1", openDraftStore(storeFile).snapshot(draftKey = "new")?.draftId)
+
+        val repository = RecordingRepository().apply {
+            savedDraftId = "draft-2"
+            draftToLoad = Result.Success(loadedDraftMessage(id = "draft-1"))
+        }
+        val opened = createViewModel(
+            repository = repository,
+            draftStore = openDraftStore(storeFile),
+            draftKey = "draft:draft-1",
+            initialDraftId = "draft-1",
+            sendStatusScope = backgroundScope
+        )
+        withTimeout(5_000) {
+            opened.uiState.first { !it.isLoadingDraft }
+        }
+        opened.updateBody("Изменённый текст")
+        assertTrue(opened.flushDraft())
+        assertNull(
+            "stale new compose snapshot must not survive editing the same draft through drafts",
+            openDraftStore(storeFile).snapshot(draftKey = "new")
+        )
+        val editedSnapshot = openDraftStore(storeFile).snapshot(draftKey = "draft:draft-1")
+        assertEquals("draft-2", editedSnapshot?.draftId)
+        assertEquals("Изменённый текст", editedSnapshot?.body)
+        var discarded = false
+
+        opened.discardDraft(onDiscarded = { discarded = true })
+        runCurrent()
+
+        assertTrue(discarded)
+        assertNull(openDraftStore(storeFile).snapshot(draftKey = "new"))
+        assertNull(openDraftStore(storeFile).snapshot(draftKey = "draft:draft-1"))
+    }
+
+    @Test
+    fun `forward prefill preserves original attachments and cc header`() = runTest {
+        val source = message("forward-me").copy(
+            cc = listOf(EmailAddress(email = "carol@example.com")),
+            attachments = listOf(
+                Attachment(id = "blob-report", filename = "report.pdf", mime = "application/pdf", size = 12)
+            )
+        )
+        val token = ComposePrefillStore.createReplyDraft(source, EMAIL, ReplyAction.FORWARD)
+        val prefill = ComposePrefillStore.consume(token)!!
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository, draftKey = token, sendStatusScope = backgroundScope)
+        viewModel.seedDraft(
+            to = prefill.to,
+            subject = prefill.subject,
+            body = prefill.body,
+            cc = prefill.cc,
+            bcc = prefill.bcc,
+            attachments = prefill.attachments,
+            inReplyTo = prefill.inReplyTo,
+            references = prefill.references
+        )
+        viewModel.updateTo("target@example.com")
+
+        assertEquals(listOf("report.pdf"), viewModel.uiState.value.attachments.map { it.filename })
+        assertTrue(viewModel.draft.value.body.contains("Cc: carol@example.com"))
+        assertTrue(viewModel.flushDraft())
+
+        val saved = repository.saveCalls.single()
+        assertEquals(listOf("blob-report"), saved.attachments.map { it.id })
+        assertTrue(saved.attachments.single().isUploaded)
+        assertTrue(saved.body.contains("Cc: carol@example.com"))
+    }
+
+    @Test
+    fun `reply signature is placed above the quoted text`() = runTest {
+        val source = message("signature-reply")
+        val token = ComposePrefillStore.createReplyDraft(source, EMAIL, ReplyAction.REPLY)
+        val prefill = ComposePrefillStore.consume(token)!!
+        val viewModel = createViewModel(RecordingRepository(), draftKey = token, sendStatusScope = backgroundScope)
+        viewModel.seedDraft(
+            to = prefill.to,
+            subject = prefill.subject,
+            body = prefill.body,
+            cc = prefill.cc,
+            bcc = prefill.bcc,
+            attachments = prefill.attachments,
+            inReplyTo = prefill.inReplyTo,
+            references = prefill.references
+        )
+
+        viewModel.appendSignatureIfEmpty("--\nИван")
+
+        val body = viewModel.draft.value.body
+        assertTrue(body.contains("--\nИван"))
+        assertTrue(
+            "Signature must appear before quoted text, body=$body",
+            body.indexOf("--\nИван") < body.indexOf("> Текст письма")
+        )
+    }
+
+    private fun loadedDraftMessage(
+        id: String,
+        attachments: List<Attachment> = emptyList()
+    ): MessageDetail = MessageDetail(
+        id = id,
+        threadId = "thread-$id",
+        mailboxIds = setOf("drafts"),
+        from = EmailAddress(email = EMAIL),
+        to = listOf(EmailAddress(email = "to@example.com")),
+        cc = listOf(EmailAddress(email = "cc@example.com")),
+        bcc = listOf(EmailAddress(email = "bcc@example.com")),
+        subject = "Черновик",
+        date = Date(1_700_000_000_000L),
+        body = MessageBody(text = "Сохранённый текст"),
+        attachments = attachments,
+        flags = MessageFlags(unread = false),
+        messageId = listOf("draft-message@example.com"),
+        inReplyTo = listOf("orig@example.com"),
+        references = listOf("root@example.com", "orig@example.com")
+    )
 }
 
 private class BlockingSaveDraftStore(
