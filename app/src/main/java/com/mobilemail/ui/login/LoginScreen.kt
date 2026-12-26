@@ -60,13 +60,13 @@ fun LoginScreen(
     }
     val isCodeExpired = remainingSeconds != null && remainingSeconds!! <= 0L
 
-    LaunchedEffect(uiState.account) {
-        uiState.account?.let { account ->
+    LaunchedEffect(uiState.loggedInSession) {
+        uiState.loggedInSession?.let { session ->
             onLoginSuccess(
-                uiState.server,
-                account.email,
+                session.server,
+                session.email,
                 "",
-                account.id
+                session.accountId
             )
         }
     }

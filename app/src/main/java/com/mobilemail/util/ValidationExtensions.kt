@@ -20,9 +20,21 @@ fun String.isValidHttpUrl(): Boolean {
     return (this.startsWith("http://") || this.startsWith("https://")) && isValidUrl()
 }
 
-fun String.normalizeUrl(): String {
-    return this.trimEnd('/').trim()
+fun String.normalizeServerUrl(): String {
+    val trimmed = trim()
+    if (trimmed.isEmpty()) return ""
+    val withScheme = if (
+        trimmed.startsWith("http://", ignoreCase = true) ||
+        trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+        trimmed
+    } else {
+        "https://$trimmed"
+    }
+    return withScheme.trimEnd('/').trim()
 }
+
+fun String.normalizeUrl(): String = normalizeServerUrl()
 
 fun String?.isNullOrBlank(): Boolean {
     return this == null || this.isBlank()

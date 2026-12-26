@@ -6,6 +6,7 @@ import androidx.navigation.NavHostController
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
 import com.mobilemail.notifications.PushMessageTarget
+import com.mobilemail.notifications.PushNavigationStore
 
 @Composable
 internal fun RootPushNavigationEffect(
@@ -18,7 +19,6 @@ internal fun RootPushNavigationEffect(
     LaunchedEffect(pendingPushTarget, currentRoute) {
         val target = pendingPushTarget ?: return@LaunchedEffect
         val activeSession = preferencesManager.getSavedSession()
-        val savedAccounts = preferencesManager.getSavedAccounts()
         when (
             val action = resolvePushNavigationUseCase(
                 ResolvePushNavigationUseCase.RootInput(
@@ -26,16 +26,15 @@ internal fun RootPushNavigationEffect(
                     pinLockRoute = AppRoutes.PinLock,
                     messagesPatternRoute = AppRoutes.MessagesPattern,
                     target = target,
-                    activeSession = activeSession,
-                    savedAccounts = savedAccounts
+                    activeSession = activeSession
                 )
             )
         ) {
             ResolvePushNavigationUseCase.RootAction.NoOp -> Unit
+            ResolvePushNavigationUseCase.RootAction.DiscardTarget -> {
+                PushNavigationStore.clear(target)
+            }
             is ResolvePushNavigationUseCase.RootAction.NavigateToMessages -> {
-                if (activeSession != action.session) {
-                    preferencesManager.setActiveSession(action.session)
-                }
                 navController.navigate(AppRoutes.messages(action.session)) {
                     launchSingleTop = true
                 }

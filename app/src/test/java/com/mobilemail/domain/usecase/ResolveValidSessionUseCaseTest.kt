@@ -1,5 +1,6 @@
 package com.mobilemail.domain.usecase
 
+import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.preferences.SavedSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -9,58 +10,83 @@ class ResolveValidSessionUseCaseTest {
     private val useCase = ResolveValidSessionUseCase()
 
     @Test
-    fun `returns active session when it has usable token`() {
-        val active = session("active@example.com")
-        val fallback = session("fallback@example.com")
+    fun `returns session when it has usable token`() {
+        val session = session("user@example.com")
 
-        val result = useCase(
-            activeSession = active,
-            savedAccounts = listOf(fallback),
-            hasUsableToken = { it == active }
-        )
+        val result = useCase(session) { true }
 
-        assertEquals(active, result)
+        assertEquals(session, result)
     }
 
     @Test
-    fun `falls back to first saved account with usable token`() {
-        val active = session("active@example.com")
-        val invalid = session("invalid@example.com")
-        val valid = session("valid@example.com")
+    fun `returns null when session has no usable token`() {
+        val session = session("user@example.com")
 
-        val result = useCase(
-            activeSession = active,
-            savedAccounts = listOf(invalid, valid),
-            hasUsableToken = { it == valid }
-        )
+        val result = useCase(session) { false }
 
-        assertEquals(valid, result)
+        assertNull(result)
     }
 
     @Test
-    fun `does not evaluate duplicated active session twice`() {
-        val active = session("active@example.com")
-        val checked = mutableListOf<SavedSession>()
-
-        useCase(
-            activeSession = active,
-            savedAccounts = listOf(active),
-            hasUsableToken = {
-                checked.add(it)
-                false
-            }
+    fun `returns session when access token expired but refresh token is valid`() {
+        val session = session("user@example.com")
+        val tokens = mapOf(
+            session to StoredToken(
+                accessToken = "expired-access",
+                tokenType = "Bearer",
+                expiresAt = System.currentTimeMillis() - 60_000,
+                refreshToken = "valid-refresh"
+            )
         )
 
-        assertEquals(listOf(active), checked)
+        val result = useCase(session) { candidate ->
+            tokens[candidate]?.canRestoreSession() == true
+        }
+
+        assertEquals(session, result)
     }
 
     @Test
-    fun `returns null when no candidate has usable token`() {
-        val result = useCase(
-            activeSession = session("active@example.com"),
-            savedAccounts = listOf(session("fallback@example.com")),
-            hasUsableToken = { false }
+    fun `returns null when access token expired and refresh token is missing`() {
+        val session = session("user@example.com")
+        val tokens = mapOf(
+            session to StoredToken(
+                accessToken = "expired-access",
+                tokenType = "Bearer",
+                expiresAt = System.currentTimeMillis() - 60_000,
+                refreshToken = null
+            )
         )
+
+        val result = useCase(session) { candidate ->
+            tokens[candidate]?.canRestoreSession() == true
+        }
+
+        assertNull(result)
+    }
+
+    @Test
+    fun `returns null when access token expired and refresh token is blank`() {
+        val session = session("user@example.com")
+        val tokens = mapOf(
+            session to StoredToken(
+                accessToken = "expired-access",
+                tokenType = "Bearer",
+                expiresAt = System.currentTimeMillis() - 60_000,
+                refreshToken = "   "
+            )
+        )
+
+        val result = useCase(session) { candidate ->
+            tokens[candidate]?.canRestoreSession() == true
+        }
+
+        assertNull(result)
+    }
+
+    @Test
+    fun `returns null when there is no saved session`() {
+        val result = useCase(null) { true }
 
         assertNull(result)
     }

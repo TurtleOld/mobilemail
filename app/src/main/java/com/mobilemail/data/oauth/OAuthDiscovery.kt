@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.util.normalizeServerUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -62,7 +63,7 @@ class OAuthDiscovery(private val client: OkHttpClient) {
 
         return withContext(Dispatchers.IO) {
             Log.d("OAuthDiscovery", "Inside coroutine, starting discovery process")
-            val normalizedUrl = serverUrl.trimEnd('/')
+            val normalizedUrl = serverUrl.normalizeServerUrl()
             Log.d("OAuthDiscovery", "Normalized URL: $normalizedUrl")
 
             val urlsToTry = buildDiscoveryUrls(normalizedUrl)

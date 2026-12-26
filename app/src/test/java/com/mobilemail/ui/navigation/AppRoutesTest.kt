@@ -11,7 +11,6 @@ class AppRoutesTest {
     fun `route patterns stay stable`() {
         assertEquals("pin-lock", AppRoutes.PinLock)
         assertEquals("login", AppRoutes.Login)
-        assertEquals("add-account", AppRoutes.AddAccount)
         assertEquals("pin-setup", AppRoutes.PinSetup)
         assertEquals("messages/{server}/{email}/{accountId}", AppRoutes.MessagesPattern)
         assertEquals("message/{server}/{email}/{accountId}/{messageId}", AppRoutes.MessagePattern)
