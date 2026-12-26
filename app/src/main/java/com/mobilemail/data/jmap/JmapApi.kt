@@ -244,6 +244,22 @@ interface JmapApi {
         inReplyTo: List<String> = emptyList(),
         references: List<String> = emptyList()
     ): String
+
+    /**
+     * Создаёт подписку JMAP `PushSubscription/set` (RFC 8620 Section 7.2).
+     * Возвращает идентификатор подписки, назначенный сервером.
+     */
+    suspend fun setPushSubscription(
+        deviceClientId: String,
+        url: String,
+        types: List<String> = listOf("Mailbox", "Email", "Thread")
+    ): Result<String> = Result.failure(UnsupportedOperationException("PushSubscription/set is not supported"))
+
+    /**
+     * Удаляет подписку JMAP `PushSubscription/set` (RFC 8620 Section 7.2).
+     */
+    suspend fun destroyPushSubscription(subscriptionId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("PushSubscription/set is not supported"))
 }
 
 data class JmapSendResult(

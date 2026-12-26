@@ -360,4 +360,29 @@
     <string name="compose_prefill_quoted_header">%1$s %2$s пишет:</string>
     <string name="compose_prefill_reply_prefix">Re:</string>
     <string name="compose_prefill_forward_prefix">Fwd:</string>
+
+    <string name="settings_push_section">Уведомления и синхронизация</string>
+    <string name="settings_realtime_sync_title">Мгновенное обновление (JMAP SSE)</string>
+    <string name="settings_realtime_sync_subtitle">Получать изменения почты в реальном времени через eventSourceUrl, пока приложение открыто</string>
+    <string name="settings_push_mode_title">Канал фоновых push</string>
+    <string name="settings_push_mode_polling">Только периодическая синхронизация</string>
+    <string name="settings_push_mode_polling_desc">Работает без Firebase и push-сервера</string>
+    <string name="settings_push_mode_unifiedpush">UnifiedPush</string>
+    <string name="settings_push_mode_unifiedpush_desc">Использовать внешний endpoint через JMAP PushSubscription/set</string>
+    <string name="settings_push_mode_ntfy">Свой ntfy-сервер</string>
+    <string name="settings_push_mode_ntfy_desc">Прямой HTTPS ntfy с отдельным токеном и случайным топиком</string>
+    <string name="settings_sync_interval_title">Интервал фоновой синхронизации</string>
+    <string name="settings_sync_interval_minutes">%1$d мин</string>
+    <string name="settings_sync_interval_hours">%1$d ч</string>
+    <string name="settings_ntfy_server_label">Адрес ntfy-сервера (HTTPS)</string>
+    <string name="settings_ntfy_server_placeholder">https://ntfy.example.com</string>
+    <string name="settings_ntfy_topic_label">Топик (высокая энтропия)</string>
+    <string name="settings_ntfy_topic_regenerate">Сгенерировать новый топик</string>
+    <string name="settings_ntfy_token_label">Токен доступа ntfy (необязательно)</string>
+    <string name="settings_unifiedpush_endpoint_label">UnifiedPush endpoint (HTTPS)</string>
+    <string name="settings_unifiedpush_endpoint_placeholder">https://push.example.com/...</string>
+    <string name="settings_push_save">Сохранить и подписаться</string>
+    <string name="settings_push_saved">Настройки push сохранены</string>
+    <string name="settings_push_invalid_url">Укажите корректный HTTPS URL без логина и пароля</string>
+    <string name="settings_push_subscription_failed">Настройки сохранены локально, но подписка на сервере не удалась</string>
 </resources>

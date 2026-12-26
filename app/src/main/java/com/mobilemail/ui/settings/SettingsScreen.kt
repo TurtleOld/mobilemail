@@ -153,6 +153,10 @@ fun SettingsScreen(
                                 scope.launch { preferencesManager.setCollapseThreads(enabled) }
                             }
                         )
+                        PushAndSyncSection(
+                            preferencesManager = preferencesManager,
+                            onShowMessage = { snackbarHostState.showSnackbar(it) }
+                        )
                         GesturesSection(
                             swipeRightAction = swipeRightAction,
                             swipeLeftAction = swipeLeftAction,
@@ -207,6 +211,10 @@ fun SettingsScreen(
                         collapseThreads = enabled
                         scope.launch { preferencesManager.setCollapseThreads(enabled) }
                     }
+                )
+                PushAndSyncSection(
+                    preferencesManager = preferencesManager,
+                    onShowMessage = { snackbarHostState.showSnackbar(it) }
                 )
                 GesturesSection(
                     swipeRightAction = swipeRightAction,

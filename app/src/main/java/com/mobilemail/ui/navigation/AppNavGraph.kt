@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -20,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,6 +35,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.mobilemail.data.jmap.JmapOAuthClient
+import com.mobilemail.data.jmap.MailClientFactory
+import com.mobilemail.notifications.PushSubscriptionManager
+import com.mobilemail.notifications.RealtimeSyncCoordinator
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.domain.model.FolderRole
@@ -397,6 +402,48 @@ fun AppNavGraph(
                 )
             )
 
+            val realtimeEnabled by preferencesManager.realtimeSyncEnabled.collectAsStateWithLifecycle(initialValue = false)
+            val realtimeCoordinator = remember { RealtimeSyncCoordinator() }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, server, email, accountId, realtimeEnabled, isPinLocked) {
+                fun startRealtimeIfAllowed() {
+                    if (!realtimeEnabled || isPinLocked || PinLockState.isLocked.value) {
+                        realtimeCoordinator.stop()
+                        return
+                    }
+                    realtimeCoordinator.start(
+                        scope = activityScope,
+                        accountKey = "$server|$email|$accountId",
+                        accountId = accountId,
+                        listen = { onStateChange ->
+                            val client = withContext(Dispatchers.IO) {
+                                MailClientFactory.create(application, server, email, accountId)
+                            }
+                            client.listenForStateChanges(onStateChange = onStateChange)
+                        },
+                        triggerDeltaSync = {
+                            viewModel.refresh()
+                        }
+                    )
+                }
+
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> startRealtimeIfAllowed()
+                        Lifecycle.Event.ON_STOP -> realtimeCoordinator.stop()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    startRealtimeIfAllowed()
+                }
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    realtimeCoordinator.stop()
+                }
+            }
+
             LaunchedEffect(pendingPushTarget, currentSession, isPinLocked) {
                 val target = pendingPushTarget ?: return@LaunchedEffect
                 executeMessagesPushNavigation(
@@ -553,7 +600,11 @@ fun AppNavGraph(
                 swipeRightAction = swipeRightAction,
                 swipeLeftAction = swipeLeftAction,
                 onLogout = {
+                    realtimeCoordinator.stop()
                     LogoutCleanupScope.launchCleanup {
+                        withContext(Dispatchers.IO) {
+                            PushSubscriptionManager.unregisterBestEffort(application, preferencesManager)
+                        }
                         WipeEpoch.advance()
                         val loggedOut = logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
@@ -580,7 +631,10 @@ fun AppNavGraph(
                                     ComposeDraftCleanup.forApplication(application).clearAccount(localAccountId)
                                 }
                             },
-                            clearSession = { preferencesManager.clearSession() },
+                            clearSession = {
+                                preferencesManager.clearPushConfiguration()
+                                preferencesManager.clearSession()
+                            },
                             clearPushState = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     NtfyPushStateCleaner.forContext(application).clearAccount(loggedOutSession.accountId)

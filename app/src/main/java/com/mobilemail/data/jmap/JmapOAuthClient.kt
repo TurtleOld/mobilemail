@@ -1988,6 +1988,101 @@ class JmapOAuthClient(
         }
         return fallbackId
     }
+
+    /**
+     * Подписывается на нативный JMAP `eventSourceUrl` (SSE) с проверкой доверенного origin
+     * и переиспользованием защищённого OAuth HTTP-клиента (mutex + WAL).
+     */
+    suspend fun listenForStateChanges(
+        eventSourceClient: JmapEventSourceClient = JmapEventSourceClient(),
+        onStateChange: suspend (JmapStateChange) -> Unit
+    ) {
+        val currentSession = getSession()
+        eventSourceClient.listen(
+            eventSourceUrl = currentSession.eventSourceUrl,
+            trustedOrigin = trustedOrigin,
+            authorizedHttpClient = client,
+            onStateChange = onStateChange
+        )
+    }
+
+    override suspend fun setPushSubscription(
+        deviceClientId: String,
+        url: String,
+        types: List<String>
+    ): Result<String> = runCatching {
+        val normalizedUrl = OAuthOriginValidator.requireHttpsOrigin(url, "pushSubscriptionUrl").toString()
+        val createSpec = JSONObject().apply {
+            put("deviceClientId", deviceClientId.trim())
+            put("url", normalizedUrl)
+            put("types", JSONArray().apply { types.forEach { put(it) } })
+        }
+        val params = JSONObject().apply {
+            put("create", JSONObject().apply {
+                put("sub1", createSpec)
+            })
+        }
+        val methodCall = JSONArray().apply {
+            put("PushSubscription/set")
+            put(params)
+            put("ps0")
+        }
+        val requestJson = buildJmapRequest(methodCall)
+        val apiUrl = getApiUrl()
+        val response = makeRequest(apiUrl, requestJson)
+        val methodResponses = response.getJSONArray("methodResponses")
+        val first = methodResponses.getJSONArray(0)
+        val methodName = first.getString(0)
+        val body = first.getJSONObject(1)
+        if (methodName == "error") {
+            val type = body.optString("type", "unknown")
+            val desc = body.optString("description", "")
+            error("PushSubscription/set failed: $type $desc".trim())
+        }
+        val created = body.optJSONObject("created")?.optJSONObject("sub1")
+        if (created != null) {
+            val id = created.optString("id", "").trim()
+            if (id.isNotEmpty()) return@runCatching id
+        }
+        val notCreated = body.optJSONObject("notCreated")?.optJSONObject("sub1")
+        if (notCreated != null) {
+            val type = notCreated.optString("type", "unknown")
+            val desc = notCreated.optString("description", "")
+            error("PushSubscription notCreated: $type $desc".trim())
+        }
+        error("PushSubscription/set returned no subscription id")
+    }
+
+    override suspend fun destroyPushSubscription(subscriptionId: String): Result<Unit> = runCatching {
+        val trimmedId = subscriptionId.trim()
+        require(trimmedId.isNotEmpty()) { "subscriptionId must not be blank" }
+        val params = JSONObject().apply {
+            put("destroy", JSONArray().apply { put(trimmedId) })
+        }
+        val methodCall = JSONArray().apply {
+            put("PushSubscription/set")
+            put(params)
+            put("ps1")
+        }
+        val requestJson = buildJmapRequest(methodCall)
+        val apiUrl = getApiUrl()
+        val response = makeRequest(apiUrl, requestJson)
+        val methodResponses = response.getJSONArray("methodResponses")
+        val first = methodResponses.getJSONArray(0)
+        val methodName = first.getString(0)
+        val body = first.getJSONObject(1)
+        if (methodName == "error") {
+            val type = body.optString("type", "unknown")
+            val desc = body.optString("description", "")
+            error("PushSubscription/set destroy failed: $type $desc".trim())
+        }
+        val notDestroyed = body.optJSONObject("notDestroyed")?.optJSONObject(trimmedId)
+        if (notDestroyed != null && notDestroyed.optString("type") != "notFound") {
+            val type = notDestroyed.optString("type", "unknown")
+            val desc = notDestroyed.optString("description", "")
+            error("PushSubscription notDestroyed: $type $desc".trim())
+        }
+    }
 }
 
 private data class HttpTextResponse(

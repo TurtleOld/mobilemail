@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.mobilemail.BuildConfig
@@ -38,6 +39,14 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         private val SWIPE_RIGHT_ACTION_KEY = stringPreferencesKey("swipe_right_action")
         private val SWIPE_LEFT_ACTION_KEY  = stringPreferencesKey("swipe_left_action")
         private val COLLAPSE_THREADS_KEY = booleanPreferencesKey("collapse_threads")
+        private val REALTIME_SYNC_ENABLED_KEY = booleanPreferencesKey("realtime_sync_enabled")
+        private val PUSH_TRANSPORT_MODE_KEY = stringPreferencesKey("push_transport_mode")
+        private val SYNC_INTERVAL_MINUTES_KEY = longPreferencesKey("sync_interval_minutes")
+        private val NTFY_SERVER_URL_KEY = stringPreferencesKey("ntfy_server_url")
+        private val NTFY_TOPIC_KEY = stringPreferencesKey("ntfy_topic")
+        private val UNIFIED_PUSH_ENDPOINT_KEY = stringPreferencesKey("unified_push_endpoint")
+        private val JMAP_PUSH_SUBSCRIPTION_ID_KEY = stringPreferencesKey("jmap_push_subscription_id")
+        const val DEFAULT_SYNC_INTERVAL_MINUTES = 15L
         const val OAUTH_METADATA_TTL_MILLIS = 24 * 60 * 60 * 1000L
     }
 
@@ -260,6 +269,111 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
     suspend fun setCollapseThreads(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[COLLAPSE_THREADS_KEY] = enabled
+        }
+    }
+
+    val realtimeSyncEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[REALTIME_SYNC_ENABLED_KEY] ?: true
+    }
+
+    suspend fun isRealtimeSyncEnabled(): Boolean =
+        dataStore.data.first()[REALTIME_SYNC_ENABLED_KEY] ?: true
+
+    suspend fun setRealtimeSyncEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[REALTIME_SYNC_ENABLED_KEY] = enabled
+        }
+    }
+
+    val pushTransportMode: Flow<PushTransportMode> = dataStore.data.map { preferences ->
+        preferences[PUSH_TRANSPORT_MODE_KEY]
+            ?.let { runCatching { PushTransportMode.valueOf(it) }.getOrNull() }
+            ?: PushTransportMode.POLLING_ONLY
+    }
+
+    suspend fun getPushTransportMode(): PushTransportMode = pushTransportMode.first()
+
+    suspend fun setPushTransportMode(mode: PushTransportMode) {
+        dataStore.edit { preferences ->
+            preferences[PUSH_TRANSPORT_MODE_KEY] = mode.name
+        }
+    }
+
+    val syncIntervalMinutes: Flow<Long> = dataStore.data.map { preferences ->
+        (preferences[SYNC_INTERVAL_MINUTES_KEY] ?: DEFAULT_SYNC_INTERVAL_MINUTES)
+            .coerceAtLeast(DEFAULT_SYNC_INTERVAL_MINUTES)
+    }
+
+    suspend fun getSyncIntervalMinutes(): Long = syncIntervalMinutes.first()
+
+    suspend fun setSyncIntervalMinutes(minutes: Long) {
+        dataStore.edit { preferences ->
+            preferences[SYNC_INTERVAL_MINUTES_KEY] = minutes.coerceAtLeast(DEFAULT_SYNC_INTERVAL_MINUTES)
+        }
+    }
+
+    suspend fun getNtfyServerUrl(): String? =
+        dataStore.data.first()[NTFY_SERVER_URL_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+
+    suspend fun setNtfyServerUrl(url: String?) {
+        val trimmed = url?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(NTFY_SERVER_URL_KEY)
+            } else {
+                preferences[NTFY_SERVER_URL_KEY] = trimmed
+            }
+        }
+    }
+
+    suspend fun getNtfyTopic(): String? =
+        dataStore.data.first()[NTFY_TOPIC_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+
+    suspend fun setNtfyTopic(topic: String?) {
+        val trimmed = topic?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(NTFY_TOPIC_KEY)
+            } else {
+                preferences[NTFY_TOPIC_KEY] = trimmed
+            }
+        }
+    }
+
+    suspend fun getUnifiedPushEndpoint(): String? =
+        dataStore.data.first()[UNIFIED_PUSH_ENDPOINT_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+
+    suspend fun setUnifiedPushEndpoint(endpoint: String?) {
+        val trimmed = endpoint?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(UNIFIED_PUSH_ENDPOINT_KEY)
+            } else {
+                preferences[UNIFIED_PUSH_ENDPOINT_KEY] = trimmed
+            }
+        }
+    }
+
+    suspend fun getJmapPushSubscriptionId(): String? =
+        dataStore.data.first()[JMAP_PUSH_SUBSCRIPTION_ID_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+
+    suspend fun setJmapPushSubscriptionId(id: String?) {
+        val trimmed = id?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(JMAP_PUSH_SUBSCRIPTION_ID_KEY)
+            } else {
+                preferences[JMAP_PUSH_SUBSCRIPTION_ID_KEY] = trimmed
+            }
+        }
+    }
+
+    suspend fun clearPushConfiguration() {
+        dataStore.edit { preferences ->
+            preferences[PUSH_TRANSPORT_MODE_KEY] = PushTransportMode.POLLING_ONLY.name
+            preferences.remove(NTFY_TOPIC_KEY)
+            preferences.remove(UNIFIED_PUSH_ENDPOINT_KEY)
+            preferences.remove(JMAP_PUSH_SUBSCRIPTION_ID_KEY)
         }
     }
 
@@ -500,4 +614,10 @@ enum class NotificationPrivacyMode {
     PRIVATE_CONTENT,
     HIDE_ON_LOCK_SCREEN,
     DISABLED
+}
+
+enum class PushTransportMode {
+    POLLING_ONLY,
+    UNIFIED_PUSH,
+    NTFY_DIRECT
 }
