@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
+import com.mobilemail.data.local.entity.PendingOperationEntity
 import com.mobilemail.data.paging.MailPagingSource
 import com.mobilemail.domain.model.DeleteDestination
 import com.mobilemail.domain.model.Folder
@@ -75,14 +76,21 @@ internal fun MessagesUiState.withQueueStats(stats: OfflineQueueStats): MessagesU
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass", "TooManyFunctions")
+@Suppress("LargeClass", "TooManyFunctions", "LongParameterList")
 class MessagesViewModel(
     private val app: Application,
     private val server: String,
     private val email: String,
     private val accountId: String,
     private val database: AppDatabase? = null,
-    private val onOpenOutbox: () -> Unit = {}
+    private val onOpenOutbox: () -> Unit = {},
+    private val repositoryOverride: MailRepository? = null,
+    private val actionsRepositoryOverride: MessageActionsRepository? = null,
+    private val observeQueueOperations: (
+        Application,
+        String,
+        String
+    ) -> Flow<List<PendingOperationEntity>> = OfflineQueueManager::observeForAccount
 ) : ViewModel() {
 
     private var repository: MailRepository? = null
@@ -127,32 +135,37 @@ class MessagesViewModel(
     init {
         observeQueueStats()
         viewModelScope.launch {
-            try {
-                val jmapClient = MailClientFactory.create(app, server, email, accountId)
-                repository = MailRepository(
-                    jmapClient = jmapClient,
-                    messageDao = database?.messageDao(),
-                    folderDao = database?.folderDao(),
-                    pendingOperationDao = database?.pendingOperationDao(),
-                    localAccountId = LocalAccountIdentity.of(server, email),
-                    syncStateDao = database?.syncStateDao(),
-                    runInTransaction = { block ->
-                        val db = database
-                        if (db != null) db.withTransaction(block) else block()
-                    }
-                )
-                messageActionsRepository = MessageActionsRepository(
-                    jmapClient = jmapClient,
-                    messageDao = database?.messageDao(),
-                    localAccountId = LocalAccountIdentity.of(server, email)
-                )
-            } catch (e: Exception) {
-                android.util.Log.e("MessagesViewModel", "Ошибка инициализации клиента", e)
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    error = ErrorMapper.mapException(e)
-                )
-                return@launch
+            if (repositoryOverride != null) {
+                repository = repositoryOverride
+                messageActionsRepository = actionsRepositoryOverride
+            } else {
+                try {
+                    val jmapClient = MailClientFactory.create(app, server, email, accountId)
+                    repository = MailRepository(
+                        jmapClient = jmapClient,
+                        messageDao = database?.messageDao(),
+                        folderDao = database?.folderDao(),
+                        pendingOperationDao = database?.pendingOperationDao(),
+                        localAccountId = LocalAccountIdentity.of(server, email),
+                        syncStateDao = database?.syncStateDao(),
+                        runInTransaction = { block ->
+                            val db = database
+                            if (db != null) db.withTransaction(block) else block()
+                        }
+                    )
+                    messageActionsRepository = MessageActionsRepository(
+                        jmapClient = jmapClient,
+                        messageDao = database?.messageDao(),
+                        localAccountId = LocalAccountIdentity.of(server, email)
+                    )
+                } catch (e: Exception) {
+                    android.util.Log.e("MessagesViewModel", "Ошибка инициализации клиента", e)
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = ErrorMapper.mapException(e)
+                    )
+                    return@launch
+                }
             }
             loadFolders()
         }
@@ -806,7 +819,7 @@ class MessagesViewModel(
 
     private fun observeQueueStats() {
         viewModelScope.launch {
-            OfflineQueueManager.observeForAccount(app, server, email).collect { accountOperations ->
+            observeQueueOperations(app, server, email).collect { accountOperations ->
                 val stats = OfflineQueueManager.statsFor(accountOperations)
                 val currentState = _uiState.value
                 val rejectedReadStatusIds = PendingReadStatusQueue.permanentlyFailedMessageIds(accountOperations)

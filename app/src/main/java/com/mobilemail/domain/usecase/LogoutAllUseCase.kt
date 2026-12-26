@@ -1,6 +1,8 @@
 package com.mobilemail.domain.usecase
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 data class LogoutAllParams(
     val accountIds: List<String>,
@@ -20,7 +22,7 @@ data class LogoutAllParams(
 )
 
 class LogoutAllUseCase {
-    suspend operator fun invoke(params: LogoutAllParams): Boolean {
+    suspend operator fun invoke(params: LogoutAllParams): Boolean = withContext(NonCancellable) {
         try {
             params.beforeLocalWipe()
             params.clearAllSessions()
@@ -34,18 +36,18 @@ class LogoutAllUseCase {
                 params.clearDatabase()
             }
             if (!params.clearPin()) {
-                return false
+                return@withContext false
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return false
+            return@withContext false
         }
         params.accountIds.forEach { accountId ->
             runBestEffort { params.unsubscribeTopic(accountId) }
         }
         runBestEffort { params.revokeAllTokens() }
-        return true
+        true
     }
 
     private suspend fun runBestEffort(block: suspend () -> Unit) {

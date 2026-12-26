@@ -28,41 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-
-fun networkConnectivityFlow(context: Context): Flow<Boolean> = callbackFlow {
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-
-    fun isConnected(): Boolean {
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }
-
-    trySend(isConnected())
-
-    val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { trySend(true) }
-        override fun onLost(network: Network) { trySend(isConnected()) }
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            trySend(
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            )
-        }
-    }
-
-    val request = NetworkRequest.Builder()
-        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        .build()
-    cm.registerNetworkCallback(request, callback)
-    awaitClose { cm.unregisterNetworkCallback(callback) }
-}.distinctUntilChanged()
+import com.mobilemail.R
 
 @Composable
 fun rememberNetworkConnectivity(): State<Boolean> {
@@ -126,7 +94,7 @@ fun OfflineBanner(modifier: Modifier = Modifier) {
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "Нет подключения к интернету",
+                text = stringResource(R.string.offline_banner_message),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )

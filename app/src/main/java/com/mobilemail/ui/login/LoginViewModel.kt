@@ -359,7 +359,7 @@ class LoginViewModel(
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 error = AppError.NetworkError(
-                    errorMessage = "OAuth configuration error: Server metadata is incomplete",
+                    errorMessage = "Ошибка настройки OAuth: сервер вернул неполные метаданные.",
                     isConnectionError = true
                 )
             )

@@ -41,9 +41,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobilemail.R
+import com.mobilemail.domain.common.getOrElse
+import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.ui.common.FeatureScreenEffects
@@ -127,7 +131,7 @@ fun NewMessageScreen(
             } else {
                 exiting = true
                 exitJob = scope.launch {
-                    val saved = runCatching { viewModel.flushDraft() }.getOrDefault(false)
+                    val saved = runCatchingSuspend { viewModel.flushDraft() }.getOrElse { false }
                     exitJob = null
                     if (saved) {
                         onBack()
@@ -147,8 +151,8 @@ fun NewMessageScreen(
                 showExitDialog = false
                 exiting = false
             },
-            title = { Text("Черновик не сохранён") },
-            text = { Text("Не удалось сохранить черновик. Что сделать перед выходом?") },
+            title = { Text(stringResource(R.string.compose_exit_dialog_title)) },
+            text = { Text(stringResource(R.string.compose_exit_dialog_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -156,7 +160,7 @@ fun NewMessageScreen(
                         viewModel.discardDraft(onDiscarded = finishExit)
                     }
                 ) {
-                    Text("Удалить черновик")
+                    Text(stringResource(R.string.compose_discard_draft))
                 }
             },
             dismissButton = {
@@ -169,7 +173,7 @@ fun NewMessageScreen(
                             onBack()
                         }
                     ) {
-                        Text("Выйти без сохранения")
+                        Text(stringResource(R.string.compose_exit_without_saving))
                     }
                     TextButton(
                         onClick = {
@@ -177,7 +181,7 @@ fun NewMessageScreen(
                             exiting = false
                         }
                     ) {
-                        Text("Остаться")
+                        Text(stringResource(R.string.compose_stay))
                     }
                 }
             }
@@ -242,10 +246,10 @@ internal fun NewMessageScreenContent(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Новое письмо") },
+                title = { Text(stringResource(R.string.compose_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
                 actions = {
@@ -255,19 +259,19 @@ internal fun NewMessageScreenContent(
                         onClick = onPickAttachments,
                         enabled = editable
                     ) {
-                        Icon(Icons.Filled.Attachment, contentDescription = "Добавить вложение")
+                        Icon(Icons.Filled.Attachment, contentDescription = stringResource(R.string.compose_add_attachment))
                     }
                     IconButton(
                         onClick = onDiscard,
                         enabled = editable
                     ) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Удалить черновик")
+                        Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.compose_delete_draft))
                     }
                     IconButton(
                         onClick = onSend,
                         enabled = editable
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.compose_send))
                     }
                 }
             )
@@ -317,8 +321,9 @@ internal fun NewMessageFormContent(
             unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
             disabledIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
         )
+        val unknownSender = stringResource(R.string.compose_unknown_sender)
         Text(
-            text = "От: ${email.ifBlank { "неизвестно" }}",
+            text = stringResource(R.string.compose_from, email.ifBlank { unknownSender }),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -327,7 +332,7 @@ internal fun NewMessageFormContent(
         TextField(
             value = to,
             onValueChange = onToChange,
-            label = { Text("Кому") },
+            label = { Text(stringResource(R.string.compose_to)) },
             placeholder = { Text("example@mail.com") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -337,8 +342,8 @@ internal fun NewMessageFormContent(
         TextField(
             value = subject,
             onValueChange = onSubjectChange,
-            label = { Text("Тема") },
-            placeholder = { Text("Тема письма") },
+            label = { Text(stringResource(R.string.compose_subject)) },
+            placeholder = { Text(stringResource(R.string.compose_subject_placeholder)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = transparentColors,
@@ -347,7 +352,7 @@ internal fun NewMessageFormContent(
         TextField(
             value = body,
             onValueChange = onBodyChange,
-            placeholder = { Text("Текст письма…") },
+            placeholder = { Text(stringResource(R.string.compose_body_placeholder)) },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(220.dp),
@@ -357,7 +362,7 @@ internal fun NewMessageFormContent(
         if (uiState.attachments.isNotEmpty()) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
-                text = "Вложения (${uiState.attachments.size}):",
+                text = stringResource(R.string.compose_attachments_count, uiState.attachments.size),
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium
             )
@@ -375,16 +380,22 @@ internal fun NewMessageFormContent(
                             Text(
                                 when {
                                     attachment.id in uiState.missingAttachmentIds ->
-                                        "${attachment.filename} (файл недоступен)"
+                                        stringResource(
+                                            R.string.compose_attachment_unavailable,
+                                            attachment.filename
+                                        )
                                     attachment.isUploaded -> attachment.filename
-                                    else -> "${attachment.filename} (offline)"
+                                    else -> stringResource(
+                                        R.string.compose_attachment_offline,
+                                        attachment.filename
+                                    )
                                 }
                             )
                         },
                         trailingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Удалить вложение",
+                                contentDescription = stringResource(R.string.compose_remove_attachment),
                                 modifier = Modifier.width(12.dp)
                             )
                         },
@@ -398,9 +409,9 @@ internal fun NewMessageFormContent(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = when {
-                uiState.isSending -> "Отправка..."
-                uiState.isDiscarding -> "Удаление черновика..."
-                uiState.isSavingDraft -> "Сохранение черновика..."
+                uiState.isSending -> stringResource(R.string.compose_status_sending)
+                uiState.isDiscarding -> stringResource(R.string.compose_status_discarding)
+                uiState.isSavingDraft -> stringResource(R.string.compose_status_saving)
                 else -> ""
             },
             style = MaterialTheme.typography.bodySmall,

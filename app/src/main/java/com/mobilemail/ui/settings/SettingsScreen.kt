@@ -51,7 +51,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import com.mobilemail.R
 import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,6 +77,7 @@ fun SettingsScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val isExpandedLayout = isExpandedWindowWidth()
+    val signatureSavedMessage = stringResource(R.string.settings_signature_saved)
     var signature by remember { mutableStateOf("") }
     var blockRemoteContent by remember { mutableStateOf(true) }
     var notificationPrivacyMode by remember { mutableStateOf(NotificationPrivacyMode.SHOW_DETAILS) }
@@ -97,10 +100,10 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Настройки") },
+                title = { Text(stringResource(R.string.settings_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 }
             )
@@ -164,7 +167,7 @@ fun SettingsScreen(
                             onSave = {
                                 scope.launch {
                                     preferencesManager.saveSignature(server, email, signature)
-                                    snackbarHostState.showSnackbar("Подпись сохранена")
+                                    snackbarHostState.showSnackbar(signatureSavedMessage)
                                 }
                             }
                         )
@@ -207,7 +210,7 @@ fun SettingsScreen(
                     onSave = {
                         scope.launch {
                             preferencesManager.saveSignature(server, email, signature)
-                            snackbarHostState.showSnackbar("Подпись сохранена")
+                            snackbarHostState.showSnackbar(signatureSavedMessage)
                         }
                     }
                 )
@@ -236,7 +239,7 @@ private fun UpdateSection(
     val isOfferDismissed by (installCoordinator?.isOfferDismissed?.collectAsState() ?: remember { mutableStateOf(false) })
 
     Text(
-        text = "Обновления",
+        text = stringResource(R.string.settings_updates),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
@@ -250,15 +253,15 @@ private fun UpdateSection(
             when (val install = installState) {
                 is UpdateInstallState.Installed -> {
                     Text(
-                        text = "Обновление ${install.manifest.versionName} установлено",
+                        text = stringResource(R.string.settings_install_installed, install.manifest.versionName),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
                 is UpdateInstallState.AwaitingPermission -> {
-                    InstallWaiting("Разрешите установку обновлений для MobileMail в настройках")
+                    InstallWaiting(stringResource(R.string.settings_install_permission))
                 }
                 is UpdateInstallState.AwaitingConfirmation -> {
-                    InstallWaiting("Ожидание подтверждения установки…")
+                    InstallWaiting(stringResource(R.string.settings_install_awaiting))
                 }
                 is UpdateInstallState.Ready -> {
                     InstallOffer(
@@ -269,13 +272,22 @@ private fun UpdateSection(
                     )
                 }
                 is UpdateInstallState.Cancelled -> {
-                    InstallResult("Установка отменена", "Установить") { installCoordinator?.install(scope) }
+                    InstallResult(
+                        stringResource(R.string.settings_install_cancelled),
+                        stringResource(R.string.settings_install_confirm)
+                    ) { installCoordinator?.install(scope) }
                 }
                 is UpdateInstallState.Failed -> {
-                    InstallResult(install.error.getUserMessage(), "Повторить") { installCoordinator?.install(scope) }
+                    InstallResult(
+                        install.error.getUserMessage(),
+                        stringResource(R.string.settings_install_retry)
+                    ) { installCoordinator?.install(scope) }
                 }
                 is UpdateInstallState.Expired -> {
-                    InstallResult("Срок хранения обновления истёк", "Проверить обновления") {
+                    InstallResult(
+                        stringResource(R.string.settings_install_expired),
+                        stringResource(R.string.settings_check_updates)
+                    ) {
                         scope.launch { checkCoordinator.checkForUpdate(BuildConfig.VERSION_CODE) }
                     }
                 }
@@ -299,7 +311,7 @@ private fun InstallOffer(
     onLater: () -> Unit
 ) {
     Text(
-        text = "Обновление ${manifest.versionName} готово к установке",
+        text = stringResource(R.string.settings_install_ready, manifest.versionName),
         style = MaterialTheme.typography.bodyMedium
     )
     Row(
@@ -307,11 +319,11 @@ private fun InstallOffer(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Button(onClick = onInstall) {
-            Text("Установить")
+            Text(stringResource(R.string.settings_install_confirm))
         }
         if (!dismissed) {
             TextButton(onClick = onLater) {
-                Text("Позже")
+                Text(stringResource(R.string.common_later))
             }
         }
     }
@@ -345,14 +357,14 @@ private fun UpdateCheckSection(
     ) {
         if (state is UpdateCheckResult.UpdateAvailable && downloadCoordinator != null) {
             Button(onClick = { downloadCoordinator.startDownload(scope, state.manifest) }) {
-                Text("Обновить")
+                Text(stringResource(R.string.common_update))
             }
         } else {
             Button(
                 onClick = { scope.launch { checkCoordinator.checkForUpdate(BuildConfig.VERSION_CODE) } },
                 enabled = state != UpdateCheckResult.Checking
             ) {
-                Text("Проверить обновления")
+                Text(stringResource(R.string.settings_check_updates))
             }
         }
         if (state == UpdateCheckResult.Checking) {
@@ -375,7 +387,7 @@ private fun UpdateDownloadSection(
         is UpdateDownloadState.Downloading -> {
             DownloadProgressIndicator(state.progress.bytesDownloaded, state.progress.totalBytes)
             TextButton(onClick = { downloadCoordinator.cancelDownload(scope) }) {
-                Text("Отменить")
+                Text(stringResource(R.string.settings_update_cancel))
             }
         }
         UpdateDownloadState.Requesting, UpdateDownloadState.WaitingForNetwork, UpdateDownloadState.Verifying -> {
@@ -385,18 +397,18 @@ private fun UpdateDownloadSection(
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp))
                 TextButton(onClick = { downloadCoordinator.cancelDownload(scope) }) {
-                    Text("Отменить")
+                    Text(stringResource(R.string.settings_update_cancel))
                 }
             }
         }
         is UpdateDownloadState.Failed -> {
             Button(onClick = { downloadCoordinator.retryDownload(scope) }) {
-                Text("Повторить")
+                Text(stringResource(R.string.settings_update_retry))
             }
         }
         is UpdateDownloadState.Expired -> {
             Button(onClick = { scope.launch { checkCoordinator.checkForUpdate(BuildConfig.VERSION_CODE) } }) {
-                Text("Проверить обновления")
+                Text(stringResource(R.string.settings_check_updates))
             }
         }
         is UpdateDownloadState.Ready -> Unit
@@ -407,13 +419,13 @@ private fun UpdateDownloadSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(onClick = { downloadCoordinator.retryDownload(scope, freshManifest) }) {
-                    Text("Скачать снова")
+                    Text(stringResource(R.string.settings_download_again))
                 }
                 TextButton(onClick = {
                     downloadCoordinator.resetCancelled()
                     scope.launch { checkCoordinator.checkForUpdate(BuildConfig.VERSION_CODE) }
                 }) {
-                    Text("Проверить снова")
+                    Text(stringResource(R.string.settings_check_again))
                 }
             }
         }
@@ -434,45 +446,60 @@ private fun DownloadProgressIndicator(bytesDownloaded: Long, totalBytes: Long?) 
     }
 }
 
+@Composable
 private fun updateStatusText(state: UpdateCheckResult): String = when (state) {
-    UpdateCheckResult.Idle -> "Нажмите «Проверить обновления», чтобы узнать о новой версии"
-    UpdateCheckResult.Checking -> "Проверка обновлений…"
+    UpdateCheckResult.Idle -> stringResource(R.string.settings_check_idle)
+    UpdateCheckResult.Checking -> stringResource(R.string.settings_check_checking)
     is UpdateCheckResult.UpdateAvailable -> {
         val sizeMb = state.apkSizeBytes / (1024.0 * 1024.0)
-        "Доступна версия ${state.versionName} (${"%.1f".format(java.util.Locale.US, sizeMb)} МБ)"
+        stringResource(R.string.settings_check_available, state.versionName, sizeMb)
     }
-    UpdateCheckResult.UpToDate -> "У вас установлена последняя версия"
-    UpdateCheckResult.ReleaseNotReady -> "Новый выпуск ещё готовится, попробуйте позже"
+    UpdateCheckResult.UpToDate -> stringResource(R.string.settings_check_up_to_date)
+    UpdateCheckResult.ReleaseNotReady -> stringResource(R.string.settings_check_not_ready)
     is UpdateCheckResult.Failed -> state.error.getUserMessage()
 }
 
+@Composable
 private fun updateDownloadStatusText(state: UpdateDownloadState): String = when (state) {
     UpdateDownloadState.Idle -> ""
-    UpdateDownloadState.Requesting -> "Запуск загрузки…"
-    is UpdateDownloadState.Downloading -> downloadProgressText(state.progress.bytesDownloaded, state.progress.totalBytes)
-    UpdateDownloadState.WaitingForNetwork -> "Ожидание сети…"
-    UpdateDownloadState.Verifying -> "Проверка загруженного файла…"
-    is UpdateDownloadState.Ready -> "Обновление ${state.manifest.versionName} готово к установке"
-    UpdateDownloadState.Cancelled -> "Загрузка отменена"
-    is UpdateDownloadState.Expired -> "Срок хранения загруженного обновления истёк"
+    UpdateDownloadState.Requesting -> stringResource(R.string.settings_download_requesting)
+    is UpdateDownloadState.Downloading -> downloadProgressText(
+        state.progress.bytesDownloaded,
+        state.progress.totalBytes
+    )
+    UpdateDownloadState.WaitingForNetwork -> stringResource(R.string.settings_download_waiting_network)
+    UpdateDownloadState.Verifying -> stringResource(R.string.settings_download_verifying)
+    is UpdateDownloadState.Ready -> stringResource(R.string.settings_install_ready, state.manifest.versionName)
+    UpdateDownloadState.Cancelled -> stringResource(R.string.settings_download_cancelled)
+    is UpdateDownloadState.Expired -> stringResource(R.string.settings_download_expired)
     is UpdateDownloadState.Failed -> state.error.getUserMessage()
 }
 
+@Composable
 private fun downloadProgressText(bytesDownloaded: Long, totalBytes: Long?): String {
     val downloadedMb = bytesDownloaded / (1024.0 * 1024.0)
     return if (totalBytes != null) {
         val totalMb = totalBytes / (1024.0 * 1024.0)
         val percent = (bytesDownloaded * 100L / totalBytes).coerceIn(0, 100)
-        "Загрузка… $percent% (${"%.1f".format(java.util.Locale.US, downloadedMb)} из ${"%.1f".format(java.util.Locale.US, totalMb)} МБ)"
+        stringResource(
+            R.string.settings_download_progress_total,
+            percent,
+            downloadedMb,
+            totalMb
+        )
     } else {
-        "Загрузка… ${"%.1f".format(java.util.Locale.US, downloadedMb)} МБ"
+        stringResource(R.string.settings_download_progress, downloadedMb)
     }
 }
 
 @Composable
 private fun AppVersionFooter() {
     Text(
-        text = "Версия ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+        text = stringResource(
+            R.string.settings_version_footer,
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE
+        ),
         modifier = Modifier.fillMaxWidth(),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -490,15 +517,15 @@ private fun PrivacySection(
     onClearCacheOnLogoutChange: (Boolean) -> Unit,
 ) {
     Text(
-        text = "Конфиденциальность",
+        text = stringResource(R.string.settings_privacy),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
             PrivacyToggleRow(
-                title = "Блокировать удалённый контент",
-                subtitle = "Не загружать внешние изображения и трекеры в письмах",
+                title = stringResource(R.string.settings_block_remote_title),
+                subtitle = stringResource(R.string.settings_block_remote_subtitle),
                 checked = blockRemoteContent,
                 onCheckedChange = onBlockRemoteContentChange
             )
@@ -509,8 +536,8 @@ private fun PrivacySection(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             PrivacyToggleRow(
-                title = "Очищать кэш при выходе",
-                subtitle = "Удалять локально сохранённые письма и очередь отправки после выхода из аккаунта",
+                title = stringResource(R.string.settings_clear_cache_title),
+                subtitle = stringResource(R.string.settings_clear_cache_subtitle),
                 checked = clearCacheOnLogout,
                 onCheckedChange = onClearCacheOnLogoutChange
             )
@@ -534,12 +561,12 @@ private fun NotificationPrivacyPickerRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "Уведомления о письмах",
+                text = stringResource(R.string.settings_notifications_title),
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = selected.description(),
+                text = selected.descriptionText(),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -549,7 +576,7 @@ private fun NotificationPrivacyPickerRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = selected.label(),
+                text = selected.labelText(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -562,7 +589,7 @@ private fun NotificationPrivacyPickerRow(
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             NotificationPrivacyMode.entries.forEach { mode ->
                 DropdownMenuItem(
-                    text = { Text(mode.label()) },
+                    text = { Text(mode.labelText()) },
                     onClick = {
                         onChange(mode)
                         expanded = false
@@ -607,7 +634,7 @@ private fun SecuritySection(
     onPinSetupClick: () -> Unit
 ) {
     Text(
-        text = "Безопасность",
+        text = stringResource(R.string.settings_security),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
@@ -634,12 +661,12 @@ private fun SecuritySection(
                 )
                 Column {
                     Text(
-                        text = "Настроить вход по PIN-коду",
+                        text = stringResource(R.string.settings_pin_setup_title),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "PIN-код и биометрия",
+                        text = stringResource(R.string.settings_pin_setup_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -662,20 +689,20 @@ private fun GesturesSection(
     onSwipeLeftChange: (SwipeAction) -> Unit,
 ) {
     Text(
-        text = "Жесты",
+        text = stringResource(R.string.settings_gestures),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(vertical = 4.dp)) {
             SwipeActionPickerRow(
-                label = "Свайп вправо →",
+                label = stringResource(R.string.settings_swipe_right),
                 selected = swipeRightAction,
                 onChange = onSwipeRightChange,
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             SwipeActionPickerRow(
-                label = "← Свайп влево",
+                label = stringResource(R.string.settings_swipe_left),
                 selected = swipeLeftAction,
                 onChange = onSwipeLeftChange,
             )
@@ -704,7 +731,7 @@ private fun SwipeActionPickerRow(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = selected.label(),
+                text = selected.labelText(),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -717,7 +744,7 @@ private fun SwipeActionPickerRow(
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             SwipeAction.entries.forEach { action ->
                 DropdownMenuItem(
-                    text = { Text(action.label()) },
+                    text = { Text(action.labelText()) },
                     onClick = {
                         onChange(action)
                         expanded = false
@@ -738,15 +765,15 @@ private fun SignatureSection(
     onSave: () -> Unit
 ) {
     Text(
-        text = "Подпись",
+        text = stringResource(R.string.settings_signature),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
     OutlinedTextField(
         value = signature,
         onValueChange = onSignatureChange,
-        label = { Text("Текст подписи") },
-        placeholder = { Text("С уважением, ...") },
+        label = { Text(stringResource(R.string.settings_signature_label)) },
+        placeholder = { Text(stringResource(R.string.settings_signature_placeholder)) },
         modifier = Modifier
             .fillMaxWidth()
             .height(160.dp),
@@ -754,6 +781,30 @@ private fun SignatureSection(
     )
     Spacer(modifier = Modifier.height(4.dp))
     androidx.compose.material3.Button(onClick = onSave) {
-        Text("Сохранить")
+        Text(stringResource(R.string.common_save))
     }
+}
+
+@Composable
+private fun NotificationPrivacyMode.labelText(): String = when (this) {
+    NotificationPrivacyMode.SHOW_DETAILS -> stringResource(R.string.settings_privacy_show_details)
+    NotificationPrivacyMode.PRIVATE_CONTENT -> stringResource(R.string.settings_privacy_private_content)
+    NotificationPrivacyMode.HIDE_ON_LOCK_SCREEN -> stringResource(R.string.settings_privacy_hide_on_lock_screen)
+    NotificationPrivacyMode.DISABLED -> stringResource(R.string.settings_privacy_disabled)
+}
+
+@Composable
+private fun NotificationPrivacyMode.descriptionText(): String = when (this) {
+    NotificationPrivacyMode.SHOW_DETAILS -> stringResource(R.string.settings_privacy_show_details_desc)
+    NotificationPrivacyMode.PRIVATE_CONTENT -> stringResource(R.string.settings_privacy_private_content_desc)
+    NotificationPrivacyMode.HIDE_ON_LOCK_SCREEN -> stringResource(R.string.settings_privacy_hide_on_lock_screen_desc)
+    NotificationPrivacyMode.DISABLED -> stringResource(R.string.settings_privacy_disabled_desc)
+}
+
+@Composable
+private fun SwipeAction.labelText(): String = when (this) {
+    SwipeAction.ARCHIVE -> stringResource(R.string.settings_swipe_archive)
+    SwipeAction.DELETE -> stringResource(R.string.settings_swipe_delete)
+    SwipeAction.MARK_READ -> stringResource(R.string.settings_swipe_mark_read)
+    SwipeAction.NONE -> stringResource(R.string.settings_swipe_none)
 }

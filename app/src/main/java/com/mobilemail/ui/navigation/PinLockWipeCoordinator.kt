@@ -12,7 +12,8 @@ data class PinLockWipeResult(
  * Координирует выход и полный локальный вайп с экрана PIN-блокировки.
  *
  * Гарантирует, что локальная очистка и удаление PIN завершаются до разблокировки
- * состояния и перехода на экран входа, а сетевой этап запускается только после них.
+ * состояния, а сетевой этап запускается только после них. Переход на экран входа
+ * выполняет общий эффект навигации после завершения локальной очистки.
  */
 class PinLockWipeCoordinator(
     private val logoutAllUseCase: LogoutAllUseCase = LogoutAllUseCase(),
@@ -21,7 +22,6 @@ class PinLockWipeCoordinator(
         forceFullWipe: Boolean,
         params: LogoutAllParams,
         onUnlocked: () -> Unit,
-        onNavigateToLogin: () -> Unit,
         onLogoutFailed: () -> Unit,
         launchPostWipeNetworkCleanup: () -> Unit,
     ): PinLockWipeResult {
@@ -37,7 +37,6 @@ class PinLockWipeCoordinator(
             return PinLockWipeResult(completed = false)
         }
         onUnlocked()
-        onNavigateToLogin()
         launchPostWipeNetworkCleanup()
         return PinLockWipeResult(completed = true, postWipeCleanupStarted = true)
     }

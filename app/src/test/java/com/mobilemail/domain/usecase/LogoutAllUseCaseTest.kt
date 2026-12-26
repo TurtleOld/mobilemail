@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.mobilemail.domain.usecase
 
 import com.mobilemail.data.preferences.NotificationPrivacyMode
@@ -9,6 +11,9 @@ import com.mobilemail.notifications.NtfyTopics
 import com.mobilemail.notifications.PushMessageTarget
 import com.mobilemail.notifications.PushNotificationDispatcher
 import com.mobilemail.notifications.PushPayload
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,6 +64,43 @@ class LogoutAllUseCaseTest {
             ),
             calls
         )
+    }
+
+    @Test
+    fun `invoke completes cleanup when caller is cancelled mid-flight`() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var clearedPin = false
+        var clearedDatabase = false
+
+        val job = launch {
+            useCase(LogoutAllParams(
+                accountIds = emptyList(),
+                unsubscribeTopic = {},
+                revokeAllTokens = {},
+                clearAllSessions = {},
+                clearAllTokens = {
+                    started.complete(Unit)
+                    release.await()
+                },
+                clearJmapCaches = {},
+                clearDatabase = {
+                    clearedDatabase = true
+                },
+                shouldClearLocalCache = { true },
+                clearPin = {
+                    clearedPin = true
+                    true
+                },
+            ))
+        }
+        started.await()
+        job.cancel()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(clearedPin)
+        assertTrue(clearedDatabase)
     }
 
     @Test

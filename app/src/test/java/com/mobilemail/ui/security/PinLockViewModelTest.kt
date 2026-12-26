@@ -162,7 +162,7 @@ class PinLockViewModelTest {
     }
 
     @Test
-    fun `coordinator clears local data and navigates to login before suspended failing revocation finishes`() = runTest {
+    fun `coordinator clears local data and unlocks before suspended failing revocation finishes`() = runTest {
         var monotonicNow = 0L
         val pinManager = PinManager(
             secureStore = InMemorySecureKeyValueStore(),
@@ -178,7 +178,6 @@ class PinLockViewModelTest {
 
         val revocationGate = CompletableDeferred<Unit>()
         var revocationFailed = false
-        var navigatedRoute: String? = null
         val events = mutableListOf<String>()
         val result = PinLockWipeCoordinator(LogoutAllUseCase()).execute(
             forceFullWipe = viewModel.uiState.value.isMaxAttemptsExceeded,
@@ -186,10 +185,6 @@ class PinLockViewModelTest {
             onUnlocked = {
                 events += "onUnlocked"
                 PinLockState.update(false)
-            },
-            onNavigateToLogin = {
-                events += "navigateLogin"
-                navigatedRoute = AppRoutes.Login
             },
             onLogoutFailed = { viewModel.onLogoutResetFailed() },
             launchPostWipeNetworkCleanup = {
@@ -203,15 +198,21 @@ class PinLockViewModelTest {
 
         assertTrue(result.completed && result.postWipeCleanupStarted)
         assertEquals(PinConfigState.Disabled, pinManager.readConfigState())
-        assertEquals(AppRoutes.Login, navigatedRoute)
         assertFalse(PinLockState.isLocked.value)
         assertFalse(revocationFailed)
-        assertFalse(PinLockPolicy.shouldRedirectToPinLock(true, PinLockState.isLocked.value, navigatedRoute, AppRoutes.PinLock))
+        assertFalse(
+            PinLockPolicy.shouldRedirectToPinLock(
+                true,
+                PinLockState.isLocked.value,
+                AppRoutes.MessagesPattern,
+                AppRoutes.PinLock,
+            )
+        )
         assertEquals(
             listOf(
                 "beforeLocalWipe", "clearSessions", "clearTokens", "clearDrafts", "clearCaches",
                 "clearIncoming", "clearPush", "clearDatabase", "clearPin",
-                "onUnlocked", "navigateLogin", "launchPostWipeNetwork",
+                "onUnlocked", "launchPostWipeNetwork",
             ),
             events
         )

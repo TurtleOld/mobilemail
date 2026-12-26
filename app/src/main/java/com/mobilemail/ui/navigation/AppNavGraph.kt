@@ -1,6 +1,7 @@
 package com.mobilemail.ui.navigation
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +71,7 @@ import com.mobilemail.ui.messages.MessagesScreen
 import com.mobilemail.ui.messages.MessagesViewModel
 import com.mobilemail.ui.messages.MessagesViewModelFactory
 import com.mobilemail.ui.newmessage.ComposePrefillStore
+import com.mobilemail.ui.newmessage.composePrefillText
 import com.mobilemail.ui.newmessage.ComposeViewModel
 import com.mobilemail.ui.newmessage.ComposeViewModelFactory
 import com.mobilemail.ui.newmessage.NewMessageScreen
@@ -171,7 +173,7 @@ fun AppNavGraph(
                 },
                 onLogout = { forceFullWipe ->
                     if (!viewModel.onWipeStarted()) return@PinLockScreen
-                    activityScope.launch {
+                    LogoutCleanupScope.launchCleanup {
                         try {
                             val savedSession = readOrDefault(null) {
                                 preferencesManager.getSavedSession()
@@ -243,16 +245,14 @@ fun AppNavGraph(
                                     },
                                     shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled,
                                 ),
-                                onUnlocked = onPinUnlocked,
-                                onNavigateToLogin = {
-                                    navController.navigate(AppRoutes.Login) {
-                                        popUpTo(0) { inclusive = true }
-                                    }
+                                onUnlocked = {
+                                    PinLockState.update(false)
+                                    onPinUnlocked()
                                 },
                                 onLogoutFailed = viewModel::onLogoutResetFailed,
                                 launchPostWipeNetworkCleanup = {
                                     launchPostWipeNetworkCleanup(
-                                        scope = activityScope,
+                                        scope = LogoutCleanupScope.scope,
                                         accountIds = accountIds,
                                         unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                                         revocationSnapshots = revocationSnapshots,
@@ -270,9 +270,12 @@ fun AppNavGraph(
         }
 
         composable(AppRoutes.Login) {
+            val isLogoutCleaning by LogoutCleanupScope.isCleaning.collectAsStateWithLifecycle()
             var isCheckingSession by remember { mutableStateOf(true) }
 
-            LaunchedEffect(Unit) {
+            LaunchedEffect(isLogoutCleaning) {
+                if (isLogoutCleaning) return@LaunchedEffect
+                isCheckingSession = true
                 val activeSession = preferencesManager.getSavedSession()
                 val validSession = resolveValidSessionUseCase(activeSession) { session ->
                     tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
@@ -292,7 +295,7 @@ fun AppNavGraph(
                 }
             }
 
-            if (isCheckingSession) {
+            if (isLogoutCleaning || isCheckingSession) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator()
                 }
@@ -477,13 +480,34 @@ fun AppNavGraph(
                                 }
                             },
                             onReply = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.REPLY
+                                ))
                             },
                             onReplyAll = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY_ALL))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.REPLY_ALL
+                                ))
                             },
                             onForward = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.FORWARD))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.FORWARD
+                                ))
                             },
                             onMessageDeleted = bridgeCoordinator::onMessageDeleted,
                             onMessageMoved = bridgeCoordinator::onMessageMoved,
@@ -515,7 +539,7 @@ fun AppNavGraph(
                 swipeRightAction = swipeRightAction,
                 swipeLeftAction = swipeLeftAction,
                 onLogout = {
-                    activityScope.launch {
+                    LogoutCleanupScope.launchCleanup {
                         WipeEpoch.advance()
                         val loggedOut = logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
@@ -583,10 +607,7 @@ fun AppNavGraph(
                                     "Не удалось сбросить PIN. Попробуйте выйти из аккаунта ещё раз."
                                 )
                             )
-                            return@launch
-                        }
-                        navController.navigate(AppRoutes.Login) {
-                            popUpTo(0) { inclusive = true }
+                            return@launchCleanup
                         }
                     }
                 }
@@ -791,13 +812,40 @@ fun AppNavGraph(
                     navController.popBackStack()
                 },
                 onReply = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.REPLY
+                        )
+                    )
                 },
                 onReplyAll = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY_ALL))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.REPLY_ALL
+                        )
+                    )
                 },
                 onForward = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.FORWARD))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.FORWARD
+                        )
+                    )
                 },
                 onMessageDeleted = bridgeCoordinator::onMessageDeleted,
                 onMessageMoved = bridgeCoordinator::onMessageMoved,
@@ -944,12 +992,18 @@ private suspend fun revokeTokensBestEffort(
 }
 
 private fun replyDraftRoute(
+    context: Context,
     server: String,
     email: String,
     accountId: String,
     message: MessageDetail,
     action: ReplyAction,
 ): String {
-    val token = ComposePrefillStore.createReplyDraft(message, email, action)
+    val token = ComposePrefillStore.createReplyDraft(
+        message = message,
+        currentUserEmail = email,
+        action = action,
+        text = composePrefillText(context)
+    )
     return AppRoutes.compose(server, email, accountId, token)
 }

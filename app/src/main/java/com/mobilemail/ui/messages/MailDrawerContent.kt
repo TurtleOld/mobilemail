@@ -25,7 +25,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.mobilemail.R
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
@@ -93,15 +95,15 @@ fun MailDrawerContent(
 
         // Действия
         Spacer(Modifier.padding(4.dp))
-        DrawerActionItem("Написать письмо", Icons.Default.Edit, onClick = onCompose)
-        DrawerActionItem("Очередь синхронизации", Icons.Default.Refresh, onClick = onOutbox)
-        DrawerActionItem("Настройки", Icons.Default.Settings, onClick = onSettings)
+        DrawerActionItem(stringResource(R.string.drawer_compose), Icons.Default.Edit, onClick = onCompose)
+        DrawerActionItem(stringResource(R.string.drawer_outbox), Icons.Default.Refresh, onClick = onOutbox)
+        DrawerActionItem(stringResource(R.string.drawer_settings), Icons.Default.Settings, onClick = onSettings)
 
         HorizontalDivider(
             modifier = Modifier.padding(16.dp),
             color = cs.outlineVariant,
         )
-        DrawerSectionLabel("Папки")
+        DrawerSectionLabel(stringResource(R.string.drawer_folders))
 
         val locale = LocalConfiguration.current.locales[0]
         val primaryFolders = primaryFolderOrder.mapNotNull { role ->

@@ -16,12 +16,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import java.util.Locale
+import com.mobilemail.R
 
 @Composable
 fun UpdateOfferBanner(
@@ -32,8 +33,8 @@ fun UpdateOfferBanner(
     modifier: Modifier = Modifier
 ) {
     val sizeMb = apkSizeBytes / (1024.0 * 1024.0)
-    val sizeText = "%.1f МБ".format(Locale.US, sizeMb)
-    val description = "Доступно обновление MobileMail до версии $versionName, размер $sizeText"
+    val sizeText = stringResource(R.string.update_offer_size_mb, sizeMb)
+    val description = stringResource(R.string.update_offer_description, versionName, sizeText)
 
     Row(
         modifier = modifier
@@ -60,7 +61,7 @@ fun UpdateOfferBanner(
             )
             Column {
                 Text(
-                    text = "Доступна версия $versionName",
+                    text = stringResource(R.string.update_offer_available_version, versionName),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -73,10 +74,10 @@ fun UpdateOfferBanner(
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onLaterClick) {
-                Text("Позже")
+                Text(stringResource(R.string.common_later))
             }
             TextButton(onClick = onUpdateClick) {
-                Text("Обновить")
+                Text(stringResource(R.string.common_update))
             }
         }
     }

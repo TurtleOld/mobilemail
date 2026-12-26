@@ -3,6 +3,7 @@ package com.mobilemail.ui.outbox
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobilemail.R
 import com.mobilemail.data.local.database.DatabaseOpenException
 import com.mobilemail.data.local.entity.PendingOperationEntity
 import com.mobilemail.data.sync.OfflineQueueManager
@@ -12,6 +13,7 @@ import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.ui.common.SnackbarDuration
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,7 +36,15 @@ data class OutboxUiState(
 class OutboxViewModel(
     application: Application,
     private val server: String,
-    private val email: String
+    private val email: String,
+    private val observeOperations: (
+        Application,
+        String,
+        String
+    ) -> Flow<List<PendingOperationEntity>> = OfflineQueueManager::observeForAccount,
+    private val stringProvider: (Int, Any?) -> String = { resId, arg ->
+        if (arg == null) application.getString(resId) else application.getString(resId, arg)
+    }
 ) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(OutboxUiState())
     val uiState: StateFlow<OutboxUiState> = _uiState.asStateFlow()
@@ -45,12 +55,14 @@ class OutboxViewModel(
     init {
         viewModelScope.launch {
             try {
-                OfflineQueueManager.observeForAccount(getApplication(), server, email).collect { accountOperations ->
+                observeOperations(getApplication(), server, email).collect { accountOperations ->
                     val stats = OfflineQueueManager.statsFor(accountOperations)
                     _uiState.value = _uiState.value.copy(operations = accountOperations, stats = stats)
                 }
             } catch (_: DatabaseOpenException) {
-                _uiState.value = _uiState.value.copy(queueUnavailableMessage = QUEUE_UNAVAILABLE_MESSAGE)
+                _uiState.value = _uiState.value.copy(
+                    queueUnavailableMessage = string(R.string.outbox_unavailable_message)
+                )
             }
         }
     }
@@ -70,10 +82,19 @@ class OutboxViewModel(
                 stats = stats,
                 notification = NotificationState.Snackbar(
                     message = when {
-                        processedCount > 0 -> "Синхронизировано операций: $processedCount"
-                        attentionCount > 0 -> "Есть операции, требующие внимания: $attentionCount"
-                        pendingCount > 0 -> "Ожидают синхронизации: $pendingCount"
-                        else -> "Очередь пуста"
+                        processedCount > 0 -> string(
+                            R.string.outbox_snackbar_synced,
+                            processedCount
+                        )
+                        attentionCount > 0 -> string(
+                            R.string.outbox_snackbar_attention,
+                            attentionCount
+                        )
+                        pendingCount > 0 -> string(
+                            R.string.outbox_snackbar_pending,
+                            pendingCount
+                        )
+                        else -> string(R.string.outbox_snackbar_empty)
                     },
                     duration = SnackbarDuration.Short
                 )
@@ -87,7 +108,7 @@ class OutboxViewModel(
             OfflineQueueManager.retryOne(getApplication(), id)
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
-                    message = "Операция поставлена на повтор",
+                    message = string(R.string.outbox_retry_operation_queued),
                     duration = SnackbarDuration.Short
                 )
             )
@@ -100,7 +121,7 @@ class OutboxViewModel(
             OfflineQueueManager.retryAllFailed(getApplication(), server, email)
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
-                    message = "Все неуспешные операции поставлены на повтор",
+                    message = string(R.string.outbox_retry_all_queued),
                     duration = SnackbarDuration.Short
                 )
             )
@@ -113,7 +134,7 @@ class OutboxViewModel(
             OfflineQueueManager.clearFailed(getApplication(), server, email)
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
-                    message = "Неуспешные операции очищены",
+                    message = string(R.string.outbox_failed_cleared),
                     duration = SnackbarDuration.Short
                 )
             )
@@ -135,9 +156,6 @@ class OutboxViewModel(
         _uiState.value = _uiState.value.copy(notification = NotificationState.None)
     }
 
-    private companion object {
-        const val QUEUE_UNAVAILABLE_MESSAGE =
-            "Не удалось открыть базу данных. Очередь неотправленных писем сохранена. " +
-                "Восстановите доступ к ключу шифрования и повторите попытку."
-    }
+    private fun string(resId: Int, arg: Any? = null): String =
+        stringProvider(resId, arg)
 }

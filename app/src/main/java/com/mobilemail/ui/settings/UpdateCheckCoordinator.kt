@@ -1,5 +1,7 @@
 package com.mobilemail.ui.settings
 
+import com.mobilemail.domain.common.fold
+import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.domain.model.UpdateCheckResult
 import com.mobilemail.domain.port.UpdateCheckPort
@@ -67,10 +69,10 @@ class UpdateCheckCoordinator(
         if (!checkMutex.tryLock()) return false
         try {
             _state.value = UpdateCheckResult.Checking
-            val result = runCatching { port.checkForUpdate(currentVersionCode) }
+            val result = runCatchingSuspend { port.checkForUpdate(currentVersionCode) }
                 .fold(
                     onSuccess = { it },
-                    onFailure = { UpdateCheckResult.Failed(ErrorMapper.mapException(it)) }
+                    onError = { UpdateCheckResult.Failed(ErrorMapper.mapException(it)) }
                 )
             if (silent && result is UpdateCheckResult.Failed) {
                 _state.value = UpdateCheckResult.Idle

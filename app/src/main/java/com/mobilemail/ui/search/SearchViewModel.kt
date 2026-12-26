@@ -2,12 +2,14 @@ package com.mobilemail.ui.search
 
 import android.app.Application
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mobilemail.R
 import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.domain.model.Folder
 import com.mobilemail.domain.model.FolderRole
@@ -38,18 +40,18 @@ import kotlinx.coroutines.launch
 internal const val SEARCH_SENDER_DEBOUNCE_MILLIS = 400L
 
 enum class SearchSmartFilter(
-    val label: String,
+    @StringRes val labelRes: Int,
     val dateRange: DateRange = DateRange.ANY,
     val unreadOnly: Boolean = false,
     val hasAttachments: Boolean = false,
     val starredOnly: Boolean = false,
     val importantOnly: Boolean = false
 ) {
-    RECENT("7 дней", dateRange = DateRange.LAST_7_DAYS),
-    UNREAD("Непрочитанные", unreadOnly = true),
-    ATTACHMENTS("Вложения", hasAttachments = true),
-    STARRED("Избранное", starredOnly = true),
-    IMPORTANT("Важные", importantOnly = true)
+    RECENT(R.string.search_filter_recent, dateRange = DateRange.LAST_7_DAYS),
+    UNREAD(R.string.search_filter_unread, unreadOnly = true),
+    ATTACHMENTS(R.string.search_filter_attachments, hasAttachments = true),
+    STARRED(R.string.search_filter_starred, starredOnly = true),
+    IMPORTANT(R.string.search_filter_important, importantOnly = true)
 }
 
 data class SearchUiState(

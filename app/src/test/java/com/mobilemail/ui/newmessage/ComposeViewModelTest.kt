@@ -53,6 +53,16 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ComposeViewModelTest : ComposeViewModelTestBase() {
+    private val testPrefillText = ComposePrefillText(
+        replyPrefix = "Re:",
+        forwardPrefix = "Fwd:",
+        forwardedHeader = "---------- Пересланное сообщение ----------",
+        fromLabel = "От:",
+        dateLabel = "Дата:",
+        subjectLabel = "Тема:",
+        toLabel = "Кому:",
+        quotedHeaderFormat = "%1\$s %2\$s пишет:"
+    )
 
     @Test
     fun `attachment added then removed is sent to repository on flush`() = runTest {
@@ -239,9 +249,19 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
             val storeFile = File(tempDir, "process-death-${action.name.lowercase()}.json")
             val message = message("message-${action.name.lowercase()}")
             val draftKey = ComposePrefillStore.draftKey(action, message.id)
-            val token = ComposePrefillStore.createReplyDraft(message, EMAIL, action)
+            val token = ComposePrefillStore.createReplyDraft(message, EMAIL, action, testPrefillText)
             assertEquals(draftKey, token)
             val prefill = ComposePrefillStore.consume(token)!!
+            if (action == ReplyAction.FORWARD) {
+                assertTrue(prefill.subject.startsWith(testPrefillText.forwardPrefix))
+                assertTrue(prefill.body.contains(testPrefillText.forwardedHeader))
+                assertTrue(prefill.body.contains("${testPrefillText.fromLabel} "))
+                assertTrue(prefill.body.contains("${testPrefillText.subjectLabel} "))
+                assertTrue(prefill.body.contains("${testPrefillText.toLabel} "))
+            } else {
+                assertTrue(prefill.subject.startsWith(testPrefillText.replyPrefix))
+                assertTrue(prefill.body.contains("пишет:"))
+            }
             val offlineRepository = RecordingRepository().apply { saveFailure = IOException("нет сети") }
             val first = createViewModel(
                 offlineRepository,
@@ -255,7 +275,7 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
 
             // Холодный запуск: набор prefill в памяти потерян, но повторное нажатие
             // «Ответить»/«Переслать» даёт тот же детерминированный ключ.
-            val reopenedToken = ComposePrefillStore.createReplyDraft(message, EMAIL, action)
+            val reopenedToken = ComposePrefillStore.createReplyDraft(message, EMAIL, action, testPrefillText)
             assertEquals(draftKey, reopenedToken)
             val freshPrefill = ComposePrefillStore.consume(reopenedToken)!!
             val restartedRepository = RecordingRepository().apply { saveFailure = IOException("нет сети") }

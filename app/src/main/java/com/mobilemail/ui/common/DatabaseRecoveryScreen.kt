@@ -17,8 +17,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.mobilemail.R
 import com.mobilemail.data.local.database.DatabaseOpenException
 
 /**
@@ -49,30 +51,25 @@ fun DatabaseRecoveryScreen(
         )
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "База данных недоступна",
+            text = stringResource(R.string.database_recovery_title),
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = recoveryMessage(error),
+            text = stringResource(
+                if (error is DatabaseOpenException && error.isWrongPassphrase) {
+                    R.string.database_recovery_wrong_key
+                } else {
+                    R.string.database_recovery_generic
+                }
+            ),
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(24.dp))
         Button(onClick = onRetry) {
-            Text("Повторить")
+            Text(stringResource(R.string.common_retry))
         }
-    }
-}
-
-private fun recoveryMessage(error: Throwable): String {
-    return if (error is DatabaseOpenException && error.isWrongPassphrase) {
-        "Не удалось открыть зашифрованную базу данных: ключ шифрования не подходит. " +
-            "Сообщения и очередь неотправленных писем сохранены. " +
-            "Восстановите доступ к исходному ключу и повторите попытку."
-    } else {
-        "Не удалось открыть базу данных. Сообщения и очередь неотправленных писем сохранены. " +
-            "Проверьте доступ к ключу шифрования и повторите попытку."
     }
 }
