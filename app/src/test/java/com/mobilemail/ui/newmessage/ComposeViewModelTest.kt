@@ -690,9 +690,16 @@ private class BlockingSaveDraftStore(
     private val saveEntered: CountDownLatch,
     private val allowSave: CountDownLatch
 ) : ComposeDraftStore by delegate {
+    private val delegateLock = Any()
+
+    // Файловое хранилище ниже не потокобезопасно, а очистка читает пути параллельно
+    // с повторным сохранением черновика после загрузки вложения.
     override fun save(accountKey: String, draftKey: String, draft: StoredComposeDraft) {
         saveEntered.countDown()
         check(allowSave.await(5, TimeUnit.SECONDS)) { "draft save gate timed out" }
-        delegate.save(accountKey, draftKey, draft)
+        synchronized(delegateLock) { delegate.save(accountKey, draftKey, draft) }
     }
+
+    override fun attachmentPaths(): Set<String> =
+        synchronized(delegateLock) { delegate.attachmentPaths() }
 }
