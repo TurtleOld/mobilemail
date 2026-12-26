@@ -96,8 +96,15 @@ internal open class FakeJmapApiStub : JmapApi {
         filter: Map<String, Any>?,
         searchText: String?,
         properties: List<String>?
-    ): Pair<com.mobilemail.data.model.EmailQueryResult, List<JmapEmail>> =
-        com.mobilemail.data.model.EmailQueryResult(emptyList(), position) to emptyList()
+    ): Pair<com.mobilemail.data.model.EmailQueryResult, List<JmapEmail>> {
+        val queryResult = queryEmails(mailboxId, accountId, position, limit, filter, searchText)
+        val emails = if (queryResult.ids.isEmpty()) {
+            emptyList()
+        } else {
+            getEmails(queryResult.ids, accountId, properties)
+        }
+        return queryResult to emails
+    }
 
     override suspend fun updateEmailKeywords(
         emailId: String,

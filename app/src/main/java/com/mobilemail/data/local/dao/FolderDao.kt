@@ -17,6 +17,9 @@ interface FolderDao {
 
     @Query("UPDATE folders SET queryState = :queryState, syncedAt = :syncedAt WHERE id = :folderId AND localAccountId = :localAccountId")
     suspend fun updateFolderSyncState(folderId: String, localAccountId: String, queryState: String?, syncedAt: Long)
+
+    @Query("UPDATE folders SET queryState = NULL, syncedAt = 0 WHERE localAccountId = :localAccountId")
+    suspend fun resetFolderSyncStates(localAccountId: String)
     
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFolder(folder: FolderEntity)
@@ -29,7 +32,10 @@ interface FolderDao {
     
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)
-    
+
+    @Query("DELETE FROM folders WHERE localAccountId = :localAccountId AND id IN (:folderIds)")
+    suspend fun deleteFoldersByIds(folderIds: List<String>, localAccountId: String)
+
     @Query("DELETE FROM folders WHERE localAccountId = :localAccountId")
     suspend fun deleteFoldersByAccount(localAccountId: String)
 }

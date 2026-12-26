@@ -5,6 +5,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import androidx.room.withTransaction
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mobilemail.data.jmap.MailClientFactory
@@ -145,7 +146,12 @@ class MessagesViewModel(
                         messageDao = database?.messageDao(),
                         folderDao = database?.folderDao(),
                         pendingOperationDao = database?.pendingOperationDao(),
-                        localAccountId = LocalAccountIdentity.of(server, email)
+                        localAccountId = LocalAccountIdentity.of(server, email),
+                        syncStateDao = database?.syncStateDao(),
+                        runInTransaction = { block ->
+                            val db = database
+                            if (db != null) db.withTransaction(block) else block()
+                        }
                     )
                     messageActionsRepository = MessageActionsRepository(
                         jmapClient = jmapClient,
@@ -262,8 +268,11 @@ class MessagesViewModel(
             hiddenMessageIds = emptySet(),
             readStatusOverrides = emptyMap()
         )
-        pagingRefreshTrigger.value += 1
-        refreshFoldersPreservingSelection()
+        viewModelScope.launch {
+            repository?.syncChanges()
+            refreshFoldersPreservingSelection()
+            pagingRefreshTrigger.value += 1
+        }
     }
 
     fun queueStar(messageId: String, isStarred: Boolean) {

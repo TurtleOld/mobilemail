@@ -136,7 +136,8 @@ class MessageDetailViewModel(
                         messageDao = db?.messageDao(),
                         folderDao = db?.folderDao(),
                         pendingOperationDao = db?.pendingOperationDao(),
-                        localAccountId = localAccountId
+                        localAccountId = localAccountId,
+                        syncStateDao = db?.syncStateDao()
                     )
                     messageActionsRepository = MessageActionsRepository(
                         jmapClient = jmapClient,

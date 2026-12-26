@@ -34,6 +34,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,6 +73,9 @@ class JmapOAuthClient(
         private const val HTTP_SERVER_ERROR = 500
         private const val HTTP_OK = 200
         private const val HTTP_NOT_FOUND = 404
+        private const val MAX_SAME_ORIGIN_REDIRECTS = 5
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+        private val SAFE_REDIRECT_METHODS = setOf("GET", "HEAD")
         private val AUTH_ERROR_STATUS_CODES = setOf(400, 401, 403)
         private const val CAPABILITY_CORE = "urn:ietf:params:jmap:core"
         private const val CAPABILITY_MAIL = "urn:ietf:params:jmap:mail"
@@ -461,14 +467,33 @@ class JmapOAuthClient(
         return session.apiUrl
     }
 
-    override suspend fun getMailboxes(accountId: String?): List<JmapMailbox> {
-        Log.d("JmapOAuthClient", "getMailboxes вызван для accountId: $accountId")
+    override suspend fun getMailboxes(accountId: String?): List<JmapMailbox> =
+        getMailboxesWithState(accountId).mailboxes
+
+    override suspend fun getMailboxesWithState(accountId: String?): JmapMailboxListResult =
+        fetchMailboxes(ids = null, accountId = accountId)
+
+    override suspend fun getMailboxesByIds(
+        ids: List<String>,
+        accountId: String?
+    ): JmapMailboxListResult = fetchMailboxes(ids = ids, accountId = accountId)
+
+    private suspend fun fetchMailboxes(
+        ids: List<String>?,
+        accountId: String?
+    ): JmapMailboxListResult {
+        Log.d("JmapOAuthClient", "getMailboxes вызван для accountId: $accountId, ids=${ids?.size}")
         val targetAccountId = resolveAccountId(accountId)
 
-        Log.d("JmapOAuthClient", "Запрос Mailbox/get для accountId: $targetAccountId")
+        val params = JSONObject().apply {
+            put("accountId", targetAccountId)
+            if (ids != null) {
+                put("ids", JSONArray().apply { ids.forEach { put(it) } })
+            }
+        }
         val methodCallArray = JSONArray().apply {
             put("Mailbox/get")
-            put(JSONObject().apply { put("accountId", targetAccountId) })
+            put(params)
             put("0")
         }
 
@@ -482,6 +507,7 @@ class JmapOAuthClient(
         val mailboxResponse = methodResponses.getJSONArray(0)
 
         val mailboxData = mailboxResponse.getJSONObject(1)
+        val state = mailboxData.optStringOrNull("state")
         val list = mailboxData.getJSONArray("list")
         val mailboxes = mutableListOf<JmapMailbox>()
 
@@ -500,7 +526,66 @@ class JmapOAuthClient(
             ))
         }
 
-        return mailboxes
+        return JmapMailboxListResult(mailboxes = mailboxes, state = state)
+    }
+
+    override suspend fun getMailboxChanges(
+        sinceState: String,
+        accountId: String?,
+        maxChanges: Int?
+    ): JmapChangesResult = fetchChanges("Mailbox/changes", sinceState, accountId, maxChanges)
+
+    override suspend fun getEmailChanges(
+        sinceState: String,
+        accountId: String?,
+        maxChanges: Int?
+    ): JmapChangesResult = fetchChanges("Email/changes", sinceState, accountId, maxChanges)
+
+    private suspend fun fetchChanges(
+        methodName: String,
+        sinceState: String,
+        accountId: String?,
+        maxChanges: Int?
+    ): JmapChangesResult {
+        val targetAccountId = resolveAccountId(accountId)
+        val params = JSONObject().apply {
+            put("accountId", targetAccountId)
+            put("sinceState", sinceState)
+            if (maxChanges != null) put("maxChanges", maxChanges)
+        }
+        val methodCall = JSONArray().apply {
+            put(methodName)
+            put(params)
+            put("c0")
+        }
+        val response = makeRequest(
+            url = getApiUrl(),
+            requestJson = buildJmapRequest(methodCall),
+            validateMethodErrors = false
+        )
+        val methodResponse = response.getJSONArray("methodResponses").getJSONArray(0)
+        val responseName = methodResponse.optString(0)
+        val payload = methodResponse.getJSONObject(1)
+        if (responseName == "error") {
+            val type = payload.optString("type")
+            if (type == "cannotCalculateChanges") {
+                return JmapChangesResult.CannotCalculateChanges
+            }
+            JmapResponseValidator.ensureNoMethodError(response)
+        }
+        return JmapChangesResult.Changes(
+            oldState = payload.optString("oldState", sinceState),
+            newState = payload.getString("newState"),
+            hasMoreChanges = payload.optBoolean("hasMoreChanges", false),
+            created = payload.optJSONArray("created").toStringList(),
+            updated = payload.optJSONArray("updated").toStringList(),
+            destroyed = payload.optJSONArray("destroyed").toStringList()
+        )
+    }
+
+    private fun JSONArray?.toStringList(): List<String> {
+        if (this == null) return emptyList()
+        return List(length()) { index -> getString(index) }
     }
 
     override suspend fun queryEmails(
@@ -576,20 +661,58 @@ class JmapOAuthClient(
         searchText: String?,
         properties: List<String>?
     ): Pair<EmailQueryResult, List<JmapEmail>> {
-        val targetAccountId = resolveAccountId(accountId)
+        val batch = queryAndGetEmailsWithState(
+            mailboxId = mailboxId,
+            accountId = accountId,
+            position = position,
+            limit = limit,
+            filter = filter,
+            searchText = searchText,
+            properties = properties
+        )
+        return batch.queryResult to batch.emails
+    }
 
-        val queryMethodCall = buildQueryMethodCall(targetAccountId, mailboxId, searchText, filter, position, limit, callId = "q0")
+    override suspend fun queryAndGetEmailsWithState(
+        mailboxId: String?,
+        accountId: String?,
+        position: Int,
+        limit: Int,
+        filter: Map<String, Any>?,
+        searchText: String?,
+        properties: List<String>?
+    ): JmapEmailBatchResult {
+        val session = getSession()
+        val targetAccountId = resolveAccountId(accountId)
+        val effectiveLimit = session.coreLimits?.maxObjectsInGet?.takeIf { it > 0 }
+            ?.let { limit.coerceAtMost(it) } ?: limit
+
+        val queryMethodCall = buildQueryMethodCall(
+            targetAccountId,
+            mailboxId,
+            searchText,
+            filter,
+            position,
+            effectiveLimit,
+            callId = "q0"
+        )
         val getMethodCall = buildGetMethodCall(targetAccountId, properties, backReferenceCallId = "q0")
 
         val methodResponses = makeRequest(getApiUrl(), buildJmapRequest(queryMethodCall, getMethodCall))
             .getJSONArray("methodResponses")
 
         val queryResult = parseQueryResponse(methodResponses.getJSONArray(0).getJSONObject(1))
+        val getResponseData = methodResponses.getJSONArray(1).getJSONObject(1)
+        val emailState = getResponseData.optStringOrNull("state")
         val emails = if (queryResult.ids.isEmpty()) emptyList() else {
-            parseEmailList(methodResponses.getJSONArray(1).getJSONObject(1).getJSONArray("list"))
+            parseEmailList(getResponseData.getJSONArray("list"))
         }
 
-        return queryResult to emails
+        return JmapEmailBatchResult(
+            queryResult = queryResult,
+            emails = emails,
+            emailState = emailState
+        )
     }
 
     private fun buildQueryMethodCall(
@@ -599,7 +722,8 @@ class JmapOAuthClient(
         filter: Map<String, Any>?,
         position: Int,
         limit: Int,
-        callId: String
+        callId: String,
+        calculateTotal: Boolean = true
     ): JSONArray {
         val filterJson = filter?.let { JSONObject(it) } ?: JSONObject().apply {
             if (mailboxId != null) put("inMailbox", mailboxId)
@@ -617,6 +741,7 @@ class JmapOAuthClient(
             put("sort", sortArray)
             put("position", position)
             put("limit", limit)
+            if (calculateTotal) put("calculateTotal", true)
         }
         return JSONArray().apply { put("Email/query"); put(params); put(callId) }
     }
@@ -1038,21 +1163,61 @@ class JmapOAuthClient(
         }
     }
 
+    private fun resolveSameOriginRedirect(currentRequest: Request, response: Response): HttpUrl? {
+        val canRedirect = response.code in REDIRECT_STATUS_CODES &&
+            currentRequest.method in SAFE_REDIRECT_METHODS
+        val location = if (canRedirect) {
+            response.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val targetUrl = location?.let { currentRequest.url.resolve(it) } ?: return null
+        if (!OAuthOriginValidator.isSameOriginHttps(targetUrl, trustedOrigin)) {
+            Log.w(
+                "JmapOAuthClient",
+                "Blocked redirect to untrusted origin: " +
+                    "${targetUrl.scheme}://${targetUrl.host}:${targetUrl.port}"
+            )
+            return null
+        }
+        return targetUrl
+    }
+
     private suspend fun <T> executeCancellable(
         request: Request,
         block: suspend (Response) -> T
     ): T = withContext(Dispatchers.IO) {
-        val call = client.newCall(request)
+        val activeCall = AtomicReference<Call?>(null)
         val cancellationWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 awaitCancellation()
             } finally {
-                call.cancel()
+                activeCall.get()?.cancel()
             }
         }
         try {
-            currentCoroutineContext().ensureActive()
-            call.execute().use { response -> block(response) }
+            var currentRequest = request
+            var hop = 0
+            var finalResponse: Response? = null
+            while (finalResponse == null) {
+                val call = client.newCall(currentRequest)
+                activeCall.set(call)
+                currentCoroutineContext().ensureActive()
+                val response = call.execute()
+                val redirectUrl = if (hop < MAX_SAME_ORIGIN_REDIRECTS) {
+                    resolveSameOriginRedirect(currentRequest, response)
+                } else {
+                    null
+                }
+                if (redirectUrl == null) {
+                    finalResponse = response
+                } else {
+                    response.close()
+                    hop++
+                    currentRequest = currentRequest.newBuilder().url(redirectUrl).build()
+                }
+            }
+            finalResponse.use { block(it) }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             throw e
