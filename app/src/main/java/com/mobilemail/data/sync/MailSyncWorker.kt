@@ -12,8 +12,12 @@ import com.mobilemail.data.jmap.OAuthTokenExpiredException
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.preferences.PushTransportMode
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.repository.MailRepository
+import com.mobilemail.notifications.NtfyClient
+import com.mobilemail.notifications.PushCredentialsStore
+import com.mobilemail.util.LogRedactor
 
 data class MailSyncSummary(
     val syncedCount: Int,
@@ -35,7 +39,33 @@ class MailSyncWorker(
         val database = AppDatabase.getInstance(application)
         val session = preferencesManager.getSavedSession()
             ?: return MailSyncSummary(syncedCount = 0, failedCount = 0, skippedCount = 0)
+        pollDirectNtfyIfEnabled(application, preferencesManager)
         return syncSession(application, database, session)
+    }
+
+    private suspend fun pollDirectNtfyIfEnabled(
+        application: Application,
+        preferencesManager: PreferencesManager
+    ) {
+        runCatching {
+            if (preferencesManager.getPushTransportMode() != PushTransportMode.NTFY_DIRECT) {
+                return
+            }
+            val ntfyServerUrl = preferencesManager.getNtfyServerUrl() ?: return
+            val topic = preferencesManager.getNtfyTopic() ?: return
+            val pushToken = PushCredentialsStore(application).getNtfyToken()
+            val ntfyClient = NtfyClient(application)
+            val events = ntfyClient.fetchDirectNtfyMessages(
+                ntfyServerUrl = ntfyServerUrl,
+                topic = topic,
+                pushToken = pushToken
+            )
+            events.lastOrNull()?.id?.takeIf { it.isNotBlank() }?.let { lastEventId ->
+                ntfyClient.acknowledgeDirect(topic, lastEventId)
+            }
+        }.onFailure { error ->
+            Log.w("MailSyncWorker", "Direct ntfy poll failed: ${LogRedactor.redact(error.message)}")
+        }
     }
 
     private suspend fun syncSession(
@@ -96,11 +126,15 @@ class MailSyncWorker(
             }
         }
 
-        fun schedulePeriodic(context: Context) {
+        fun schedulePeriodic(
+            context: Context,
+            intervalMinutes: Long = MailSyncWorkPolicy.PERIODIC_INTERVAL_MINUTES,
+            updateExisting: Boolean = false
+        ) {
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 MailSyncWorkPolicy.UNIQUE_PERIODIC,
-                MailSyncWorkPolicy.periodicExistingWorkPolicy(),
-                MailSyncWorkPolicy.buildPeriodicWorkRequest()
+                MailSyncWorkPolicy.periodicExistingWorkPolicy(updateExisting),
+                MailSyncWorkPolicy.buildPeriodicWorkRequest(intervalMinutes)
             )
         }
     }

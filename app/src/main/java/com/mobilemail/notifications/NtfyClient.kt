@@ -57,6 +57,9 @@ class NtfyClient private constructor(
     )
 
     suspend fun fetchPendingMessages(topic: String): List<NtfyEnvelope> = withContext(Dispatchers.IO) {
+        if (dependencies.baseUrl.isBlank()) {
+            return@withContext emptyList()
+        }
         val since = dependencies.cursorStore.get(topic) ?: INITIAL_SINCE
         val session = dependencies.resolveSession(topic)
         val pollUrl = buildUrl(topic, since)
@@ -78,7 +81,50 @@ class NtfyClient private constructor(
                 error("ntfy fetch failed: ${response.code}")
             }
 
-            val body = response.body?.string().orEmpty()
+            val body = response.body.string()
+            NtfyEnvelopeParser.parse(body)
+        }
+    }
+
+    /**
+     * Прямой опрос пользовательского ntfy-сервера с отдельным push-токеном
+     * (никогда не отправляет основной OAuth access token почтового сервера).
+     */
+    suspend fun fetchDirectNtfyMessages(
+        ntfyServerUrl: String,
+        topic: String,
+        pushToken: String?
+    ): List<NtfyEnvelope> = withContext(Dispatchers.IO) {
+        val baseUrl = ntfyServerUrl.trim().trimEnd('/')
+        if (baseUrl.isEmpty() || topic.isBlank()) {
+            return@withContext emptyList()
+        }
+        val validatedBase = OAuthOriginValidator.requireHttpsOrigin(baseUrl, "ntfyServerUrl")
+        val since = dependencies.cursorStore.get(topic) ?: INITIAL_SINCE
+        val encodedTopic = encodeQueryComponent(topic)
+        val encodedSince = encodeQueryComponent(since)
+        val pollUrl = "${validatedBase.scheme}://${validatedBase.host}" +
+            (if (validatedBase.port != okhttp3.HttpUrl.defaultPort(validatedBase.scheme)) ":${validatedBase.port}" else "") +
+            "${validatedBase.encodedPath.trimEnd('/')}/$encodedTopic/json?poll=1&since=$encodedSince"
+        OAuthOriginValidator.requireSameOriginHttps(pollUrl, validatedBase, "ntfyPollUrl")
+
+        val requestBuilder = Request.Builder()
+            .url(pollUrl)
+            .get()
+        if (!pushToken.isNullOrBlank()) {
+            requestBuilder.header("Authorization", "Bearer ${pushToken.trim()}")
+        }
+
+        val httpClient = dependencies.httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+
+        httpClient.newCall(requestBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                error("Direct ntfy fetch failed: ${response.code}")
+            }
+            val body = response.body.string()
             NtfyEnvelopeParser.parse(body)
         }
     }
@@ -90,6 +136,15 @@ class NtfyClient private constructor(
 
     suspend fun acknowledge(topic: String, messageId: String) {
         if (!isSessionActive(topic)) return
+        dependencies.cursorStore.save(topic, messageId)
+    }
+
+    /**
+     * Сохраняет курсор `since` для прямого высокоэнтропийного ntfy-топика
+     * (не привязанного к шаблону `NTFY_TOPIC_PATTERN`).
+     */
+    fun acknowledgeDirect(topic: String, messageId: String) {
+        if (topic.isBlank() || messageId.isBlank()) return
         dependencies.cursorStore.save(topic, messageId)
     }
 

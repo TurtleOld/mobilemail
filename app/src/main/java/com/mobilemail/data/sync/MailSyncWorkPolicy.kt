@@ -19,6 +19,8 @@ object MailSyncWorkPolicy {
 
     const val BACKOFF_DELAY_SECONDS = 30L
     const val PERIODIC_INTERVAL_MINUTES = 15L
+    const val MIN_PERIODIC_INTERVAL_MINUTES = 15L
+    val ALLOWED_INTERVAL_MINUTES: List<Long> = listOf(15L, 30L, 60L, 120L, 240L)
     const val PAGE_SIZE = 50
 
     fun connectedConstraints(): Constraints {
@@ -35,8 +37,11 @@ object MailSyncWorkPolicy {
             .build()
     }
 
-    fun buildPeriodicWorkRequest(): PeriodicWorkRequest {
-        return PeriodicWorkRequestBuilder<MailSyncWorker>(PERIODIC_INTERVAL_MINUTES, TimeUnit.MINUTES)
+    fun buildPeriodicWorkRequest(
+        intervalMinutes: Long = PERIODIC_INTERVAL_MINUTES
+    ): PeriodicWorkRequest {
+        val safeInterval = intervalMinutes.coerceAtLeast(MIN_PERIODIC_INTERVAL_MINUTES)
+        return PeriodicWorkRequestBuilder<MailSyncWorker>(safeInterval, TimeUnit.MINUTES)
             .setConstraints(connectedConstraints())
             .addTag(TAG_PERIODIC)
             .build()
@@ -45,5 +50,6 @@ object MailSyncWorkPolicy {
     // OneTimeWorkScheduler проверяет состояния WorkManager и ставит не больше одного отложенного запуска.
     fun oneTimeExistingWorkPolicy(): ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE
 
-    fun periodicExistingWorkPolicy(): ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.KEEP
+    fun periodicExistingWorkPolicy(updateExisting: Boolean = false): ExistingPeriodicWorkPolicy =
+        if (updateExisting) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP
 }
