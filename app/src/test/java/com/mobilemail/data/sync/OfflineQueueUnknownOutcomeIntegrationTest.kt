@@ -57,6 +57,29 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
     }
 
     @Test
+    fun `submission endpoint 503 leaves the send unknown without duplicate submission`() = runTest {
+        val server = TestTls.httpsServer()
+        server.start()
+        enqueueSendSequence(server, MockResponse().setResponseCode(503).setBody("""{"error":"unavailable"}"""))
+        try {
+            val repository = ComposeRepository(client(server))
+            val dao = FakePendingOperationDao(listOf(sendOperation()))
+            val attempts = mutableListOf<Long>()
+
+            val first = processQueue(dao, repository, attempts)
+            val second = processQueue(dao, repository, attempts)
+
+            assertEquals(listOf(1L), attempts)
+            assertEquals(OfflineQueueManager.STATUS_UNKNOWN_OUTCOME, dao.operation(1)?.status)
+            assertEquals(1, first.unknownOutcomeCount)
+            assertEquals(1, second.unknownOutcomeCount)
+            assertEquals(1, submissionRequestCount(server))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `send interrupted after the submission request is reported as unknown on restart`() = runTest {
         val server = TestTls.httpsServer()
         server.start()
@@ -299,7 +322,9 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
             }
         }
 
-        override suspend fun deleteById(id: Long) {
+        override suspend fun updatePayload(id: Long, payload: String): Int = 0
+
+    override suspend fun deleteById(id: Long) {
             operations.removeAll { it.id == id }
         }
 
@@ -336,7 +361,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
         override suspend fun getForAccount(server: String, email: String): List<PendingOperationEntity> =
             getAll().filter { it.server == server && it.email == email }
 
-        override suspend fun getById(id: Long): PendingOperationEntity? = error("not used")
+        override suspend fun getById(id: Long): PendingOperationEntity? = operations.firstOrNull { it.id == id }
 
         override suspend fun getUnknownOutcomeCountForAccount(server: String, email: String): Int =
             getAll().count { it.server == server && it.email == email && it.status == "unknown_outcome" }

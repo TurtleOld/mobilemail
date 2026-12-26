@@ -1,5 +1,6 @@
 package com.mobilemail.data.sync
 
+import com.mobilemail.data.local.LocalAccountIdentity
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,5 +78,26 @@ class QueuedAttachmentCleanupTest {
         val dao = FakePendingOperationDao(emptyList())
 
         QueuedAttachmentCleanup.deleteUnreferenced(dao, store, listOfNotNull(null, "", "   "))
+    }
+
+    @Test
+    fun `orphans of cancelled drafts and deleted accounts are removed while active copies are kept`() = runTest {
+        val accountKey = LocalAccountIdentity.of("https://mail.example.com", "user@example.com")
+        val deletedAccountKey = LocalAccountIdentity.of("https://old.example.com", "old@example.com")
+        val cancelledDraftPath = store.persist(accountKey, "cancelled.pdf", byteArrayOf(1))
+        val deletedAccountPath = store.persist(deletedAccountKey, "old.pdf", byteArrayOf(2))
+        val queuedPath = store.persist(accountKey, "queued.pdf", byteArrayOf(3))
+        val activeDraftPath = store.persist(accountKey, "active.pdf", byteArrayOf(4))
+        val dao = FakePendingOperationDao(
+            listOf(operation(id = 1, type = OfflineQueueManager.TYPE_SEND, payload = sendPayload(queuedPath)))
+        )
+
+        QueuedAttachmentCleanup.deleteOrphans(dao, store, setOf(activeDraftPath))
+
+        assertFalse(File(cancelledDraftPath).exists())
+        assertFalse(File(deletedAccountPath).exists())
+        assertTrue(File(queuedPath).exists())
+        assertTrue(File(activeDraftPath).exists())
+        assertFalse(File(deletedAccountPath).parentFile!!.exists())
     }
 }

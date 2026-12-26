@@ -189,7 +189,7 @@ class UpdateInstallCoordinator(
         store.savePendingInstall(PendingInstall(target.manifest, target.apkFilePath))
         activeAttemptId = attemptId
         val result = cleaner.duringInstallTransfer {
-            installPort.startInstall(target.apkFilePath, attemptId)
+            installPort.startInstall(target.apkFilePath, target.manifest, attemptId)
         }
         when (result) {
             InstallStartResult.Started -> {

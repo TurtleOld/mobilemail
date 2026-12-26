@@ -45,6 +45,7 @@ import com.mobilemail.data.security.ComposeDraftCleanup
 import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.data.sync.MailSyncWorkPolicy
 import com.mobilemail.data.sync.OfflineAttachmentStorage
+import com.mobilemail.data.sync.withAttachmentStorageLock
 import com.mobilemail.data.sync.OfflineQueueManager
 import com.mobilemail.data.sync.OfflineQueueWorkPolicy
 import com.mobilemail.data.sync.TokenRefreshWorkPolicy
@@ -232,7 +233,9 @@ fun AppNavGraph(
                                         withContext(Dispatchers.IO) {
                                             WipeEpoch.withSuspendWipeLock {
                                                 database.clearAllTables()
-                                                OfflineAttachmentStorage.forContext(application).clearAll()
+                                                withAttachmentStorageLock {
+                                                    OfflineAttachmentStorage.forContext(application).clearAll()
+                                                }
                                             }
                                         }
                                     },
@@ -367,7 +370,14 @@ fun AppNavGraph(
             }
             val viewModel: MessagesViewModel = viewModel(
                 key = messagesViewModelContext.key,
-                factory = MessagesViewModelFactory(application, server, email, accountId, database)
+                factory = MessagesViewModelFactory(
+                    application,
+                    server,
+                    email,
+                    accountId,
+                    database,
+                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
+                )
             )
 
             LaunchedEffect(pendingPushTarget, currentSession, isPinLocked) {
@@ -427,7 +437,8 @@ fun AppNavGraph(
                                 SavedSession(server, email, accountId),
                                 selectedMessageId,
                                 database,
-                                sourceFolderId = messagesUiState.selectedFolder?.id
+                                sourceFolderId = messagesUiState.selectedFolder?.id,
+                                onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
                             )
                         )
                         val bridgeCoordinator = remember(viewModel) {
@@ -473,6 +484,9 @@ fun AppNavGraph(
                 },
                 onComposeClick = {
                     navController.navigate(AppRoutes.compose(server, email, accountId))
+                },
+                onOutboxClick = {
+                    navController.navigate(AppRoutes.outbox(server, email, accountId))
                 },
                 onSettingsClick = {
                     navController.navigate(AppRoutes.settings(server, email))
@@ -559,7 +573,9 @@ fun AppNavGraph(
                             RemoteContentAllowanceStore.clearAll()
                             withContext(Dispatchers.IO) {
                                 database.clearAllTables()
-                                OfflineAttachmentStorage.forContext(application).clearAll()
+                                withAttachmentStorageLock {
+                                    OfflineAttachmentStorage.forContext(application).clearAll()
+                                }
                                 IncomingAttachmentStorage.forContext(application).clearAll()
                                 NtfyPushStateCleaner.forContext(application).clearAll()
                             }
@@ -583,7 +599,14 @@ fun AppNavGraph(
             val draftKey = remember(draftToken) { ComposePrefillStore.draftKeyForToken(draftToken) }
 
             val viewModel: ComposeViewModel = viewModel(
-                factory = ComposeViewModelFactory(application, server, email, accountId, draftKey)
+                factory = ComposeViewModelFactory(
+                    application,
+                    server,
+                    email,
+                    accountId,
+                    draftKey,
+                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
+                )
             )
             NewMessageScreen(
                 viewModel = viewModel,
@@ -593,7 +616,14 @@ fun AppNavGraph(
                 initialTo = prefill?.to.orEmpty(),
                 initialSubject = prefill?.subject.orEmpty(),
                 initialBody = prefill?.body.orEmpty(),
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onPostSendWarning = { warning ->
+                    android.widget.Toast.makeText(
+                        application,
+                        warning,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
             )
         }
 
@@ -687,7 +717,8 @@ fun AppNavGraph(
                     SavedSession(server, email, accountId),
                     messageId,
                     database,
-                    sourceFolderId = routeArgs.folderId
+                    sourceFolderId = routeArgs.folderId,
+                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
                 )
             )
 
@@ -706,7 +737,14 @@ fun AppNavGraph(
             val messagesViewModel: MessagesViewModel = viewModel(
                 parentEntry,
                 key = messagesViewModelContext.key,
-                factory = MessagesViewModelFactory(application, server, email, accountId, database)
+                factory = MessagesViewModelFactory(
+                    application,
+                    server,
+                    email,
+                    accountId,
+                    database,
+                    onOpenOutbox = { navController.navigate(AppRoutes.outbox(server, email, accountId)) }
+                )
             )
             val bridgeCoordinator = remember(messagesViewModel) {
                 MessageListBridgeCoordinator(

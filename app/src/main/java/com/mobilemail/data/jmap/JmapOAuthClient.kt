@@ -8,6 +8,7 @@ import com.mobilemail.data.model.EmailAddress
 import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.EmailSubmissionStatus
 import com.mobilemail.data.model.JmapAccount
+import com.mobilemail.data.model.JmapCoreCapabilities
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
@@ -27,6 +28,8 @@ import com.mobilemail.util.normalizeServerUrl
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +64,9 @@ class JmapOAuthClient(
     companion object {
         private const val HTTP_SERVER_ERROR = 500
         private const val HTTP_OK = 200
+        private const val CAPABILITY_CORE = "urn:ietf:params:jmap:core"
+        private const val CAPABILITY_MAIL = "urn:ietf:params:jmap:mail"
+        private const val CAPABILITY_SUBMISSION = "urn:ietf:params:jmap:submission"
         private val clientCache = mutableMapOf<String, JmapOAuthClient>()
         private val lock = Any()
         private val BODY_PROPERTIES = setOf("bodyStructure", "bodyValues", "textBody", "htmlBody")
@@ -255,12 +261,18 @@ class JmapOAuthClient(
                 .get()
                 .build()
 
-            val (code, body) = executeCancellable(request) { response ->
-                response.code to response.body.string()
+            val (code, contentType, body) = executeCancellable(request) { response ->
+                Triple(response.code, response.header("Content-Type"), response.body.string())
             }
 
-            if (code != 200) {
-                error("JMAP session failed: код $code")
+            if (code != HTTP_OK) {
+                val problemDetail = JmapResponseValidator.extractProblemDetail(contentType, body)
+                val message = if (problemDetail != null) {
+                    "JMAP session failed: код $code, $problemDetail"
+                } else {
+                    "JMAP session failed: код $code"
+                }
+                throw JmapHttpException(code, message)
             }
 
             val created = parseSession(JSONObject(body))
@@ -289,14 +301,30 @@ class JmapOAuthClient(
                     username = accountJson.optStringOrNull("username"),
                     isPersonal = accountJson.optBoolean("isPersonal", true),
                     isReadOnly = accountJson.optBoolean("isReadOnly", false),
-                    accountCapabilities = null
+                    accountCapabilities = accountJson.optJSONObject("accountCapabilities")?.toMap()
                 )
             }
         }
 
         val primaryAccountsJson = json.optJSONObject("primaryAccounts")
         val primaryAccounts = primaryAccountsJson?.let {
-            PrimaryAccounts(mail = it.optStringOrNull("mail"))
+            PrimaryAccounts(
+                mail = it.optStringOrNull(CAPABILITY_MAIL) ?: it.optStringOrNull("mail")
+            )
+        }
+
+        val capabilitiesJson = json.optJSONObject("capabilities")
+        val coreJson = capabilitiesJson?.optJSONObject(CAPABILITY_CORE)
+        val coreLimits = coreJson?.let { core ->
+            JmapCoreCapabilities(
+                maxSizeUpload = core.optLongOrNull("maxSizeUpload"),
+                maxConcurrentUpload = core.optIntOrNull("maxConcurrentUpload"),
+                maxSizeRequest = core.optLongOrNull("maxSizeRequest"),
+                maxConcurrentRequests = core.optIntOrNull("maxConcurrentRequests"),
+                maxCallsInRequest = core.optIntOrNull("maxCallsInRequest"),
+                maxObjectsInGet = core.optIntOrNull("maxObjectsInGet"),
+                maxObjectsInSet = core.optIntOrNull("maxObjectsInSet")
+            )
         }
 
         return JmapSession(
@@ -318,11 +346,20 @@ class JmapOAuthClient(
             eventSourceUrl = json.optStringOrNull("eventSourceUrl")?.let {
                 OAuthOriginValidator.requireSameOriginHttps(it, trustedOrigin, "eventSourceUrl")
             },
+            username = json.optStringOrNull("username"),
+            state = json.optStringOrNull("state"),
             accounts = accounts,
             primaryAccounts = primaryAccounts,
-            capabilities = null
+            capabilities = capabilitiesJson?.toMap(),
+            coreLimits = coreLimits
         )
     }
+
+    private fun JSONObject.optLongOrNull(key: String): Long? =
+        if (has(key) && !isNull(key)) optLong(key) else null
+
+    private fun JSONObject.optIntOrNull(key: String): Int? =
+        if (has(key) && !isNull(key)) optInt(key) else null
 
     private suspend fun getApiUrl(): String {
         val session = getSession()
@@ -613,7 +650,8 @@ class JmapOAuthClient(
     private suspend fun makeRequest(
         url: String,
         requestJson: JSONObject,
-        ambiguousOnTransportFailure: Boolean = false
+        ambiguousOnTransportFailure: Boolean = false,
+        validateMethodErrors: Boolean = true
     ): JSONObject = requestSemaphore.withPermit {
         val requestBody = requestJson.toString().replace("\\/", "/")
             .toRequestBody("application/json".toMediaType())
@@ -624,10 +662,17 @@ class JmapOAuthClient(
             .post(requestBody)
             .build()
 
-        val (response, responseBody) = try {
+        val httpResponse = try {
             withContext(Dispatchers.IO) {
-                val resp = client.newCall(request).execute()
-                Pair(resp, resp.body?.string() ?: "{}")
+                client.newCall(request).execute().use { resp ->
+                    HttpTextResponse(
+                        code = resp.code,
+                        isSuccessful = resp.isSuccessful,
+                        message = resp.message,
+                        contentType = resp.header("Content-Type"),
+                        body = resp.body?.string() ?: "{}"
+                    )
+                }
             }
         } catch (error: IOException) {
             if (ambiguousOnTransportFailure && !isSendDefinitelyNotDispatched(error)) {
@@ -639,22 +684,49 @@ class JmapOAuthClient(
             throw error
         }
 
-        if (!response.isSuccessful) {
-            if (ambiguousOnTransportFailure && response.code >= HTTP_SERVER_ERROR) {
+        if (!httpResponse.isSuccessful) {
+            val problemDetail = JmapResponseValidator.extractProblemDetail(
+                httpResponse.contentType,
+                httpResponse.body
+            )
+            val detailSuffix = problemDetail?.let { ", $it" }.orEmpty()
+            if (ambiguousOnTransportFailure && httpResponse.code >= HTTP_SERVER_ERROR) {
                 throw SendOutcomeUnknownException(
-                    "JMAP-сервер ответил ${response.code}: результат запроса неизвестен"
+                    "JMAP-сервер ответил ${httpResponse.code}: результат запроса неизвестен$detailSuffix"
                 )
             }
-            error("JMAP request failed: код ${response.code}, сообщение: ${LogRedactor.redact(response.message)}")
+            throw JmapHttpException(
+                httpResponse.code,
+                "JMAP request failed: код ${httpResponse.code}, " +
+                    "сообщение: ${LogRedactor.redact(httpResponse.message)}$detailSuffix"
+            )
         }
 
-        return JmapResponseValidator.ensureNoMethodError(JSONObject(responseBody))
+        val json = JSONObject(httpResponse.body)
+        return if (validateMethodErrors) JmapResponseValidator.ensureNoMethodError(json) else json
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? {
         if (!has(key) || isNull(key)) return null
         val v = optString(key, "").trim()
         return if (v.isBlank() || v == "null") null else v
+    }
+
+    private fun escapeJsonPointer(segment: String): String =
+        segment.replace("~", "~0").replace("/", "~1")
+
+    private fun percentEncodeUriSegment(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+            .replace("+", "%20")
+            .replace("%7E", "~")
+            .replace("*", "%2A")
+
+    private fun expandUriTemplate(template: String, params: Map<String, String>): String {
+        var expanded = template
+        params.forEach { (key, value) ->
+            expanded = expanded.replace("{$key}", percentEncodeUriSegment(value))
+        }
+        return expanded
     }
 
     override suspend fun updateEmailKeywords(
@@ -668,7 +740,7 @@ class JmapOAuthClient(
         // JMAP removes a keyword with null because false is not a valid map value.
         val keywordPatch = JSONObject()
         keywords.forEach { (keyword, value) ->
-            val path = "keywords/" + keyword.replace("~", "~0").replace("/", "~1")
+            val path = "keywords/" + escapeJsonPointer(keyword)
             keywordPatch.put(path, if (value) true else JSONObject.NULL)
         }
 
@@ -694,6 +766,11 @@ class JmapOAuthClient(
         val methodResponses = response.getJSONArray("methodResponses")
         val setResponse = methodResponses.getJSONArray(0)
         val setData = setResponse.getJSONObject(1)
+        val notUpdated = setData.optJSONObject("notUpdated")?.optJSONObject(emailId)
+        if (notUpdated != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(notUpdated) ?: "unknown error"
+            error("Не удалось обновить письмо $emailId: $reason")
+        }
         val updated = setData.optJSONObject("updated")
         return updated != null && updated.has(emailId)
     }
@@ -720,6 +797,11 @@ class JmapOAuthClient(
         val methodResponses = response.getJSONArray("methodResponses")
         val setResponse = methodResponses.getJSONArray(0)
         val setData = setResponse.getJSONObject(1)
+        val notDestroyed = setData.optJSONObject("notDestroyed")?.optJSONObject(emailId)
+        if (notDestroyed != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(notDestroyed) ?: "unknown error"
+            error("Не удалось удалить письмо $emailId: $reason")
+        }
         val destroyed = setData.optJSONArray("destroyed")
         return destroyed != null && (0 until destroyed.length()).any { destroyed.getString(it) == emailId }
     }
@@ -734,8 +816,8 @@ class JmapOAuthClient(
 
         val updateObject = JSONObject().apply {
             put(emailId, JSONObject().apply {
-                put("mailboxIds/$fromMailboxId", JSONObject.NULL)
-                put("mailboxIds/$toMailboxId", true)
+                put("mailboxIds/${escapeJsonPointer(fromMailboxId)}", JSONObject.NULL)
+                put("mailboxIds/${escapeJsonPointer(toMailboxId)}", true)
             })
         }
 
@@ -757,12 +839,26 @@ class JmapOAuthClient(
         val methodResponses = response.getJSONArray("methodResponses")
         val setResponse = methodResponses.getJSONArray(0)
         val setData = setResponse.getJSONObject(1)
+        val notUpdated = setData.optJSONObject("notUpdated")?.optJSONObject(emailId)
+        if (notUpdated != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(notUpdated) ?: "unknown error"
+            error("Не удалось переместить письмо $emailId: $reason")
+        }
         val updated = setData.optJSONObject("updated")
         return updated != null && updated.has(emailId)
     }
 
-    private fun getDownloadUrl(accountId: String, blobId: String): String {
-        return "$serverUrl/jmap/download/$accountId/$blobId/attachment?accept=application/octet-stream"
+    private suspend fun getDownloadUrl(accountId: String, blobId: String): String {
+        val session = getSession()
+        return expandUriTemplate(
+            session.downloadUrl,
+            mapOf(
+                "accountId" to accountId,
+                "blobId" to blobId,
+                "name" to "attachment",
+                "type" to "application/octet-stream"
+            )
+        )
     }
 
     private fun mapDownloadErrorCode(code: Int): String = when (code) {
@@ -795,9 +891,15 @@ class JmapOAuthClient(
         try {
             executeCancellable(request) { response ->
                 if (response.code != HTTP_OK) {
-                    val errorMessage = mapDownloadErrorCode(response.code)
+                    val errorBody = response.body.string()
+                    val problemDetail = JmapResponseValidator.extractProblemDetail(
+                        response.header("Content-Type"),
+                        errorBody
+                    )
+                    val baseMessage = mapDownloadErrorCode(response.code)
+                    val errorMessage = if (problemDetail != null) "$baseMessage: $problemDetail" else baseMessage
                     Log.e("JmapOAuthClient", errorMessage)
-                    throw IllegalStateException(errorMessage)
+                    throw JmapHttpException(response.code, errorMessage)
                 }
 
                 val body = response.body
@@ -871,27 +973,46 @@ class JmapOAuthClient(
         val session = getSession()
         val targetAccountId = resolveAccountId(accountId)
 
-        val uploadUrl = session.uploadUrl
-            .replace("{accountId}", targetAccountId)
-            .replace("{name}", filename)
-            .replace("{type}", mimeType)
+        val uploadUrl = expandUriTemplate(
+            session.uploadUrl,
+            mapOf(
+                "accountId" to targetAccountId,
+                "name" to filename,
+                "type" to mimeType
+            )
+        )
 
         val request = Request.Builder()
             .url(uploadUrl)
             .post(data.toRequestBody(mimeType.toMediaType()))
             .build()
 
-        val (response, responseBody) = withContext(Dispatchers.IO) {
-            val resp = client.newCall(request).execute()
-            val body = resp.body?.string().orEmpty()
-            Pair(resp, body)
+        val httpResponse = withContext(Dispatchers.IO) {
+            client.newCall(request).execute().use { resp ->
+                HttpTextResponse(
+                    code = resp.code,
+                    isSuccessful = resp.isSuccessful,
+                    message = resp.message,
+                    contentType = resp.header("Content-Type"),
+                    body = resp.body?.string().orEmpty()
+                )
+            }
         }
 
-        if (!response.isSuccessful) {
-            error("Upload failed: код ${response.code}")
+        if (!httpResponse.isSuccessful) {
+            val problemDetail = JmapResponseValidator.extractProblemDetail(
+                httpResponse.contentType,
+                httpResponse.body
+            )
+            val message = if (problemDetail != null) {
+                "Upload failed: код ${httpResponse.code}, $problemDetail"
+            } else {
+                "Upload failed: код ${httpResponse.code}"
+            }
+            throw JmapHttpException(httpResponse.code, message)
         }
 
-        val json = JSONObject(responseBody)
+        val json = JSONObject(httpResponse.body)
         val blobId = json.optString("blobId")
         val size = json.optLong("size", data.size.toLong())
         val type = json.optString("type", mimeType)
@@ -939,7 +1060,10 @@ class JmapOAuthClient(
 
         return JSONObject().apply {
             put("mailboxIds", JSONObject().apply { put(draftsMailboxId, true) })
-            put("keywords", JSONObject().apply { put("\$seen", true) })
+            put("keywords", JSONObject().apply {
+                put("\$seen", true)
+                put("\$draft", true)
+            })
             put("from", fromArray)
             put("to", toArray)
             put("subject", subject)
@@ -961,7 +1085,6 @@ class JmapOAuthClient(
                 put("name", attachment.filename)
                 put("disposition", "attachment")
                 put("blobId", attachment.id)
-                put("size", attachment.size)
             })
         }
         return bodyParts
@@ -975,7 +1098,17 @@ class JmapOAuthClient(
         attachments: List<Attachment>,
         draftId: String?,
         accountId: String?
-    ): String {
+    ): String = saveDraftWithMailboxes(from, to, subject, body, attachments, draftId, accountId).draftId
+
+    private suspend fun saveDraftWithMailboxes(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<Attachment>,
+        draftId: String?,
+        accountId: String?
+    ): DraftSaveResult {
         Log.d(
             "JmapOAuthClient",
             "saveDraft: from=$from, toCount=${to.size}, subject=${subject.length}ch, " +
@@ -984,8 +1117,9 @@ class JmapOAuthClient(
         val targetAccountId = resolveAccountId(accountId)
 
         val mailboxes = getMailboxes(targetAccountId)
-        val draftsMailbox = mailboxes.firstOrNull { it.role == "drafts" } ?: mailboxes.firstOrNull()
+        val draftsMailbox = mailboxes.firstOrNull { it.role == "drafts" }
             ?: error("Drafts mailbox not found")
+        val sentMailbox = mailboxes.firstOrNull { it.role == "sent" }
 
         val createEmailObject = buildDraftEmailJson(from, to, subject, body, attachments, draftsMailbox.id)
 
@@ -1012,22 +1146,24 @@ class JmapOAuthClient(
         val createdId = created?.optString("id")
         if (createdId.isNullOrBlank()) {
             val rejection = setResponse.optJSONObject("notCreated")?.optJSONObject("draft")
-            val reason = rejection?.optString("description").orEmpty()
-                .ifBlank { rejection?.optString("type").orEmpty() }
-            error(if (reason.isBlank()) "Не удалось создать черновик" else "Не удалось создать черновик: $reason")
+            val reason = JmapResponseValidator.extractSetErrorReason(rejection)
+            error(if (reason.isNullOrBlank()) "Не удалось создать черновик" else "Не удалось создать черновик: $reason")
         }
 
         if (!draftId.isNullOrBlank()) {
             destroyDraft(targetAccountId, draftId)
         }
-        return createdId
+        return DraftSaveResult(
+            draftId = createdId,
+            draftsMailboxId = draftsMailbox.id,
+            sentMailboxId = sentMailbox?.id
+        )
     }
 
     /**
      * Удаляет предыдущую версию черновика отдельным запросом после подтверждённого создания новой.
-     *
-     * Ошибка удаления не прерывает сохранение: новая версия уже на сервере, а старая останется лишь
-     * лишней копией в Drafts. Поэтому сбой только логируется.
+     * В RFC 8620 §5.3 операции create и destroy в одном Email/set независимы, поэтому при
+     * отказе create старый черновик мог бы удалиться. Ошибка удаления не прерывает сохранение.
      */
     private suspend fun destroyDraft(targetAccountId: String, draftId: String) {
         try {
@@ -1046,7 +1182,12 @@ class JmapOAuthClient(
             val destroyed = destroyedIds != null &&
                 (0 until destroyedIds.length()).any { destroyedIds.optString(it) == draftId }
             if (!destroyed) {
-                Log.w("JmapOAuthClient", "Старая версия черновика не удалена: ${LogRedactor.redact("id=$draftId, ответ=$setResponse")}")
+                val notDestroyed = setResponse.optJSONObject("notDestroyed")?.optJSONObject(draftId)
+                val reason = JmapResponseValidator.extractSetErrorReason(notDestroyed) ?: "ответ=$setResponse"
+                Log.w(
+                    "JmapOAuthClient",
+                    "Старая версия черновика не удалена: ${LogRedactor.redact("id=$draftId, $reason")}"
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -1063,8 +1204,21 @@ class JmapOAuthClient(
         resolvedDraftId: String,
         identityId: String,
         from: String,
-        to: List<String>
+        to: List<String>,
+        draftsMailboxId: String?,
+        sentMailboxId: String?
     ): JSONObject {
+        val onSuccessPatch = JSONObject().apply {
+            put("keywords/\$draft", JSONObject.NULL)
+            put("keywords/\$seen", true)
+            if (!sentMailboxId.isNullOrBlank()) {
+                if (!draftsMailboxId.isNullOrBlank() && draftsMailboxId != sentMailboxId) {
+                    put("mailboxIds/${escapeJsonPointer(draftsMailboxId)}", JSONObject.NULL)
+                }
+                put("mailboxIds/${escapeJsonPointer(sentMailboxId)}", true)
+            }
+        }
+
         val submissionParams = JSONObject().apply {
             put("accountId", targetAccountId)
             put("create", JSONObject().apply {
@@ -1080,13 +1234,16 @@ class JmapOAuthClient(
                     })
                 })
             })
+            put("onSuccessUpdateEmail", JSONObject().apply {
+                put("#submit", onSuccessPatch)
+            })
         }
 
         return JSONObject().apply {
             put("using", JSONArray().apply {
-                put("urn:ietf:params:jmap:core")
-                put("urn:ietf:params:jmap:mail")
-                put("urn:ietf:params:jmap:submission")
+                put(CAPABILITY_CORE)
+                put(CAPABILITY_MAIL)
+                put(CAPABILITY_SUBMISSION)
             })
             put("methodCalls", JSONArray().apply {
                 put(JSONArray().apply {
@@ -1095,48 +1252,6 @@ class JmapOAuthClient(
                     put("c2")
                 })
             })
-        }
-    }
-
-    private suspend fun moveEmailToDraftsToSent(targetAccountId: String, resolvedDraftId: String) {
-        try {
-            val mailboxes = getMailboxes(targetAccountId)
-            val draftsMailbox = mailboxes.firstOrNull { it.role == "drafts" }
-            val sentMailbox = mailboxes.firstOrNull { it.role == "sent" }
-            if (draftsMailbox == null || sentMailbox == null) return
-
-            val updateObject = JSONObject().apply {
-                put(resolvedDraftId, JSONObject().apply {
-                    put("mailboxIds", JSONObject().apply { put(sentMailbox.id, true) })
-                })
-            }
-
-            val methodCallArray = JSONArray().apply {
-                put("Email/set")
-                put(JSONObject().apply {
-                    put("accountId", targetAccountId)
-                    put("update", updateObject)
-                })
-                put("m1")
-            }
-
-            val requestJson2 = buildJmapRequest(methodCallArray)
-            val moveResp = makeRequest(getApiUrl(), requestJson2)
-            val mr = moveResp.getJSONArray("methodResponses")
-            val first = mr.getJSONArray(0)
-            val data = first.optJSONObject(1)
-            val updatedOk = data?.optJSONObject("updated")?.has(resolvedDraftId) == true
-            if (!updatedOk) {
-                Log.w(
-                    "JmapOAuthClient",
-                    "Перемещение в Sent могло не выполниться: ${LogRedactor.redact("emailId=$resolvedDraftId, response=${data ?: first}")}"
-                )
-            }
-        } catch (e: Exception) {
-            Log.w(
-                "JmapOAuthClient",
-                "Не удалось переместить письмо из Drafts в Sent: ${LogRedactor.redact(e.message)}"
-            )
         }
     }
 
@@ -1149,7 +1264,27 @@ class JmapOAuthClient(
         draftId: String?,
         accountId: String?,
         onBeforeSubmission: (suspend () -> Unit)?
-    ): String {
+    ): String = sendEmailWithResult(
+        from = from,
+        to = to,
+        subject = subject,
+        body = body,
+        attachments = attachments,
+        draftId = draftId,
+        accountId = accountId,
+        onBeforeSubmission = onBeforeSubmission
+    ).submissionId
+
+    override suspend fun sendEmailWithResult(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<Attachment>,
+        draftId: String?,
+        accountId: String?,
+        onBeforeSubmission: (suspend () -> Unit)?
+    ): JmapSendResult {
         Log.d(
             "JmapOAuthClient",
             "sendEmail: from=$from, toCount=${to.size}, subject=${subject.length}ch, " +
@@ -1157,20 +1292,40 @@ class JmapOAuthClient(
         )
         val targetAccountId = resolveAccountId(accountId)
 
-        val resolvedDraftId = saveDraft(from, to, subject, body, attachments, draftId, targetAccountId)
+        val draftResult = saveDraftWithMailboxes(from, to, subject, body, attachments, draftId, targetAccountId)
+        val resolvedDraftId = draftResult.draftId
 
         val identityId = getIdentityId(targetAccountId, from)
         if (identityId.isBlank()) error("Не удалось определить identityId для отправки")
         if (resolvedDraftId.isBlank()) error("Не удалось определить emailId для отправки")
 
-        val requestJson = buildSubmissionRequest(targetAccountId, resolvedDraftId, identityId, from, to)
+        val requestJson = buildSubmissionRequest(
+            targetAccountId = targetAccountId,
+            resolvedDraftId = resolvedDraftId,
+            identityId = identityId,
+            from = from,
+            to = to,
+            draftsMailboxId = draftResult.draftsMailboxId,
+            sentMailboxId = draftResult.sentMailboxId
+        )
 
         val apiUrl = getApiUrl()
         onBeforeSubmission?.invoke()
-        val response = makeRequest(apiUrl, requestJson, ambiguousOnTransportFailure = true)
+        val response = makeRequest(
+            apiUrl,
+            requestJson,
+            ambiguousOnTransportFailure = true,
+            validateMethodErrors = false
+        )
         val methodResponses = response.getJSONArray("methodResponses")
+        val firstEntry = methodResponses.getJSONArray(0)
+        if (firstEntry.optString(0) == "error") {
+            JmapResponseValidator.ensureNoMethodError(
+                JSONObject().put("methodResponses", JSONArray().put(firstEntry))
+            )
+        }
 
-        val submissionResponse = methodResponses.getJSONArray(0).getJSONObject(1)
+        val submissionResponse = firstEntry.getJSONObject(1)
         Log.d("JmapOAuthClient", "sendEmail response: $submissionResponse")
         val createdSubmission = submissionResponse.optJSONObject("created")?.optJSONObject("submit")
         val submissionId = createdSubmission?.optString("id")
@@ -1178,7 +1333,7 @@ class JmapOAuthClient(
         if (submissionId.isNullOrBlank()) {
             val rejection = submissionResponse.optJSONObject("notCreated")?.optJSONObject("submit")
             if (rejection != null) {
-                val reason = rejection.optString("description").ifBlank { rejection.optString("type", "rejected") }
+                val reason = JmapResponseValidator.extractSetErrorReason(rejection) ?: "rejected"
                 error("Не удалось отправить письмо: $reason")
             }
             throw SendOutcomeUnknownException(
@@ -1187,10 +1342,40 @@ class JmapOAuthClient(
         }
 
         Log.d("JmapOAuthClient", "EmailSubmission создан: submissionId=$submissionId, emailId=$resolvedDraftId")
+        val updateWarning = collectImplicitEmailUpdateWarning(methodResponses, resolvedDraftId)
 
-        moveEmailToDraftsToSent(targetAccountId, resolvedDraftId)
+        return JmapSendResult(submissionId = submissionId, updateWarning = updateWarning)
+    }
 
-        return submissionId
+    private fun collectImplicitEmailUpdateWarning(methodResponses: JSONArray, emailId: String): String? {
+        val warnings = mutableListOf<String>()
+        for (i in 1 until methodResponses.length()) {
+            val entry = methodResponses.optJSONArray(i)
+            val methodName = entry?.optString(0)
+            if (methodName == "error") {
+                val reason = JmapResponseValidator.extractSetErrorReason(entry.optJSONObject(1)) ?: "unknown error"
+                warnings += reason
+                Log.w(
+                    "JmapOAuthClient",
+                    "onSuccessUpdateEmail завершился ошибкой метода: ${LogRedactor.redact("emailId=$emailId, reason=$reason")}"
+                )
+            } else {
+                val notUpdated = entry
+                    ?.takeIf { methodName == "Email/set" }
+                    ?.optJSONObject(1)
+                    ?.optJSONObject("notUpdated")
+                    ?.optJSONObject(emailId)
+                if (notUpdated != null) {
+                    val reason = JmapResponseValidator.extractSetErrorReason(notUpdated) ?: "unknown error"
+                    warnings += reason
+                    Log.w(
+                        "JmapOAuthClient",
+                        "onSuccessUpdateEmail не обновил письмо: ${LogRedactor.redact("emailId=$emailId, reason=$reason")}"
+                    )
+                }
+            }
+        }
+        return warnings.takeIf { it.isNotEmpty() }?.joinToString("; ")
     }
 
     private fun parseDeliveryStatus(obj: JSONObject): String? {
@@ -1243,23 +1428,51 @@ class JmapOAuthClient(
         return parseEmailSubmissionObject(list.getJSONObject(0), submissionId)
     }
 
-    private fun parseEmailSubmissionObject(obj: JSONObject, fallbackId: String): EmailSubmissionStatus {
-        val emailId = obj.optStringOrNull("emailId")
-        val lastStatusText = parseDeliveryStatus(obj)
+    private fun summarizeDeliveryStatus(deliveryStatusObj: JSONObject?): DeliverySummary {
+        if (deliveryStatusObj == null) return DeliverySummary(delivered = null, failed = null, statusText = null)
 
-        val delivered = when (obj.optString("undoStatus", "")) {
-            "final" -> true
-            else -> null
+        var anyFailed = false
+        var deliveredCount = 0
+        var totalCount = 0
+        var failureReply: String? = null
+        var firstReply: String? = null
+
+        val keys = deliveryStatusObj.keys()
+        while (keys.hasNext()) {
+            val ds = deliveryStatusObj.optJSONObject(keys.next()) ?: continue
+            totalCount += 1
+            val reply = extractRecipientReply(ds)
+            if (firstReply == null) firstReply = reply
+            when (ds.optStringOrNull("delivered")?.lowercase()) {
+                "no" -> {
+                    anyFailed = true
+                    if (failureReply == null) failureReply = reply
+                }
+                "yes" -> deliveredCount += 1
+            }
         }
-        val failed = obj.optString("undoStatus", "").equals("failed", ignoreCase = true)
-            .takeIf { it }
 
+        val allDelivered = totalCount > 0 && deliveredCount == totalCount
+        return DeliverySummary(
+            delivered = if (anyFailed) false else true.takeIf { allDelivered },
+            failed = if (anyFailed) true else false.takeIf { allDelivered },
+            statusText = failureReply ?: firstReply
+        )
+    }
+
+    private fun extractRecipientReply(ds: JSONObject): String? =
+        ds.optStringOrNull("smtpReply")
+            ?: ds.optStringOrNull("description")
+            ?: ds.optStringOrNull("message")
+
+    private fun parseEmailSubmissionObject(obj: JSONObject, fallbackId: String): EmailSubmissionStatus {
+        val summary = summarizeDeliveryStatus(obj.optJSONObject("deliveryStatus"))
         return EmailSubmissionStatus(
             id = obj.optString("id", fallbackId),
-            emailId = emailId,
-            delivered = delivered,
-            failed = failed,
-            lastStatusText = lastStatusText,
+            emailId = obj.optStringOrNull("emailId"),
+            delivered = summary.delivered,
+            failed = summary.failed,
+            lastStatusText = summary.statusText ?: parseDeliveryStatus(obj),
             raw = obj.toMap()
         )
     }
@@ -1269,8 +1482,8 @@ class JmapOAuthClient(
         extraCapabilities: List<String> = emptyList()
     ): JSONObject = JSONObject().apply {
         put("using", JSONArray().apply {
-            put("urn:ietf:params:jmap:core")
-            put("urn:ietf:params:jmap:mail")
+            put(CAPABILITY_CORE)
+            put(CAPABILITY_MAIL)
             extraCapabilities.forEach { put(it) }
         })
         put("methodCalls", JSONArray().apply { methodCallArrays.forEach { put(it) } })
@@ -1311,7 +1524,10 @@ class JmapOAuthClient(
             put("i1")
         }
 
-        val requestJson = buildJmapRequest(methodCallArray)
+        val requestJson = buildJmapRequest(
+            methodCallArray,
+            extraCapabilities = listOf(CAPABILITY_SUBMISSION)
+        )
 
         val apiUrl = getApiUrl()
         val response = makeRequest(apiUrl, requestJson)
@@ -1336,5 +1552,25 @@ class JmapOAuthClient(
         return fallbackId
     }
 }
+
+private data class HttpTextResponse(
+    val code: Int,
+    val isSuccessful: Boolean,
+    val message: String,
+    val contentType: String?,
+    val body: String
+)
+
+private data class DeliverySummary(
+    val delivered: Boolean?,
+    val failed: Boolean?,
+    val statusText: String?
+)
+
+private data class DraftSaveResult(
+    val draftId: String,
+    val draftsMailboxId: String,
+    val sentMailboxId: String?
+)
 
 class OAuthTokenExpiredException(message: String, cause: Throwable? = null) : Exception(message, cause)

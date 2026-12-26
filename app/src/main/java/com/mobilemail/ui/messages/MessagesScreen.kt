@@ -75,6 +75,7 @@ fun MessagesScreen(
     detailPane: @Composable (String?) -> Unit = {},
     onSearchClick: () -> Unit = {},
     onComposeClick: () -> Unit = {},
+    onOutboxClick: () -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     swipeRightAction: SwipeAction = SwipeAction.ARCHIVE,
@@ -268,6 +269,10 @@ fun MessagesScreen(
                 closeDrawerOnMobile()
                 onComposeClick()
             },
+            onOutbox = {
+                closeDrawerOnMobile()
+                onOutboxClick()
+            },
             onSettings = {
                 closeDrawerOnMobile()
                 onSettingsClick()
@@ -407,7 +412,7 @@ fun MessagesScreen(
                     .padding(padding)
             ) {
                 OfflineBanner()
-                MessagesQueueCountersBar(uiState = uiState)
+                MessagesQueueCountersBar(uiState = uiState, onQueueClick = onOutboxClick)
                 if (uiState.error is AppError.AuthError) {
                     AuthExpiredBanner(onRelogin = { showLogoutDialog = true })
                 }
@@ -611,7 +616,8 @@ fun FolderItem(
 @Composable
 internal fun MessagesQueueCountersBar(
     uiState: MessagesUiState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onQueueClick: () -> Unit = {}
 ) {
     val pendingCount = uiState.pendingQueueCount
     val attentionCount = uiState.queueAttentionCount
@@ -627,7 +633,8 @@ internal fun MessagesQueueCountersBar(
                 icon = Icons.Default.Refresh,
                 text = "В очереди: $pendingCount",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                onClick = onQueueClick
             )
         }
         if (attentionCount > 0) {
@@ -635,7 +642,8 @@ internal fun MessagesQueueCountersBar(
                 icon = Icons.Default.Report,
                 text = "Требуют внимания: $attentionCount",
                 containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                onClick = onQueueClick
             )
         }
     }
@@ -646,9 +654,11 @@ private fun QueueCounterChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     text: String,
     containerColor: androidx.compose.ui.graphics.Color,
-    contentColor: androidx.compose.ui.graphics.Color
+    contentColor: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
 ) {
     Surface(
+        onClick = onClick,
         shape = MaterialTheme.shapes.small,
         color = containerColor,
         contentColor = contentColor

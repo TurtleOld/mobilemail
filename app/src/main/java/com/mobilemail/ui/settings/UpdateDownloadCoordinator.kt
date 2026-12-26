@@ -86,19 +86,27 @@ class UpdateDownloadCoordinator(
     fun reconcile(scope: CoroutineScope, signaledDownloadId: Long? = null) {
         val effectiveScope = scopeOf(scope)
         effectiveScope.launch {
-            downloadMutex.withLock {
-                if (monitorJob?.isActive == true) return@withLock
-                val pending = store.loadPendingDownload() ?: return@withLock
-                if (signaledDownloadId != null && pending.downloadId != null && pending.downloadId != signaledDownloadId) {
-                    return@withLock
-                }
-                if (cleaner.isExpired()) {
-                    cleanUpExpiredLocked(pending)
-                    return@withLock
-                }
-                if (isAlreadyRestored(pending)) return@withLock
-                restoreLocked(effectiveScope, pending)
+            reconcileNow(effectiveScope, signaledDownloadId)
+        }
+    }
+
+    /**
+     * Suspend-вариант [reconcile] для вызовов из `BroadcastReceiver.goAsync()`,
+     * которым нужно дождаться завершения сверки перед вызовом `finish()`.
+     */
+    suspend fun reconcileNow(scope: CoroutineScope, signaledDownloadId: Long? = null) {
+        downloadMutex.withLock {
+            if (monitorJob?.isActive == true) return@withLock
+            val pending = store.loadPendingDownload() ?: return@withLock
+            if (signaledDownloadId != null && pending.downloadId != null && pending.downloadId != signaledDownloadId) {
+                return@withLock
             }
+            if (cleaner.isExpired()) {
+                cleanUpExpiredLocked(pending)
+                return@withLock
+            }
+            if (isAlreadyRestored(pending)) return@withLock
+            restoreLocked(scope, pending)
         }
     }
 
@@ -138,7 +146,15 @@ class UpdateDownloadCoordinator(
         apkFilePath: String
     ) {
         _state.value = UpdateDownloadState.Requesting
-        val downloadId = downloadPort.enqueue(manifest)
+        val downloadId = runCatching { downloadPort.enqueue(manifest) }
+            .getOrElse { error ->
+                failDownload(
+                    manifest,
+                    error.message ?: "Недопустимый URL загрузки обновления",
+                    clearRecord = true
+                )
+                return
+            }
         store.saveDownloadId(downloadId)
         active = ActiveDownload(downloadId, manifest, apkFilePath)
         monitorJob = scope.launch { monitorDownload(downloadId, manifest) }
@@ -253,7 +269,22 @@ class UpdateDownloadCoordinator(
         store.saveDownloadId(downloadId)
         active = ActiveDownload(downloadId, pending.manifest, pending.apkFilePath)
         autoContinueEligible = false
-        monitorJob = scope.launch { monitorDownload(downloadId, pending.manifest) }
+        when (val status = downloadPort.pollStatus(downloadId)) {
+            is DownloadStatus.Successful -> {
+                verifyAndComplete(pending.manifest, status.filePath, status.completedAtMillis)
+            }
+            is DownloadStatus.Failed -> {
+                failDownload(pending.manifest, status.reason, clearRecord = false)
+            }
+            DownloadStatus.NotFound -> {
+                failDownload(pending.manifest, "Загрузка была удалена вне приложения", clearRecord = true)
+            }
+            DownloadStatus.Pending,
+            is DownloadStatus.Running,
+            DownloadStatus.Paused -> {
+                monitorJob = scope.launch { monitorDownload(downloadId, pending.manifest) }
+            }
+        }
     }
 
     private suspend fun resumeUnqueuedDownloadLocked(scope: CoroutineScope, pending: PendingDownload) {

@@ -1,10 +1,13 @@
 package com.mobilemail.data.sync
 
+import android.util.Log
+import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.model.Attachment
-import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.model.toDomain
+import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.util.LogRedactor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,27 +26,38 @@ internal object OfflineQueueSendExecutor {
      *   чтобы завершение процесса после этого момента не привело к слепой повторной отправке.
      */
     suspend fun execute(
-        repository: ComposeRepository,
+        repository: IComposeRepository,
         payload: String,
         fromEmail: String,
-        onBeforeSubmission: suspend () -> Unit
+        onBeforeSubmission: suspend () -> Unit,
+        onPayloadUpdated: suspend (String) -> Unit = {}
     ): Result<Unit> {
         val json = JSONObject(payload)
         val to = json.getJSONArray("to").toStringList()
         val sourceAttachments = attachments(payload)
-        val attachments: List<com.mobilemail.domain.model.Attachment> = sourceAttachments
-            .map { attachment ->
-                if (attachment.isUploaded) {
-                    attachment.toDomain()
-                } else {
-                    val bytes = OfflineAttachmentStorage.read(requireNotNull(attachment.localFilePath))
-                    repository.uploadAttachment(bytes, attachment.mime, attachment.filename).fold(
-                        onError = { throw it },
-                        onSuccess = { uploaded -> uploaded }
-                    )
+        val jsonAttachments = json.optJSONArray("attachments")
+        val attachments = sourceAttachments.mapIndexed { index, attachment ->
+            if (attachment.isUploaded) {
+                attachment.toDomain()
+            } else {
+                val bytes = OfflineAttachmentStorage.read(requireNotNull(attachment.localFilePath))
+                val uploaded = repository.uploadAttachment(bytes, attachment.mime, attachment.filename).fold(
+                    onError = { throw it },
+                    onSuccess = { it }
+                )
+                jsonAttachments?.optJSONObject(index)?.let { item ->
+                    item.put("id", uploaded.id)
+                    item.put("filename", uploaded.filename)
+                    item.put("mime", uploaded.mime)
+                    item.put("size", uploaded.size)
+                    item.put("localFilePath", attachment.localFilePath)
+                    item.put("isUploaded", true)
                 }
+                onPayloadUpdated(json.toString())
+                uploaded
             }
-        return repository.sendMessage(
+        }
+        return repository.sendMessageWithResult(
             from = fromEmail,
             to = to,
             subject = json.optString("subject"),
@@ -53,7 +67,14 @@ internal object OfflineQueueSendExecutor {
             onBeforeSubmission = onBeforeSubmission
         ).fold(
             onError = { Result.Error(it) },
-            onSuccess = {
+            onSuccess = { sendResult ->
+                if (!sendResult.updateWarning.isNullOrBlank()) {
+                    Log.w(
+                        "OfflineQueueSendExecutor",
+                        "Письмо отправлено, но обновление черновика не выполнено: " +
+                            LogRedactor.redact("submissionId=${sendResult.submissionId}, warning=${sendResult.updateWarning}")
+                    )
+                }
                 Result.Success(Unit)
             }
         )
@@ -93,3 +114,17 @@ internal object OfflineQueueSendExecutor {
         }
     }
 }
+
+/**
+ * Сохраняет обновлённый payload операции очереди, не меняя её статус.
+ *
+ * @return True, если строка операции ещё существовала и была обновлена.
+ */
+internal suspend fun PendingOperationDao.updateOperationPayload(id: Long, payload: String): Boolean =
+    updatePayload(id, payload) > 0
+
+/**
+ * Операция исчезла из очереди, пока выполнялось сохранение вложений.
+ */
+internal class QueueOperationRemovedException(val operationId: Long) :
+    Exception("Операция $operationId удалена из очереди")

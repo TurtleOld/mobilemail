@@ -612,7 +612,7 @@ class MailRepository(
             val account = session.accounts[id]
             account?.let {
                 Log.d("MailRepository", "Аккаунт найден: ${it.id}, имя: ${it.name}")
-                it.toDomainAccount(id)
+                it.toDomainAccount(id, sessionUsername = session.username)
             } ?: error("AccountId не найден в сессии")
         } ?: error("AccountId не найден в сессии")
     }.onError { e ->

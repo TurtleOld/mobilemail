@@ -30,6 +30,8 @@ internal class FakeLocalPendingOperationDao(
         updatedAt: Long
     ) = Unit
 
+    override suspend fun updatePayload(id: Long, payload: String): Int = 0
+
     override suspend fun deleteById(id: Long) {
         operations.removeAll { it.id == id }
     }

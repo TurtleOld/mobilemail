@@ -1,5 +1,6 @@
 package com.mobilemail.domain.port
 
+import com.mobilemail.domain.model.UpdateReleaseManifest
 import kotlinx.coroutines.flow.Flow
 
 /** Результат постановки APK в системный установщик. */
@@ -44,8 +45,12 @@ interface UpdateInstallPort {
     /** Открывает системные настройки разрешения установки только для этого приложения. */
     fun openInstallPermissionSettings(): Boolean
 
-    /** Передаёт APK системному установщику; [attemptId] вернётся в callback. */
-    suspend fun startInstall(apkFilePath: String, attemptId: Long): InstallStartResult
+    /** Передаёт APK системному установщику с потоковой проверкой по [manifest]; [attemptId] вернётся в callback. */
+    suspend fun startInstall(
+        apkFilePath: String,
+        manifest: UpdateReleaseManifest,
+        attemptId: Long
+    ): InstallStartResult
 
     /**
      * Запускает отложенное системное подтверждение, если установщик его запросил.

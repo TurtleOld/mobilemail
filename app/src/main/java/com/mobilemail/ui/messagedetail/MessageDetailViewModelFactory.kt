@@ -11,7 +11,8 @@ class MessageDetailViewModelFactory(
     private val session: SavedSession,
     private val messageId: String,
     private val database: AppDatabase? = null,
-    private val sourceFolderId: String? = null
+    private val sourceFolderId: String? = null,
+    private val onOpenOutbox: () -> Unit = {}
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -21,7 +22,8 @@ class MessageDetailViewModelFactory(
                 session,
                 messageId,
                 database,
-                sourceFolderId = sourceFolderId
+                sourceFolderId = sourceFolderId,
+                onOpenOutbox = onOpenOutbox
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")

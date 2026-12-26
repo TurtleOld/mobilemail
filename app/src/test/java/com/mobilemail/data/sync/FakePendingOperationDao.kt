@@ -9,11 +9,20 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
+private val failedStatuses = setOf(
+    OfflineQueueManager.STATUS_FAILED,
+    OfflineQueueManager.STATUS_PERMANENT_FAILED
+)
+
+private val retryableStatuses = failedStatuses + OfflineQueueManager.STATUS_UNKNOWN_OUTCOME
+
 internal fun operation(
     id: Long,
     type: String,
     payload: String = JSONObject().put("messageId", "message-$id").toString(),
-    status: String = OfflineQueueManager.STATUS_PENDING
+    status: String = OfflineQueueManager.STATUS_PENDING,
+    attemptCount: Int = 0,
+    lastError: String? = null
 ) = PendingOperationEntity(
     id = id,
     type = type,
@@ -22,8 +31,8 @@ internal fun operation(
     accountId = "account",
     payload = payload,
     status = status,
-    attemptCount = 0,
-    lastError = null,
+    attemptCount = attemptCount,
+    lastError = lastError,
     createdAt = id,
     updatedAt = id
 )
@@ -126,6 +135,21 @@ internal class FakePendingOperationDao(initial: List<PendingOperationEntity>) : 
         }
     }
 
+    override suspend fun updatePayload(id: Long, payload: String): Int {
+        var updated = 0
+        updateOperations { list ->
+            list.map { item ->
+                if (item.id == id) {
+                    updated++
+                    item.copy(payload = payload)
+                } else {
+                    item
+                }
+            }
+        }
+        return updated
+    }
+
     override suspend fun deleteById(id: Long) {
         updateOperations { list -> list.filterNot { it.id == id } }
     }
@@ -181,15 +205,46 @@ internal class FakePendingOperationDao(initial: List<PendingOperationEntity>) : 
 
     override suspend fun getActiveReadStatusOperations(): List<PendingOperationEntity> = error("not used")
 
-    override suspend fun getFailedOperations(server: String, email: String): List<PendingOperationEntity> = error("not used")
+    override suspend fun getFailedOperations(server: String, email: String): List<PendingOperationEntity> =
+        getForAccount(server, email).filter { it.status in failedStatuses }
 
     override suspend fun delete(id: Long) {
         updateOperations { list -> list.filterNot { it.id == id } }
     }
 
-    override suspend fun retryById(id: Long, updatedAt: Long) = error("not used")
+    override suspend fun retryById(id: Long, updatedAt: Long) {
+        updateOperations { list ->
+            list.map { item ->
+                if (item.id == id && item.status in retryableStatuses) {
+                    item.copy(
+                        status = OfflineQueueManager.STATUS_PENDING,
+                        attemptCount = 0,
+                        lastError = null,
+                        updatedAt = updatedAt
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+    }
 
-    override suspend fun retryAllFailed(server: String, email: String, updatedAt: Long) = error("not used")
+    override suspend fun retryAllFailed(server: String, email: String, updatedAt: Long) {
+        updateOperations { list ->
+            list.map { item ->
+                if (item.server == server && item.email == email && item.status in failedStatuses) {
+                    item.copy(
+                        status = OfflineQueueManager.STATUS_PENDING,
+                        attemptCount = 0,
+                        lastError = null,
+                        updatedAt = updatedAt
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+    }
 
     override suspend fun clearFailed(server: String, email: String) = error("not used")
 

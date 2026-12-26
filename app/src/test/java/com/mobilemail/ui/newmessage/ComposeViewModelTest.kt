@@ -9,6 +9,8 @@ import com.mobilemail.data.security.FileBackedSecureStringStore
 import com.mobilemail.data.security.SecureComposeDraftStore
 import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.data.sync.AttachmentFileStore
+import com.mobilemail.data.sync.FakePendingOperationDao
+import com.mobilemail.data.sync.QueuedAttachmentCleanup
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailAddress
@@ -20,6 +22,8 @@ import com.mobilemail.domain.repository.IComposeRepository
 import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -28,6 +32,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -41,6 +46,9 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ComposeViewModelTest : ComposeViewModelTestBase() {
 
@@ -114,6 +122,71 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
         assertTrue(saved.attachments.single().isUploaded)
         assertEquals(3, repository.uploadAttempts)
         assertEquals(2, repository.saveCalls.size)
+    }
+
+    @Test
+    fun `orphan cleanup does not delete attachment added to an open draft`() = runTest {
+        val storeRoot = File(tempDir, "draft-race-attachments").apply { mkdirs() }
+        val attachmentStore = AttachmentFileStore(storeRoot)
+        val innerDraftStore = openDraftStore(File(tempDir, "draft-race.json"))
+        val saveEntered = CountDownLatch(1)
+        val allowSave = CountDownLatch(1)
+        val draftStore = BlockingSaveDraftStore(innerDraftStore, saveEntered, allowSave)
+        val viewModel = createViewModel(
+            repository = RecordingRepository(),
+            attachmentStore = attachmentStore,
+            draftStore = draftStore
+        )
+        val addJob = async(Dispatchers.Default) {
+            viewModel.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+        }
+        try {
+            assertTrue(withContext(Dispatchers.IO) { saveEntered.await(5, TimeUnit.SECONDS) })
+            val path = viewModel.uiState.value.attachments.single().localFilePath!!
+            assertTrue(File(path).isFile)
+            val providerCalled = AtomicBoolean(false)
+            val cleanupJob = async(Dispatchers.Default) {
+                QueuedAttachmentCleanup.cleanupOrphans(
+                    dao = FakePendingOperationDao(emptyList()),
+                    store = attachmentStore,
+                    readDraftAttachmentPaths = {
+                        providerCalled.set(true)
+                        draftStore.attachmentPaths()
+                    }
+                )
+            }
+
+            delay(100)
+            assertFalse("cleanup must wait until draft reference is saved", providerCalled.get())
+            assertTrue(File(path).isFile)
+
+            allowSave.countDown()
+            addJob.await()
+            cleanupJob.await()
+
+            assertTrue(providerCalled.get())
+            assertTrue(File(path).isFile)
+            assertEquals(path, innerDraftStore.attachmentPaths().single())
+        } finally {
+            allowSave.countDown()
+            addJob.cancel()
+        }
+    }
+
+    @Test
+    fun `attachment copies are stored under local server and email identity`() = runTest {
+        val storeRoot = File(tempDir, "identity-attachments").apply { mkdirs() }
+        val store = AttachmentFileStore(storeRoot)
+        val repository = RecordingRepository().apply { uploadFailure = IOException("нет сети") }
+        val viewModel = createViewModel(repository, attachmentStore = store)
+
+        viewModel.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+        val path = viewModel.uiState.value.attachments.single().localFilePath!!
+        assertTrue(File(path).isFile)
+
+        store.clearAccount(LocalAccountIdentity.of(SERVER, EMAIL))
+
+        assertFalse(File(path).exists())
     }
 
     @Test
@@ -441,12 +514,14 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
         viewModel.updateSubject("Тема")
         viewModel.updateBody("Текст")
         assertNotNull(store.snapshot())
+        var discarded = false
 
-        viewModel.discardDraft()
+        viewModel.discardDraft { discarded = true }
 
         assertNull(openDraftStore(storeFile).snapshot())
         assertEquals(ComposeDraft(), viewModel.draft.value)
         assertTrue(viewModel.uiState.value.attachments.isEmpty())
+        assertTrue(discarded)
     }
 
     @Test
@@ -607,5 +682,17 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
         )
         assertEquals("", secondAgain.draft.value.subject)
         assertEquals("Второй", secondAgain.draft.value.body)
+    }
+}
+
+private class BlockingSaveDraftStore(
+    private val delegate: ComposeDraftStore,
+    private val saveEntered: CountDownLatch,
+    private val allowSave: CountDownLatch
+) : ComposeDraftStore by delegate {
+    override fun save(accountKey: String, draftKey: String, draft: StoredComposeDraft) {
+        saveEntered.countDown()
+        check(allowSave.await(5, TimeUnit.SECONDS)) { "draft save gate timed out" }
+        delegate.save(accountKey, draftKey, draft)
     }
 }
