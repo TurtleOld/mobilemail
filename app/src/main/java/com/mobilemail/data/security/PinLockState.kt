@@ -20,6 +20,11 @@ object PinLockState {
 }
 
 object PinLockPolicy {
+    fun shouldActivatePinGate(
+        pinConfigState: PinConfigState,
+        hasRestorableSession: Boolean,
+    ): Boolean = hasRestorableSession && pinConfigState !is PinConfigState.Disabled
+
     fun shouldLockOnBackground(
         isChangingConfigurations: Boolean,
         pinConfigState: PinConfigState,

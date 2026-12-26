@@ -59,6 +59,7 @@ import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
 import com.mobilemail.domain.usecase.ResolveValidSessionUseCase
 import com.mobilemail.notifications.NtfyPushStateCleaner
 import com.mobilemail.notifications.PushNavigationStore
+import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.login.LoginScreen
 import com.mobilemail.ui.login.LoginViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailScreen
@@ -93,6 +94,7 @@ import com.mobilemail.domain.model.UpdateDownloadState
 import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.BuildConfig
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.security.PinManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -299,7 +301,17 @@ fun AppNavGraph(
                     factory = object : ViewModelProvider.Factory {
                         override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                             @Suppress("UNCHECKED_CAST")
-                            return LoginViewModel(application, autoLoginEnabled = true) as T
+                            return LoginViewModel(
+                                application = application,
+                                autoLoginEnabled = true,
+                                beforeSaveSession = {
+                                    prepareCleanSessionBeforeLogin(
+                                        application = application,
+                                        database = database,
+                                        preferencesManager = preferencesManager,
+                                    )
+                                }
+                            ) as T
                         }
                     }
                 )
@@ -504,7 +516,8 @@ fun AppNavGraph(
                 swipeLeftAction = swipeLeftAction,
                 onLogout = {
                     activityScope.launch {
-                        logoutAccountUseCase(
+                        WipeEpoch.advance()
+                        val loggedOut = logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
                             unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                             revokeTokens = { targetServer, targetEmail ->
@@ -516,7 +529,9 @@ fun AppNavGraph(
                                 )
                             },
                             clearTokens = { targetServer, targetEmail ->
-                                tokenStore.clearTokens(targetServer, targetEmail)
+                                WipeEpoch.withWipeLock {
+                                    tokenStore.clearTokens(targetServer, targetEmail)
+                                }
                             },
                             clearDraft = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
@@ -549,44 +564,27 @@ fun AppNavGraph(
                                 )
                                 RemoteContentAllowanceStore.clearAccount(localAccountId)
                             },
-                            clearLocalCache = { loggedOutSession ->
-                                withContext(Dispatchers.IO) {
-                                    val localAccountId = LocalAccountIdentity.of(
-                                        loggedOutSession.server,
-                                        loggedOutSession.email
-                                    )
-                                    WipeEpoch.withSuspendWipeLock {
-                                        database.messageDao().deleteMessagesByAccount(localAccountId)
-                                        database.folderDao().deleteFoldersByAccount(localAccountId)
-                                        database.syncStateDao().deleteByAccount(localAccountId)
-                                        val removedOperations = database.pendingOperationDao().getAll().filter {
-                                            it.server == loggedOutSession.server && it.email == loggedOutSession.email
-                                        }
-                                        database.pendingOperationDao().deleteByAccount(
-                                            loggedOutSession.server,
-                                            loggedOutSession.email
-                                        )
-                                        com.mobilemail.data.sync.QueuedAttachmentCleanup.releaseForOperations(
-                                            application,
-                                            removedOperations
-                                        )
-                                    }
-                                }
+                            clearLocalCache = { _ ->
+                                clearAllLocalSessionData(application, database)
                             },
-                            shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
-                        )
-                        if (preferencesManager.isClearCacheOnLogoutEnabled()) {
-                            RemoteContentAllowanceStore.clearAll()
-                            withContext(Dispatchers.IO) {
-                                database.clearAllTables()
-                                withAttachmentStorageLock {
-                                    OfflineAttachmentStorage.forContext(application).clearAll()
+                            clearJmapCache = { JmapOAuthClient.clearCache() },
+                            clearPin = {
+                                val cleared = withContext(Dispatchers.IO) { PinManager(application).clearPin() }
+                                if (cleared) {
+                                    PinLockState.updatePinEnabled(false)
+                                    PinLockState.update(false)
                                 }
-                                IncomingAttachmentStorage.forContext(application).clearAll()
-                                NtfyPushStateCleaner.forContext(application).clearAll()
+                                cleared
                             }
+                        )
+                        if (!loggedOut) {
+                            viewModel.handleBackgroundActionError(
+                                AppError.UnknownError(
+                                    "Не удалось сбросить PIN. Попробуйте выйти из аккаунта ещё раз."
+                                )
+                            )
+                            return@launch
                         }
-                        JmapOAuthClient.clearCache()
                         navController.navigate(AppRoutes.Login) {
                             popUpTo(0) { inclusive = true }
                         }
@@ -805,6 +803,41 @@ fun AppNavGraph(
                 onMessageMoved = bridgeCoordinator::onMessageMoved,
                 onReadStatusChanged = bridgeCoordinator::onReadStatusChanged
             )
+        }
+    }
+}
+
+private suspend fun prepareCleanSessionBeforeLogin(
+    application: Application,
+    database: AppDatabase,
+    preferencesManager: PreferencesManager,
+): Boolean {
+    WipeEpoch.advance()
+    preferencesManager.clearSession()
+    clearAllLocalSessionData(application, database)
+    JmapOAuthClient.clearCache()
+    val cleared = withContext(Dispatchers.IO) { PinManager(application).clearPin() }
+    if (cleared) {
+        PinLockState.update(false)
+        PinLockState.updatePinEnabled(false)
+    }
+    return cleared
+}
+
+private suspend fun clearAllLocalSessionData(
+    application: Application,
+    database: AppDatabase,
+) {
+    RemoteContentAllowanceStore.clearAll()
+    withContext(Dispatchers.IO) {
+        WipeEpoch.withSuspendWipeLock {
+            database.clearAllTables()
+            withAttachmentStorageLock {
+                OfflineAttachmentStorage.forContext(application).clearAll()
+            }
+            IncomingAttachmentStorage.forContext(application).clearAll()
+            ComposeDraftCleanup.forApplication(application).clearAll()
+            NtfyPushStateCleaner.forContext(application).clearAll()
         }
     }
 }
