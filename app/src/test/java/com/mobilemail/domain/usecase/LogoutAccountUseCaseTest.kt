@@ -19,12 +19,11 @@ class LogoutAccountUseCaseTest {
     private val useCase = LogoutAccountUseCase()
 
     @Test
-    fun `invoke unsubscribes revokes clears tokens and removes account in order`() = runTest {
+    fun `invoke unsubscribes revokes clears tokens and clears session in order`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
-        val expectedNext = SavedSession("https://mail.example.com", "other@example.com", "acc-2")
 
-        val result = useCase(
+        useCase(
             session = session,
             unsubscribeTopic = { accountId ->
                 calls += "unsubscribe:$accountId"
@@ -35,9 +34,8 @@ class LogoutAccountUseCaseTest {
             clearTokens = { server, email ->
                 calls += "clear:$server:$email"
             },
-            removeSavedAccount = { server, email ->
-                calls += "remove:$server:$email"
-                expectedNext
+            clearSession = {
+                calls += "clearSession"
             }
         )
 
@@ -46,11 +44,10 @@ class LogoutAccountUseCaseTest {
                 "unsubscribe:acc-1",
                 "revoke:https://mail.example.com:user@example.com",
                 "clear:https://mail.example.com:user@example.com",
-                "remove:https://mail.example.com:user@example.com"
+                "clearSession"
             ),
             calls
         )
-        assertEquals(expectedNext, result)
     }
 
     @Test
@@ -63,7 +60,7 @@ class LogoutAccountUseCaseTest {
             unsubscribeTopic = { calls += "unsubscribe" },
             revokeTokens = { _, _ -> throw java.io.IOException("network error") },
             clearTokens = { _, _ -> calls += "clear" },
-            removeSavedAccount = { _, _ -> null }
+            clearSession = {}
         )
 
         // revocation failure must not prevent token clearing
@@ -80,10 +77,7 @@ class LogoutAccountUseCaseTest {
             unsubscribeTopic = { calls += "unsubscribe" },
             revokeTokens = { _, _ -> calls += "revoke" },
             clearTokens = { _, _ -> calls += "clearTokens" },
-            removeSavedAccount = { _, _ ->
-                calls += "remove"
-                null
-            },
+            clearSession = { calls += "remove" },
             clearLocalCache = { clearedSession ->
                 calls += "clearCache:${clearedSession.server}:${clearedSession.email}"
             },
@@ -121,10 +115,9 @@ class LogoutAccountUseCaseTest {
             unsubscribeTopic = {},
             revokeTokens = { _, _ -> throw java.io.IOException("network error") },
             clearTokens = { _, _ -> },
-            removeSavedAccount = { _, _ ->
+            clearSession = {
                 assertEquals("e-1", cursorStore.get(removedTopic))
                 assertEquals(setOf("m-1", "m-2"), boundary.activeMessageIds().toSet())
-                null
             },
             clearPushState = { loggedOutSession -> cleaner.clearAccount(loggedOutSession.accountId) }
         )
@@ -144,7 +137,7 @@ class LogoutAccountUseCaseTest {
             unsubscribeTopic = { calls += "unsubscribe" },
             revokeTokens = { _, _ -> calls += "revoke" },
             clearTokens = { _, _ -> calls += "clearTokens" },
-            removeSavedAccount = { _, _ -> null },
+            clearSession = {},
             clearIncomingAttachmentCache = { clearedSession ->
                 calls += "clearIncoming:${clearedSession.server}:${clearedSession.email}"
             },
@@ -172,7 +165,7 @@ class LogoutAccountUseCaseTest {
             unsubscribeTopic = {},
             revokeTokens = { _, _ -> },
             clearTokens = { _, _ -> },
-            removeSavedAccount = { _, _ -> null },
+            clearSession = {},
             shouldClearLocalCache = { false },
             clearDraft = { clearedSession ->
                 calls += "clearDraft:${clearedSession.server}:${clearedSession.email}"

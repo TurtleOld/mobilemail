@@ -14,6 +14,7 @@ import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.PrimaryAccounts
 import com.mobilemail.data.oauth.OAuthAccessTokenProvider
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
+import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthRefreshFailure
 import com.mobilemail.data.oauth.OAuthRefreshFailureClassifier
 import com.mobilemail.data.oauth.OAuthServerMetadata
@@ -22,6 +23,7 @@ import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.util.normalizeServerUrl
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -39,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -52,7 +55,8 @@ class JmapOAuthClient(
     private val accountId: String,
     private val tokenStoreAccess: TokenStoreAccess,
     private val metadata: OAuthServerMetadata,
-    private val clientId: String
+    private val clientId: String,
+    baseHttpClient: OkHttpClient = OAuthHttpClientFactory.sharedClient
 ) : JmapApi {
     companion object {
         private const val HTTP_SERVER_ERROR = 500
@@ -69,11 +73,12 @@ class JmapOAuthClient(
             metadata: OAuthServerMetadata,
             clientId: String
         ): JmapOAuthClient {
-            val key = "$serverUrl:$email"
+            val normalizedServer = serverUrl.normalizeServerUrl()
+            val key = "$normalizedServer:$email"
             synchronized(lock) {
                 return clientCache.getOrPut(key) {
                     JmapOAuthClient(
-                        serverUrl,
+                        normalizedServer,
                         email,
                         accountId,
                         AndroidTokenStoreAccess(tokenStore),
@@ -84,6 +89,37 @@ class JmapOAuthClient(
             }
         }
 
+        fun getOrCreate(
+            serverUrl: String,
+            email: String,
+            accountId: String,
+            tokenStore: TokenStoreAccess,
+            metadata: OAuthServerMetadata,
+            clientId: String
+        ): JmapOAuthClient {
+            val normalizedServer = serverUrl.normalizeServerUrl()
+            val key = "$normalizedServer:$email"
+            synchronized(lock) {
+                return clientCache.getOrPut(key) {
+                    JmapOAuthClient(
+                        normalizedServer,
+                        email,
+                        accountId,
+                        tokenStore,
+                        metadata,
+                        clientId
+                    )
+                }
+            }
+        }
+
+        fun evict(serverUrl: String, email: String) {
+            val key = "${serverUrl.normalizeServerUrl()}:$email"
+            synchronized(lock) {
+                clientCache.remove(key)
+            }
+        }
+
         fun clearCache() {
             synchronized(lock) {
                 clientCache.clear()
@@ -91,17 +127,25 @@ class JmapOAuthClient(
         }
     }
 
-    private val tokenRefresh = OAuthTokenRefresh(metadata, clientId, OAuthHttpClientFactory.forTokenRefresh())
+    private val serverUrl = baseUrl.normalizeServerUrl()
+    private val trustedOrigin = OAuthOriginValidator.requireHttpsOrigin(serverUrl, "serverUrl")
+    private val tokenRefresh = OAuthTokenRefresh(
+        metadata,
+        clientId,
+        OAuthHttpClientFactory.forTokenRefresh(baseHttpClient)
+    )
     private val accessTokenProvider = JmapAccessTokenProvider()
-    private val client = OAuthHttpClientFactory.authorizedClient(accessTokenProvider)
+    private val client = OAuthHttpClientFactory.authorizedClient(
+        tokenProvider = accessTokenProvider,
+        trustedOrigin = trustedOrigin,
+        baseClient = baseHttpClient
+    )
 
     private var session: JmapSession? = null
 
     private val sessionMutex = Mutex()
     private val tokenMutex = Mutex()
     private val requestSemaphore = Semaphore(permits = 2)
-
-    private val serverUrl = baseUrl.trimEnd('/')
 
     private suspend fun resolveAccessToken(): String = tokenMutex.withLock {
         val stored = tokenStoreAccess.getTokens(serverUrl, email)
@@ -216,7 +260,7 @@ class JmapOAuthClient(
             }
 
             if (code != 200) {
-                throw JmapHttpException(code, "JMAP session failed: код $code, ответ: ${body.take(200)}")
+                throw JmapHttpException(code, "JMAP session failed: код $code")
             }
 
             val created = parseSession(JSONObject(body))
@@ -256,10 +300,24 @@ class JmapOAuthClient(
         }
 
         return JmapSession(
-            apiUrl = json.getString("apiUrl"),
-            downloadUrl = json.getString("downloadUrl"),
-            uploadUrl = json.getString("uploadUrl"),
-            eventSourceUrl = json.optStringOrNull("eventSourceUrl"),
+            apiUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("apiUrl"),
+                trustedOrigin,
+                "apiUrl"
+            ),
+            downloadUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("downloadUrl"),
+                trustedOrigin,
+                "downloadUrl"
+            ),
+            uploadUrl = OAuthOriginValidator.requireSameOriginHttps(
+                json.getString("uploadUrl"),
+                trustedOrigin,
+                "uploadUrl"
+            ),
+            eventSourceUrl = json.optStringOrNull("eventSourceUrl")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, trustedOrigin, "eventSourceUrl")
+            },
             accounts = accounts,
             primaryAccounts = primaryAccounts,
             capabilities = null
@@ -587,10 +645,9 @@ class JmapOAuthClient(
                     "JMAP-сервер ответил ${response.code}: результат запроса неизвестен"
                 )
             }
-            val errBody = LogRedactor.redact(responseBody.take(200))
             throw JmapHttpException(
                 response.code,
-                "JMAP request failed: код ${response.code}, сообщение: ${response.message}, ответ: $errBody"
+                "JMAP request failed: код ${response.code}, сообщение: ${LogRedactor.redact(response.message)}"
             )
         }
 
@@ -773,14 +830,14 @@ class JmapOAuthClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: java.net.UnknownHostException) {
-            Log.e("JmapOAuthClient", "Ошибка подключения к серверу", e)
+            Log.e("JmapOAuthClient", "Ошибка подключения к серверу: ${LogRedactor.redact(e.message)}")
             throw IllegalStateException("Сервер не найден. Проверьте адрес сервера.", e)
         } catch (e: java.net.ConnectException) {
-            Log.e("JmapOAuthClient", "Ошибка подключения", e)
+            Log.e("JmapOAuthClient", "Ошибка подключения: ${LogRedactor.redact(e.message)}")
             throw IllegalStateException("Не удалось подключиться к серверу. Проверьте адрес сервера.", e)
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            Log.e("JmapOAuthClient", "Ошибка загрузки вложения", e)
+            Log.e("JmapOAuthClient", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
             throw e
         }
     }
@@ -836,7 +893,7 @@ class JmapOAuthClient(
         if (!response.isSuccessful) {
             throw JmapHttpException(
                 response.code,
-                "Upload failed: код ${response.code}, ответ: ${LogRedactor.redact(responseBody.take(200))}"
+                "Upload failed: код ${response.code}"
             )
         }
 
@@ -995,12 +1052,15 @@ class JmapOAuthClient(
             val destroyed = destroyedIds != null &&
                 (0 until destroyedIds.length()).any { destroyedIds.optString(it) == draftId }
             if (!destroyed) {
-                Log.w("JmapOAuthClient", "Старая версия черновика не удалена: id=$draftId, ответ=$setResponse")
+                Log.w("JmapOAuthClient", "Старая версия черновика не удалена: ${LogRedactor.redact("id=$draftId, ответ=$setResponse")}")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("JmapOAuthClient", "Не удалось удалить старую версию черновика: id=$draftId", e)
+            Log.w(
+                "JmapOAuthClient",
+                "Не удалось удалить старую версию черновика: ${LogRedactor.redact("id=$draftId, error=${e.message}")}"
+            )
         }
     }
 
@@ -1075,11 +1135,14 @@ class JmapOAuthClient(
             if (!updatedOk) {
                 Log.w(
                     "JmapOAuthClient",
-                    "Перемещение в Sent могло не выполниться: emailId=$resolvedDraftId, response=${data ?: first.toString()}"
+                    "Перемещение в Sent могло не выполниться: ${LogRedactor.redact("emailId=$resolvedDraftId, response=${data ?: first}")}"
                 )
             }
         } catch (e: Exception) {
-            Log.w("JmapOAuthClient", "Не удалось переместить письмо из Drafts в Sent", e)
+            Log.w(
+                "JmapOAuthClient",
+                "Не удалось переместить письмо из Drafts в Sent: ${LogRedactor.redact(e.message)}"
+            )
         }
     }
 

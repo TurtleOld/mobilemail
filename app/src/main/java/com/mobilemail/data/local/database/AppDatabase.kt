@@ -164,7 +164,9 @@ abstract class AppDatabase : RoomDatabase() {
         private fun readLegacyAccountOwners(context: Context): Map<String, String> {
             return runCatching {
                 runBlocking {
-                    LocalAccountIdentity.legacyOwners(PreferencesManager(context).getSavedAccounts())
+                    LocalAccountIdentity.legacyOwners(
+                        PreferencesManager(context).getLegacySavedAccounts()
+                    )
                 }
             }.getOrElse { error ->
                 Log.w("AppDatabase", "Cannot read saved accounts for cache migration", error)

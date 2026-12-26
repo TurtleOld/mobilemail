@@ -33,10 +33,9 @@ class MailSyncWorker(
     private suspend fun syncSavedAccounts(application: Application): MailSyncSummary {
         val preferencesManager = PreferencesManager(application)
         val database = AppDatabase.getInstance(application)
-        return preferencesManager.getSavedAccounts()
-            .fold(MailSyncSummary(syncedCount = 0, failedCount = 0, skippedCount = 0)) { summary, session ->
-                summary + syncSession(application, database, session)
-            }
+        val session = preferencesManager.getSavedSession()
+            ?: return MailSyncSummary(syncedCount = 0, failedCount = 0, skippedCount = 0)
+        return syncSession(application, database, session)
     }
 
     private suspend fun syncSession(
@@ -113,12 +112,4 @@ class MailSyncWorker(
             )
         }
     }
-}
-
-private operator fun MailSyncSummary.plus(other: MailSyncSummary): MailSyncSummary {
-    return MailSyncSummary(
-        syncedCount = syncedCount + other.syncedCount,
-        failedCount = failedCount + other.failedCount,
-        skippedCount = skippedCount + other.skippedCount
-    )
 }

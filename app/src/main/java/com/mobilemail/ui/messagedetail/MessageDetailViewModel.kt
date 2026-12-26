@@ -24,6 +24,7 @@ import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.NotificationState
+import com.mobilemail.util.LogRedactor
 import com.mobilemail.domain.common.fold
 import com.mobilemail.util.FileManager
 import kotlinx.coroutines.Job
@@ -80,6 +81,7 @@ class MessageDetailViewModel(
     private val tokenStore by lazy { TokenStore(app) }
     private val preferencesManager by lazy { PreferencesManager(app) }
     private val attachmentJobs = ConcurrentHashMap.newKeySet<Job>()
+    val accountKey: String = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
 
     private var onReadStatusChangedCallback: ((String, Boolean) -> Unit)? = null
     private var pendingDetailAction: PendingDetailAction? = null
@@ -118,7 +120,7 @@ class MessageDetailViewModel(
                     accountKey = localAccountId
                 )
             } catch (e: Exception) {
-                Log.e("MessageDetailViewModel", "Ошибка инициализации клиента", e)
+                Log.e("MessageDetailViewModel", "Ошибка инициализации клиента: ${LogRedactor.redact(e.message)}")
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     error = ErrorMapper.mapException(e)
@@ -160,7 +162,7 @@ class MessageDetailViewModel(
             val mailRepository = repository ?: return@launch
             mailRepository.getMessage(messageId).fold(
                 onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка загрузки письма", e)
+                    Log.e("MessageDetailViewModel", "Ошибка загрузки письма: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         error = ErrorMapper.mapException(e)
@@ -175,7 +177,10 @@ class MessageDetailViewModel(
 
                     // Автоматически помечаем как прочитанное, если оно непрочитанное
                     // Делаем это ДО обновления UI, чтобы статус сразу был правильным
-                    if (message.flags.unread && !hasPendingLocalReadStatus) {
+                    val shouldMarkRead = message.flags.unread &&
+                        !hasPendingLocalReadStatus &&
+                        !PinLockState.isLocked.value
+                    if (shouldMarkRead) {
                         Log.d("MessageDetailViewModel", "Письмо непрочитанное, автоматически помечаем как прочитанное")
                         markAsReadSilently(message)
                     } else {
@@ -184,7 +189,7 @@ class MessageDetailViewModel(
 
                     // Обновляем UI с правильным статусом
                     _uiState.value = _uiState.value.copy(
-                        message = if (message.flags.unread && !hasPendingLocalReadStatus) {
+                        message = if (shouldMarkRead) {
                             // Если было непрочитанным, сразу обновляем статус в UI
                             message.copy(flags = message.flags.copy(unread = false))
                         } else {
@@ -198,9 +203,12 @@ class MessageDetailViewModel(
     }
     
     private fun markAsReadSilently(initialMessage: com.mobilemail.domain.model.MessageDetail) {
+        if (PinLockState.isLocked.value) return
         viewModelScope.launch {
+            if (PinLockState.isLocked.value) return@launch
             Log.d("MessageDetailViewModel", "Начало автоматической пометки как прочитанного")
             val actionsRepo = messageActionsRepository ?: return@launch
+            if (PinLockState.isLocked.value) return@launch
             val actionId = OfflineQueueManager.beginStateAction(
                 application = app,
                 type = OfflineQueueManager.TYPE_MARK_READ,
@@ -210,10 +218,17 @@ class MessageDetailViewModel(
                 messageId = messageId,
                 value = true
             )
+            if (PinLockState.isLocked.value) {
+                OfflineQueueManager.discardStateAction(app, actionId)
+                return@launch
+            }
             try {
-                actionsRepo.markAsRead(messageId, true).fold(
+                actionsRepo.markAsRead(messageId, true, abortIfPinLocked = true).fold(
                     onError = { e ->
-                        Log.e("MessageDetailViewModel", "Ошибка автоматической пометки как прочитанного", e)
+                        Log.e(
+                            "MessageDetailViewModel",
+                            "Ошибка автоматической пометки как прочитанного: ${LogRedactor.redact(e.message)}"
+                        )
                         if (OfflineQueueManager.shouldQueue(e)) {
                             OfflineQueueManager.requeueStateAction(app, actionId)
                             notifyReadStatusChanged(messageId, isUnread = false)
@@ -314,7 +329,7 @@ class MessageDetailViewModel(
             try {
                 actionsRepo.markAsRead(messageId, !newReadStatus).fold(
                     onError = { e ->
-                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса прочитанности", e)
+                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса прочитанности: ${LogRedactor.redact(e.message)}")
                         if (OfflineQueueManager.shouldQueue(e)) {
                             OfflineQueueManager.requeueStateAction(app, actionId)
                             _uiState.value = _uiState.value.copy(
@@ -379,7 +394,7 @@ class MessageDetailViewModel(
             try {
                 actionsRepo.toggleStarred(messageId, newStarredStatus).fold(
                     onError = { e ->
-                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса звездочки", e)
+                        Log.e("MessageDetailViewModel", "Ошибка изменения статуса звездочки: ${LogRedactor.redact(e.message)}")
                         if (OfflineQueueManager.shouldQueue(e)) {
                             OfflineQueueManager.requeueStateAction(app, actionId)
                             _uiState.value = _uiState.value.copy(
@@ -598,6 +613,10 @@ class MessageDetailViewModel(
             showUnavailableAttachment()
             return
         }
+        if (AttachmentSecurityPolicy.isInstallablePackage(filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
         launchAttachmentTask {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
@@ -616,7 +635,7 @@ class MessageDetailViewModel(
             }
             result.fold(
                 onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка загрузки вложения", e)
+                    Log.e("MessageDetailViewModel", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
                             message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
@@ -629,10 +648,14 @@ class MessageDetailViewModel(
                         _uiState.value = _uiState.value.copy(notification = NotificationState.None)
                         return@fold
                     }
+                    if (AttachmentSecurityPolicy.isBlockedStoredFile(file, filename, mimeType)) {
+                        showBlockedInstallableAttachment()
+                        return@fold
+                    }
                     Log.d("MessageDetailViewModel", "Вложение загружено: ${file.length()} байт")
                     FileManager.getCacheUri(getApplication(), file).fold(
                         onError = { e ->
-                            Log.e("MessageDetailViewModel", "Ошибка создания временного файла", e)
+                            Log.e("MessageDetailViewModel", "Ошибка создания временного файла: ${LogRedactor.redact(e.message)}")
                             _uiState.value = _uiState.value.copy(
                                 notification = NotificationState.Snackbar(
                                     message = "Не удалось открыть файл: ${ErrorMapper.mapException(e).getUserMessage()}",
@@ -641,7 +664,7 @@ class MessageDetailViewModel(
                             )
                         },
                         onSuccess = { uri ->
-                            openFile(uri, mimeType)
+                            openFile(uri, file, filename, mimeType)
                             _uiState.value = _uiState.value.copy(
                                 notification = NotificationState.None
                             )
@@ -680,7 +703,7 @@ class MessageDetailViewModel(
             }
             result.fold(
                 onError = { e ->
-                    Log.e("MessageDetailViewModel", "Ошибка загрузки вложения", e)
+                    Log.e("MessageDetailViewModel", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
                             message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
@@ -696,7 +719,7 @@ class MessageDetailViewModel(
                     Log.d("MessageDetailViewModel", "Вложение загружено: ${file.length()} байт")
                     FileManager.saveToDownloads(getApplication(), filename, file, mimeType).fold(
                         onError = { e ->
-                            Log.e("MessageDetailViewModel", "Ошибка сохранения файла", e)
+                            Log.e("MessageDetailViewModel", "Ошибка сохранения файла: ${LogRedactor.redact(e.message)}")
                             _uiState.value = _uiState.value.copy(
                                 notification = NotificationState.Snackbar(
                                     message = "Не удалось сохранить файл: ${ErrorMapper.mapException(e).getUserMessage()}",
@@ -712,7 +735,7 @@ class MessageDetailViewModel(
                                     message = "Вложение загружено: $filename (${formatFileSize(file.length())})",
                                     actionLabel = "Открыть",
                                     onAction = {
-                                        viewModelScope.launch { openFile(uri, mimeType) }
+                                        viewModelScope.launch { openFile(uri, file, filename, mimeType) }
                                     },
                                     duration = com.mobilemail.ui.common.SnackbarDuration.Long
                                 )
@@ -751,6 +774,15 @@ class MessageDetailViewModel(
         )
     }
 
+    private fun showBlockedInstallableAttachment() {
+        _uiState.value = _uiState.value.copy(
+            notification = NotificationState.Snackbar(
+                message = "Открытие установочных пакетов Android из писем заблокировано",
+                duration = com.mobilemail.ui.common.SnackbarDuration.Long
+            )
+        )
+    }
+
     private fun updateAttachmentProgress(attachmentId: String, downloadedBytes: Long, totalBytes: Long?) {
         _uiState.update { state ->
             state.copy(
@@ -766,8 +798,12 @@ class MessageDetailViewModel(
         }
     }
     
-    private suspend fun openFile(uri: Uri, mimeType: String) {
+    private suspend fun openFile(uri: Uri, storedFile: java.io.File, filename: String, mimeType: String) {
         if (!canUseAttachments()) return
+        if (AttachmentSecurityPolicy.isBlockedStoredFile(storedFile, filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType)
@@ -776,7 +812,7 @@ class MessageDetailViewModel(
             }
             getApplication<Application>().startActivity(intent)
         } catch (e: Exception) {
-            Log.e("MessageDetailViewModel", "Ошибка открытия файла", e)
+            Log.e("MessageDetailViewModel", "Ошибка открытия файла: ${LogRedactor.redact(e.message)}")
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
                     message = "Не удалось открыть файл",

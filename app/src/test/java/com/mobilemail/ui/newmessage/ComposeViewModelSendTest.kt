@@ -2,9 +2,12 @@
 
 package com.mobilemail.ui.newmessage
 
+import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.domain.common.Result
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -26,7 +29,6 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
 
     @Test
     fun `attachment removal during send resolution is ignored and does not corrupt snapshot`() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         val storeFile = File(tempDir, "send-remove-race.json")
         val repository = RecordingRepository().apply {
             uploadFailure = IOException("нет сети")
@@ -67,22 +69,20 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             sendCalled.await()
             saveCalled.await()
         }
-
         assertEquals(1, attachmentsAfterRemoveAttempt)
         assertTrue(fileExistsAfterRemoveAttempt)
         assertTrue(File(path).isFile)
         val sent = repository.sendCalls.single()
         assertEquals(listOf("report.pdf"), sent.attachments.map { it.filename })
         assertEquals(path, sent.attachments.single().localFilePath)
-        val snapshot = openDraftStore(storeFile).snapshot()
-        assertEquals(listOf("report.pdf"), snapshot?.attachments?.map { it.filename })
-        assertEquals(path, snapshot?.attachments?.single()?.localFilePath)
+        val snapshot = viewModel.awaitPersistedSnapshot(storeFile)
+        assertEquals(listOf("report.pdf"), snapshot.attachments.map { it.filename })
+        assertEquals(path, snapshot.attachments.single().localFilePath)
         assertTrue(File(path).isFile)
     }
 
     @Test
     fun `two send calls during attachment upload send the letter only once`() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         val storeFile = File(tempDir, "double-send.json")
         val repository = RecordingRepository().apply {
             uploadFailure = IOException("нет сети")
@@ -124,6 +124,7 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             sendCalled.await()
             saveCalled.await()
         }
+        viewModel.awaitPersistedSnapshot(storeFile)
 
         assertEquals(1, repository.sendCalls.size)
         assertFalse(viewModel.uiState.value.isSending)
@@ -132,7 +133,6 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
 
     @Test
     fun `two accepted attachments finish before send and both are sent`() = runBlocking {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
         val storeFile = File(tempDir, "accepted-attachments-before-send.json")
         val uploadStarted = CompletableDeferred<Unit>()
         val uploadRelease = CompletableDeferred<Unit>()
@@ -180,13 +180,13 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
             sent.attachments.map { it.filename }.toSet()
         )
         assertTrue(sent.attachments.all { it.isUploaded })
-        val snapshot = openDraftStore(storeFile).snapshot()
-        assertEquals(2, snapshot?.attachments?.size)
+        val snapshot = viewModel.awaitPersistedSnapshot(storeFile)
+        assertEquals(2, snapshot.attachments.size)
         assertEquals(
             setOf("first.pdf", "second.pdf"),
-            snapshot?.attachments?.map { it.filename }?.toSet()
+            snapshot.attachments.map { it.filename }.toSet()
         )
-        assertTrue(snapshot!!.attachments.all { File(it.localFilePath!!).isFile })
+        assertTrue(snapshot.attachments.all { File(it.localFilePath!!).isFile })
     }
 
     @Test
@@ -254,5 +254,30 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
         assertTrue(viewModel.uiState.value.isSent)
         assertNull(openDraftStore(storeFile).snapshot())
         assertTrue(viewModel.uiState.value.attachments.isEmpty())
+    }
+
+    private suspend fun ComposeViewModel.awaitSendFinished() {
+        withTimeout(5_000) {
+            uiState.first { !it.isSending }
+        }
+    }
+
+    /**
+     * Дожидается завершения отправки и финальной локальной записи черновика.
+     * [RecordingRepository.onSave] срабатывает до того, как координатор отправит
+     * идентификатор черновика в [ComposeViewModel.onDraftIdChanged] и запишет снимок,
+     * поэтому читать файл сразу после этого сигнала нельзя.
+     */
+    private suspend fun ComposeViewModel.awaitPersistedSnapshot(storeFile: File): StoredComposeDraft {
+        awaitSendFinished()
+        val store = openDraftStore(storeFile)
+        return withTimeout(5_000) {
+            var snapshot = store.snapshot()
+            while (snapshot?.draftId == null) {
+                delay(1)
+                snapshot = store.snapshot()
+            }
+            checkNotNull(snapshot) { "Черновик не сохранился локально" }
+        }
     }
 }

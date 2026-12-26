@@ -1,5 +1,6 @@
 package com.mobilemail.notifications
 
+import com.mobilemail.data.preferences.SavedSession
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -17,14 +18,19 @@ internal object NtfyPushProcessor {
         fetchPending: suspend () -> List<NtfyEnvelope>,
         publish: suspend (ResolvedPushNotification) -> PushPublishResult,
         acknowledge: suspend (String) -> Unit,
-        isSessionActive: suspend () -> Boolean
+        isSessionActive: suspend () -> Boolean,
+        savedSession: SavedSession? = null,
     ) {
         for (envelope in fetchPending()) {
             val shouldContinue = NtfyPushStateLock.withLock {
                 if (!isSessionActive()) {
                     return@withLock false
                 }
-                val resolved = MobileMailPushOrchestrator.resolvePendingPayloads(topic, listOf(envelope))
+                val resolved = MobileMailPushOrchestrator.resolvePendingPayloads(
+                    topic = topic,
+                    envelopes = listOf(envelope),
+                    savedSession = savedSession,
+                )
                 for (notification in resolved) {
                     if (publish(notification) != PushPublishResult.PUBLISHED) {
                         return@withLock false

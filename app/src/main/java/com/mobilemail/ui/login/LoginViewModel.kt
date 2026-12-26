@@ -8,8 +8,11 @@ import androidx.lifecycle.viewModelScope
 import com.mobilemail.BuildConfig
 import com.mobilemail.MainActivity
 import com.mobilemail.data.jmap.JmapOAuthClient
+import com.mobilemail.data.jmap.TokenStoreAccess
+import com.mobilemail.data.jmap.AndroidTokenStoreAccess
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.domain.model.Account
+import com.mobilemail.domain.common.Result
 import com.mobilemail.data.oauth.DeviceFlowClient
 import com.mobilemail.data.oauth.DeviceFlowState
 import com.mobilemail.data.oauth.OAuthDeviceFlowError
@@ -18,15 +21,18 @@ import com.mobilemail.data.oauth.OAuthException
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.security.ComposeDraftCleanup
+import com.mobilemail.ui.messagedetail.content.RemoteContentAllowanceStore
 import com.mobilemail.domain.common.fold
 import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.util.normalizeServerUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,19 +45,66 @@ data class LoginUiState(
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None,
     val account: Account? = null,
+    val loggedInSession: SavedSession? = null,
     val oauthUserCode: String? = null,
     val oauthVerificationUri: String? = null,
     val oauthVerificationUriComplete: String? = null,
     val oauthExpiresAt: Long? = null
 ) : FeatureScreenUiState
 
+interface LoginSessionStore {
+    suspend fun getServerUrl(): String?
+    suspend fun saveServerUrl(url: String)
+    suspend fun getSavedSession(): SavedSession?
+    suspend fun saveSession(server: String, email: String, accountId: String)
+    suspend fun clearSession()
+    suspend fun getOAuthMetadata(server: String): OAuthServerMetadata?
+    suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata)
+}
+
+fun interface LoginAccountLoader {
+    suspend fun load(
+        serverUrl: String,
+        email: String,
+        accountId: String,
+        tokenStore: TokenStoreAccess,
+        metadata: OAuthServerMetadata
+    ): Result<Account>
+}
+
+private class PreferencesLoginSessionStore(
+    private val preferencesManager: PreferencesManager
+) : LoginSessionStore {
+    override suspend fun getServerUrl(): String? = preferencesManager.getServerUrl()
+    override suspend fun saveServerUrl(url: String) = preferencesManager.saveServerUrl(url)
+    override suspend fun getSavedSession(): SavedSession? = preferencesManager.getSavedSession()
+    override suspend fun saveSession(server: String, email: String, accountId: String) =
+        preferencesManager.saveSession(server, email, accountId)
+    override suspend fun clearSession() = preferencesManager.clearSession()
+    override suspend fun getOAuthMetadata(server: String): OAuthServerMetadata? =
+        preferencesManager.getOAuthMetadata(server)
+    override suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata) =
+        preferencesManager.saveOAuthMetadata(server, metadata)
+}
+
 class LoginViewModel(
     application: Application,
-    private val autoLoginEnabled: Boolean = true
+    private val autoLoginEnabled: Boolean = true,
+    private val sessionStore: LoginSessionStore = PreferencesLoginSessionStore(PreferencesManager(application)),
+    private val tokenStore: TokenStoreAccess = AndroidTokenStoreAccess(TokenStore(application)),
+    private val accountLoader: LoginAccountLoader = LoginAccountLoader { serverUrl, email, accountId, tokens, metadata ->
+        val jmapClient = JmapOAuthClient.getOrCreate(
+            serverUrl = serverUrl,
+            email = email,
+            accountId = accountId,
+            tokenStore = tokens,
+            metadata = metadata,
+            clientId = BuildConfig.OAUTH_CLIENT_ID
+        )
+        MailRepository(jmapClient).getAccount()
+    }
 ) : AndroidViewModel(application) {
     private val app = getApplication<Application>()
-    private val preferencesManager = PreferencesManager(app)
-    private val tokenStore = TokenStore(app)
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState
 
@@ -63,17 +116,19 @@ class LoginViewModel(
     init {
         if (!autoLoginEnabled) {
             viewModelScope.launch {
-                val savedServer = preferencesManager.getServerUrl()
+                val savedServer = sessionStore.getServerUrl()?.let { it.normalizeServerUrl() }
                 if (!savedServer.isNullOrBlank()) {
                     _uiState.value = _uiState.value.copy(server = savedServer)
                 }
             }
         } else {
             viewModelScope.launch {
-                val savedSession = preferencesManager.getSavedSession()
+                val savedSession = sessionStore.getSavedSession()?.let { session ->
+                    session.copy(server = session.server.normalizeServerUrl())
+                }
                 if (savedSession != null) {
                     val tokens = tokenStore.getTokens(savedSession.server, savedSession.email)
-                    if (tokens != null && tokens.isValid()) {
+                    if (tokens?.canRestoreSession() == true) {
                         Log.d("LoginViewModel", "Найдена сохраненная OAuth сессия: ${savedSession.email}")
                         _uiState.value = _uiState.value.copy(server = savedSession.server)
                         autoOAuthLogin(savedSession.server, savedSession.email, savedSession.accountId)
@@ -82,7 +137,7 @@ class LoginViewModel(
                         _uiState.value = _uiState.value.copy(server = savedSession.server)
                     }
                 } else {
-                    val savedServer = preferencesManager.getServerUrl()
+                    val savedServer = sessionStore.getServerUrl()?.let { it.normalizeServerUrl() }
                     if (!savedServer.isNullOrBlank()) {
                         _uiState.value = _uiState.value.copy(server = savedServer)
                         Log.d("LoginViewModel", "Загружен сохраненный адрес сервера: $savedServer")
@@ -95,11 +150,12 @@ class LoginViewModel(
     }
 
     private fun autoOAuthLogin(server: String, email: String, accountId: String) {
-        _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+        val normalizedServer = server.normalizeServerUrl()
+        _uiState.value = _uiState.value.copy(server = normalizedServer, isLoading = true, error = null)
 
         viewModelScope.launch {
             try {
-                val tokens = tokenStore.getTokens(server, email)
+                val tokens = tokenStore.getTokens(normalizedServer, email)
                 if (tokens == null) {
                     Log.w("LoginViewModel", "OAuth токены не найдены для автовхода")
                     _uiState.value = _uiState.value.copy(isLoading = false)
@@ -110,18 +166,16 @@ class LoginViewModel(
                     "LoginViewModel",
                     "Найдены OAuth токены, попытка автовхода: expired=${tokens.isExpired()}, has_refresh=${tokens.refreshToken != null}"
                 )
-
-                val normalizedServer = normalizeServerUrl(server)
                 Log.d("LoginViewModel", LogRedactor.redact("Нормализованный URL сервера для автовхода: $normalizedServer"))
 
                 val metadata = fetchOrDiscoverMetadata(normalizedServer)
-                setupAutoLoginJmapClient(server, email, accountId, metadata)
+                setupAutoLoginJmapClient(normalizedServer, email, accountId, metadata)
             } catch (e: com.mobilemail.data.jmap.OAuthTokenExpiredException) {
                 Log.e("LoginViewModel", "Ошибка OAuth автовхода", e)
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
-                preferencesManager.removeSavedAccount(server, email)
-                tokenStore.clearTokens(server, email)
-                clearRemovedAccountCache(server, email)
+                sessionStore.clearSession()
+                tokenStore.clearTokens(normalizedServer, email)
+                clearRemovedAccountCache(normalizedServer, email)
             } catch (e: Exception) {
                 Log.e("LoginViewModel", "Ошибка OAuth автовхода", e)
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
@@ -129,23 +183,21 @@ class LoginViewModel(
         }
     }
 
-    private fun normalizeServerUrl(url: String): String =
-        if (url.startsWith("http")) url else "https://$url"
-
     private suspend fun clearRemovedAccountCache(server: String, email: String) {
         withContext(Dispatchers.IO) {
             val accountKey = LocalAccountIdentity.of(server, email)
             IncomingAttachmentStorage.forContext(app).clearAccount(accountKey)
             ComposeDraftCleanup.forApplication(app).clearAccount(accountKey)
+            RemoteContentAllowanceStore.clearAccount(accountKey)
         }
     }
 
     private suspend fun fetchOrDiscoverMetadata(serverUrl: String): OAuthServerMetadata {
-        return preferencesManager.getOAuthMetadata(serverUrl) ?: run {
+        return sessionStore.getOAuthMetadata(serverUrl) ?: run {
             val httpClient = OAuthDiscovery.createClient()
             val discoveryClient = OAuthDiscovery(httpClient)
             val discovered = discoveryClient.discover(serverUrl)
-            preferencesManager.saveOAuthMetadata(serverUrl, discovered)
+            sessionStore.saveOAuthMetadata(serverUrl, discovered)
             Log.d("LoginViewModel", "OAuth metadata discovered:")
             Log.d("LoginViewModel", LogRedactor.redact("  Issuer: ${discovered.issuer}"))
             Log.d("LoginViewModel", LogRedactor.redact("  Device Authorization Endpoint: ${discovered.deviceAuthorizationEndpoint}"))
@@ -167,29 +219,23 @@ class LoginViewModel(
         Log.d("LoginViewModel", LogRedactor.redact("  Device Authorization Endpoint: ${metadata.deviceAuthorizationEndpoint}"))
         Log.d("LoginViewModel", LogRedactor.redact("  Token Endpoint: ${metadata.tokenEndpoint}"))
 
-        val jmapClient = JmapOAuthClient.getOrCreate(
-            serverUrl = server,
-            email = email,
-            accountId = accountId,
-            tokenStore = tokenStore,
-            metadata = metadata,
-            clientId = oauthClientId
-        )
-
-        val repository = MailRepository(jmapClient)
-        repository.getAccount().fold(
+        accountLoader.load(server, email, accountId, tokenStore, metadata).fold(
             onError = { e ->
                 Log.w("LoginViewModel", "OAuth автовход не удался", e)
                 _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
                 if (e is com.mobilemail.data.jmap.OAuthTokenExpiredException) {
-                    preferencesManager.removeSavedAccount(server, email)
+                    sessionStore.clearSession()
                     tokenStore.clearTokens(server, email)
                     clearRemovedAccountCache(server, email)
                 }
             },
             onSuccess = { account ->
                 Log.d("LoginViewModel", "OAuth автовход успешен, account: ${account.id}")
-                _uiState.value = _uiState.value.copy(isLoading = false, account = account)
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    account = account,
+                    loggedInSession = SavedSession(server, email, accountId)
+                )
             }
         )
     }
@@ -197,10 +243,10 @@ class LoginViewModel(
     fun updateServer(server: String) {
         _uiState.value = _uiState.value.copy(server = server)
         viewModelScope.launch {
-            val trimmed = server.trim()
-            if (trimmed.isNotEmpty()) {
-                preferencesManager.saveServerUrl(trimmed)
-                Log.d("LoginViewModel", LogRedactor.redact("Сохранен адрес сервера: $trimmed"))
+            val normalized = server.normalizeServerUrl()
+            if (normalized.isNotBlank()) {
+                sessionStore.saveServerUrl(normalized)
+                Log.d("LoginViewModel", LogRedactor.redact("Сохранен адрес сервера: $normalized"))
             }
         }
     }
@@ -235,11 +281,16 @@ class LoginViewModel(
         }
 
         Log.d("LoginViewModel", "Server validation passed, starting OAuth login")
-        _uiState.value = state.copy(isLoading = true, error = null)
+        val serverUrl = state.server.normalizeServerUrl()
+        _uiState.value = state.copy(
+            server = serverUrl,
+            isLoading = true,
+            error = null,
+            loggedInSession = null
+        )
 
         viewModelScope.launch {
             try {
-                val serverUrl = normalizeServerUrl(state.server.trim())
                 Log.d("LoginViewModel", LogRedactor.redact("Нормализованный URL сервера: $serverUrl"))
 
                 val metadata = discoverAndValidateMetadata(serverUrl) ?: return@launch
@@ -282,11 +333,11 @@ class LoginViewModel(
         Log.d("LoginViewModel", "Discovery service created")
 
         Log.d("LoginViewModel", "Checking for cached OAuth metadata")
-        val metadata = preferencesManager.getOAuthMetadata(serverUrl) ?: run {
+        val metadata = sessionStore.getOAuthMetadata(serverUrl) ?: run {
             Log.d("LoginViewModel", "No cached metadata found, starting discovery")
             val discovered = discovery?.discover(serverUrl)
                 ?: error("OAuth discovery service not initialized")
-            preferencesManager.saveOAuthMetadata(serverUrl, discovered)
+            sessionStore.saveOAuthMetadata(serverUrl, discovered)
             Log.d("LoginViewModel", "Discovery completed successfully")
             discovered
         }
@@ -369,37 +420,34 @@ class LoginViewModel(
         }
     }
 
-    private suspend fun handleOAuthTokenSuccess(
+    internal suspend fun handleOAuthTokenSuccess(
         server: String,
         metadata: OAuthServerMetadata,
         tokenResponse: com.mobilemail.data.oauth.TokenResponse,
         onSuccess: (Account) -> Unit
     ) {
         try {
-            val tempEmail = server
+            val normalizedServer = server.normalizeServerUrl()
+            val tempEmail = normalizedServer
             Log.d(
                 "LoginViewModel",
                 "Сохранение OAuth токенов: expires_in=${tokenResponse.expiresIn}s, has_refresh=${tokenResponse.refreshToken != null}"
             )
-            tokenStore.saveTokens(server, tempEmail, tokenResponse)
+            tokenStore.saveTokens(normalizedServer, tempEmail, tokenResponse)
 
-            val savedTokens = tokenStore.getTokens(server, tempEmail)
+            val savedTokens = tokenStore.getTokens(normalizedServer, tempEmail)
             if (savedTokens == null) {
                 error("Не удалось сохранить OAuth токены")
             }
             Log.d("LoginViewModel", "OAuth токены сохранены успешно: has_refresh=${savedTokens.refreshToken != null}")
 
-            val jmapClient = JmapOAuthClient.getOrCreate(
-                serverUrl = server,
-                email = tempEmail,
-                accountId = tempEmail,
-                tokenStore = tokenStore,
-                metadata = metadata,
-                clientId = oauthClientId
-            )
+            val accountResult = try {
+                accountLoader.load(normalizedServer, tempEmail, tempEmail, tokenStore, metadata)
+            } finally {
+                JmapOAuthClient.evict(normalizedServer, tempEmail)
+            }
 
-            val repository = MailRepository(jmapClient)
-            repository.getAccount().fold(
+            accountResult.fold(
                 onError = { e ->
                     Log.w("LoginViewModel", "Не удалось получить аккаунт через OAuth", e)
                     _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
@@ -408,20 +456,23 @@ class LoginViewModel(
                     Log.d("LoginViewModel", "OAuth вход успешен, account: ${account.id}, сохранение сессии")
                     val accountEmail = account.email.ifBlank { tempEmail }
                     if (accountEmail != tempEmail) {
-                        tokenStore.saveTokens(server, accountEmail, tokenResponse)
-                        tokenStore.clearTokens(server, tempEmail)
+                        tokenStore.saveTokens(normalizedServer, accountEmail, tokenResponse)
+                        tokenStore.clearTokens(normalizedServer, tempEmail)
                     }
                     Log.d(
                         "LoginViewModel",
-                        "Сохранение сессии: server=$server, accountEmail=$accountEmail, tempEmail=$tempEmail, accountId=${account.id}"
+                        "Сохранение сессии: server=$normalizedServer, accountEmail=$accountEmail, " +
+                            "tempEmail=$tempEmail, accountId=${account.id}"
                     )
-                    preferencesManager.saveSession(server, accountEmail, account.id)
+                    val savedSession = SavedSession(normalizedServer, accountEmail, account.id)
+                    sessionStore.saveSession(savedSession.server, savedSession.email, savedSession.accountId)
                     deviceFlowClient?.cancel()
                     OAuthBrowserSession.clear()
                     bringAppToForeground()
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
                         account = account,
+                        loggedInSession = savedSession,
                         oauthUserCode = null,
                         oauthVerificationUri = null,
                         oauthVerificationUriComplete = null,

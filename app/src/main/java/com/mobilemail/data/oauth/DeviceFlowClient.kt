@@ -195,7 +195,7 @@ class DeviceFlowClient(
         } catch (e: OAuthException) {
             Log.e(
                 "DeviceFlowClient",
-                "OAuth error during polling: status=${e.statusCode}, body=${LogRedactor.redact(e.errorBody?.take(200))}"
+                "OAuth error during polling: status=${e.statusCode}"
             )
             val errorBody = e.errorBody ?: e.message
             val error = parseErrorResponse(errorBody, e.statusCode)

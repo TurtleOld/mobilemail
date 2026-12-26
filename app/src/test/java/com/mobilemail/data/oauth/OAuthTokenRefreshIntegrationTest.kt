@@ -1,7 +1,7 @@
 package com.mobilemail.data.oauth
 
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
-import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -13,7 +13,7 @@ class OAuthTokenRefreshIntegrationTest {
 
     @Test
     fun `refreshToken parses successful response`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -30,7 +30,7 @@ class OAuthTokenRefreshIntegrationTest {
         server.start()
         try {
             val metadata = OAuthServerMetadata(
-                issuer = "test",
+                issuer = server.url("/").toString().trimEnd('/'),
                 deviceAuthorizationEndpoint = server.url("/device").toString(),
                 tokenEndpoint = server.url("/token").toString(),
                 authorizationEndpoint = null,
@@ -42,7 +42,7 @@ class OAuthTokenRefreshIntegrationTest {
                 scopesSupported = null
             )
 
-            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", OkHttpClient())
+            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", TestTls.trustedClient())
             val token = refresh.refreshToken("old_refresh")
 
             assertEquals("new_access", token.accessToken)
@@ -63,7 +63,7 @@ class OAuthTokenRefreshIntegrationTest {
 
     @Test
     fun `refreshToken throws OAuthException on server error`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.enqueue(
             MockResponse()
                 .setResponseCode(400)
@@ -72,7 +72,7 @@ class OAuthTokenRefreshIntegrationTest {
         server.start()
         try {
             val metadata = OAuthServerMetadata(
-                issuer = "test",
+                issuer = server.url("/").toString().trimEnd('/'),
                 deviceAuthorizationEndpoint = server.url("/device").toString(),
                 tokenEndpoint = server.url("/token").toString(),
                 authorizationEndpoint = null,
@@ -84,7 +84,7 @@ class OAuthTokenRefreshIntegrationTest {
                 scopesSupported = null
             )
 
-            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", OkHttpClient())
+            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", TestTls.trustedClient())
             try {
                 refresh.refreshToken("expired")
                 fail("Expected OAuthException")
@@ -99,7 +99,7 @@ class OAuthTokenRefreshIntegrationTest {
 
     @Test
     fun `refreshToken throws parse error when token payload is incomplete`() = runTest {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -108,7 +108,7 @@ class OAuthTokenRefreshIntegrationTest {
         server.start()
         try {
             val metadata = OAuthServerMetadata(
-                issuer = "test",
+                issuer = server.url("/").toString().trimEnd('/'),
                 deviceAuthorizationEndpoint = server.url("/device").toString(),
                 tokenEndpoint = server.url("/token").toString(),
                 authorizationEndpoint = null,
@@ -120,7 +120,7 @@ class OAuthTokenRefreshIntegrationTest {
                 scopesSupported = null
             )
 
-            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", OkHttpClient())
+            val refresh = OAuthTokenRefresh(metadata, "mobilemail-test", TestTls.trustedClient())
             try {
                 refresh.refreshToken("old_refresh")
                 fail("Expected OAuthException for malformed token payload")

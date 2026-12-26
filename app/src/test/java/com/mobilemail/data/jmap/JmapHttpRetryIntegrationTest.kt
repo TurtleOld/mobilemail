@@ -4,6 +4,7 @@ import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.sync.OfflineQueueManager
+import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -16,7 +17,7 @@ class JmapHttpRetryIntegrationTest {
     @Test
     fun `transient JMAP HTTP errors propagate as retryable JmapHttpException`() = runTest {
         listOf(429, 502, 503, 504).forEach { statusCode ->
-            val server = MockWebServer()
+            val server = TestTls.httpsServer()
             server.start()
             try {
                 server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
@@ -35,7 +36,8 @@ class JmapHttpRetryIntegrationTest {
                         )
                     ),
                     metadata = metadata(server),
-                    clientId = "mobilemail-test"
+                    clientId = "mobilemail-test",
+                    baseHttpClient = TestTls.trustedClient()
                 )
 
                 val uploadError = runCatching {

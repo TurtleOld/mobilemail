@@ -62,8 +62,8 @@ object FileManager {
         cachedFile: File
     ): com.mobilemail.domain.common.Result<Uri> = withContext(Dispatchers.IO) {
         com.mobilemail.domain.common.runCatchingSuspend {
-            val cacheDir = context.cacheDir.canonicalFile
-            check(cachedFile.canonicalPath.startsWith(cacheDir.path + File.separator)) {
+            val attachmentsDir = File(context.cacheDir, com.mobilemail.data.repository.IncomingAttachmentStorage.DIRECTORY)
+            check(isPathInsideDirectory(attachmentsDir, cachedFile)) {
                 "Path traversal detected"
             }
             FileProvider.getUriForFile(
@@ -73,6 +73,15 @@ object FileManager {
             )
         }
     }
+}
+
+internal fun isPathInsideDirectory(baseDir: File, targetFile: File): Boolean {
+    val canonicalBase = baseDir.canonicalFile
+    val canonicalTarget = targetFile.canonicalFile
+    val prefix = canonicalBase.path.let {
+        if (it.endsWith(File.separator)) it else it + File.separator
+    }
+    return canonicalTarget.path.startsWith(prefix)
 }
 
 internal interface DownloadsStorage<T> {

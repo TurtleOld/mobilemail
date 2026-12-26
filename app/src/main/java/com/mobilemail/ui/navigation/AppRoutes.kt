@@ -5,7 +5,6 @@ import com.mobilemail.data.preferences.SavedSession
 object AppRoutes {
     const val PinLock = "pin-lock"
     const val Login = "login"
-    const val AddAccount = "add-account"
     const val PinSetup = "pin-setup"
 
     const val MessagesPattern = "messages/{server}/{email}/{accountId}"

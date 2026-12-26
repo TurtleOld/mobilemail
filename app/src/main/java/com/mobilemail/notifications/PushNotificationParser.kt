@@ -60,6 +60,24 @@ object PushNotificationParser {
         )
     }
 
+    internal fun fromTrustedIntent(
+        intent: Intent?,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): PushMessageTarget? {
+        return fromTrustedExtras(
+            token = intent?.getStringExtra(PushIntentTokenStore.EXTRA_TOKEN),
+            nowMillis = nowMillis,
+        )
+    }
+
+    internal fun fromTrustedExtras(
+        token: String?,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): PushMessageTarget? {
+        if (token.isNullOrBlank()) return null
+        return PushIntentTokenStore.consume(token, nowMillis)
+    }
+
     private fun JSONObject.firstNonBlank(keys: List<String>): String? {
         for (key in keys) {
             val value = optStringOrNull(key)
