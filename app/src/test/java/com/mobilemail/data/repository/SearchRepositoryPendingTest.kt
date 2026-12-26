@@ -27,7 +27,7 @@ class SearchRepositoryPendingTest {
         val dao = FakeStoredMessageDao(
             listOf(
                 cachedMessage("m1", subject = "invoice one", isStarred = false),
-                cachedMessage("m2", subject = "invoice two")
+                cachedMessage("m2", subject = "invoice two", isStarred = true)
             )
         )
         val pending = FakeLocalPendingOperationDao(

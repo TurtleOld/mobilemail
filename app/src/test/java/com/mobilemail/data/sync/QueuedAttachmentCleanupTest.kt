@@ -1,6 +1,8 @@
 package com.mobilemail.data.sync
 
 import com.mobilemail.data.local.LocalAccountIdentity
+import com.mobilemail.data.local.dao.PendingOperationDao
+import com.mobilemail.data.local.entity.PendingOperationEntity
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,7 +77,10 @@ class QueuedAttachmentCleanupTest {
 
     @Test
     fun `blank paths are ignored without touching the queue`() = runTest {
-        val dao = FakePendingOperationDao(emptyList())
+        val dao = object : PendingOperationDao by FakePendingOperationDao(emptyList()) {
+            override suspend fun getAll(): List<PendingOperationEntity> =
+                error("blank paths must not read the queue")
+        }
 
         QueuedAttachmentCleanup.deleteUnreferenced(dao, store, listOfNotNull(null, "", "   "))
     }

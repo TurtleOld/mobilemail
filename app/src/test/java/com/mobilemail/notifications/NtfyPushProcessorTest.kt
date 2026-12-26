@@ -1,12 +1,14 @@
 package com.mobilemail.notifications
 
 import com.mobilemail.data.preferences.NotificationPrivacyMode
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -176,6 +178,7 @@ class NtfyPushProcessorTest {
     @Test
     fun `logout cleanup cancels notification published by in-flight worker and leaves no cursor`() = runTest {
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
+        cursorStore.save(topic, "e-previous")
         val boundary = FakePushNotificationBoundary()
         val dispatcher = PushNotificationDispatcher(boundary)
         val cleaner = NtfyPushStateCleaner(cursorStore, dispatcher)
@@ -198,12 +201,20 @@ class NtfyPushProcessorTest {
             )
         }
         publishStarted.await()
-        val cleanupJob = launch(Dispatchers.Default) { cleaner.clearAccount("acc-1") }
+        val cleanupJob = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            cleaner.clearAccount("acc-1")
+        }
+        assertFalse("cleanup must wait for the in-flight publish", cleanupJob.isCompleted)
+        assertEquals("e-previous", cursorStore.get(topic))
+        assertTrue(boundary.activeMessageIds().isEmpty())
+
         continuePublish.complete(Unit)
         joinAll(workerJob, cleanupJob)
 
         assertNull(cursorStore.get(topic))
         assertTrue(boundary.activeMessageIds().isEmpty())
+        assertTrue("notification must be published before cleanup cancels it", boundary.events.first().startsWith("post:"))
+        assertTrue("cleanup must cancel the published notification", boundary.events.last().startsWith("cancel:"))
     }
 
     @Test

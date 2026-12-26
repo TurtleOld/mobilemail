@@ -5,6 +5,7 @@ import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.repository.MessageActionsRepository
 import com.mobilemail.testing.TestTls
+import com.mobilemail.testing.takeRequestOrFail
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -26,8 +27,8 @@ class JmapKeywordUpdateIntegrationTest {
         withKeywordServer(updateResponses = 1) { server, client ->
             assertTrue(MessageActionsRepository(client).markAsRead("email1", true).getOrThrow())
 
-            server.takeRequest()
-            val update = updateFor(server.takeRequest(), "email1")
+            server.takeRequestOrFail("GET", "/.well-known/jmap")
+            val update = updateFor(server.takeRequestOrFail("POST", "/jmap/api"), "email1")
 
             assertEquals(1, update.length())
             assertFalse(update.has("keywords"))
@@ -42,13 +43,13 @@ class JmapKeywordUpdateIntegrationTest {
             assertTrue(actions.toggleStarred("email1", true).getOrThrow())
             assertTrue(actions.toggleStarred("email1", false).getOrThrow())
 
-            server.takeRequest()
-            val setStar = updateFor(server.takeRequest(), "email1")
+            server.takeRequestOrFail("GET", "/.well-known/jmap")
+            val setStar = updateFor(server.takeRequestOrFail("POST", "/jmap/api"), "email1")
             assertEquals(1, setStar.length())
             assertFalse(setStar.has("keywords"))
             assertTrue(setStar.getBoolean("keywords/\$flagged"))
 
-            val removeStar = updateFor(server.takeRequest(), "email1")
+            val removeStar = updateFor(server.takeRequestOrFail("POST", "/jmap/api"), "email1")
             assertEquals(1, removeStar.length())
             assertFalse(removeStar.has("keywords"))
             assertTrue(removeStar.isNull("keywords/\$flagged"))
@@ -64,8 +65,8 @@ class JmapKeywordUpdateIntegrationTest {
                     .getOrThrow()
             )
 
-            server.takeRequest()
-            val update = updateFor(server.takeRequest(), "email1")
+            server.takeRequestOrFail("GET", "/.well-known/jmap")
+            val update = updateFor(server.takeRequestOrFail("POST", "/jmap/api"), "email1")
 
             assertEquals(1, update.length())
             assertTrue(update.getBoolean("keywords/custom~1tag~01"))

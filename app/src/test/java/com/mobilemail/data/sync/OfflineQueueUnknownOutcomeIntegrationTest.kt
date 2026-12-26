@@ -23,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.mobilemail.testing.takeRequestOrFail
 
 /**
  * Сквозные сценарии отправки через офлайн-очередь: JMAP-клиент, репозиторий и переходы
@@ -200,7 +201,7 @@ class OfflineQueueUnknownOutcomeIntegrationTest {
     }
 
     private fun submissionRequestCount(server: MockWebServer): Int {
-        val requests = (0 until server.requestCount).map { server.takeRequest() }
+        val requests = (0 until server.requestCount).map { server.takeRequestOrFail() }
         return requests.count { it.body.readUtf8().contains("EmailSubmission/set") }
     }
 

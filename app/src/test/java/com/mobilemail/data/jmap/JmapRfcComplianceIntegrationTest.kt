@@ -9,6 +9,7 @@ import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.repository.Mappers.toMessageDetail
 import com.mobilemail.testing.TestTls
+import com.mobilemail.testing.takeRequestOrFail
 import java.io.File
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -124,7 +125,10 @@ class JmapRfcComplianceIntegrationTest {
 
             deviceClient.requestDeviceCode()
 
-            val body = URLDecoder.decode(server.takeRequest().body.readUtf8(), StandardCharsets.UTF_8.name())
+            val body = URLDecoder.decode(
+                server.takeRequestOrFail("POST", "/device").body.readUtf8(),
+                StandardCharsets.UTF_8.name()
+            )
             val scopeParam = body.split("&")
                 .first { it.startsWith("scope=") }
                 .removePrefix("scope=")
@@ -166,8 +170,8 @@ class JmapRfcComplianceIntegrationTest {
             )
 
             assertEquals("file-bytes", tempFile.readText())
-            server.takeRequest() // session
-            val downloadRequest = server.takeRequest()
+            server.takeRequestOrFail("GET", "/.well-known/jmap") // session
+            val downloadRequest = server.takeRequestOrFail("GET", "/custom/dl/")
             val path = downloadRequest.path.orEmpty()
             assertTrue("Expected custom download template path, got: $path", path.startsWith("/custom/dl/"))
             assertTrue("Expected encoded accountId, got: $path", path.contains("a~1%2F2"))
@@ -207,8 +211,8 @@ class JmapRfcComplianceIntegrationTest {
             )
 
             assertEquals("blob-99", uploaded.id)
-            server.takeRequest() // session
-            val uploadRequest = server.takeRequest()
+            server.takeRequestOrFail("GET", "/.well-known/jmap") // session
+            val uploadRequest = server.takeRequestOrFail("POST", "/custom/ul/")
             val path = uploadRequest.path.orEmpty()
             assertTrue("Expected encoded accountId, got: $path", path.contains("/custom/ul/acc%2F1/"))
             assertTrue("Expected %20 and %2A encoding, got: $path", path.contains("my%20report%2A.pdf"))
@@ -345,10 +349,10 @@ class JmapRfcComplianceIntegrationTest {
                 accountId = "acc1"
             )
 
-            server.takeRequest() // session
-            server.takeRequest() // inbox-only Mailbox/get
-            server.takeRequest() // drafts Mailbox/get
-            val createJson = JSONObject(server.takeRequest().body.readUtf8())
+            server.takeRequestOrFail("GET", "/.well-known/jmap") // session
+            server.takeRequestOrFail("POST", "/jmap/api") // inbox-only Mailbox/get
+            server.takeRequestOrFail("POST", "/jmap/api") // drafts Mailbox/get
+            val createJson = JSONObject(server.takeRequestOrFail("POST", "/jmap/api").body.readUtf8())
             val draftObj = createJson
                 .getJSONArray("methodCalls").getJSONArray(0)
                 .getJSONObject(1).getJSONObject("create").getJSONObject("draft")
@@ -420,11 +424,11 @@ class JmapRfcComplianceIntegrationTest {
             // session + Mailbox/get + Email/set(create) + Identity/get + EmailSubmission/set (no 2nd Mailbox/get or move)
             assertEquals(5, server.requestCount)
 
-            server.takeRequest() // session
-            server.takeRequest() // Mailbox/get
-            server.takeRequest() // Email/set (create draft)
+            server.takeRequestOrFail("GET", "/.well-known/jmap") // session
+            server.takeRequestOrFail("POST", "/jmap/api") // Mailbox/get
+            server.takeRequestOrFail("POST", "/jmap/api") // Email/set (create draft)
 
-            val identityRequest = JSONObject(server.takeRequest().body.readUtf8())
+            val identityRequest = JSONObject(server.takeRequestOrFail("POST", "/jmap/api").body.readUtf8())
             val identityUsing = identityRequest.getJSONArray("using").let { arr ->
                 (0 until arr.length()).map { arr.getString(it) }.toSet()
             }
@@ -433,7 +437,7 @@ class JmapRfcComplianceIntegrationTest {
                 "urn:ietf:params:jmap:submission" in identityUsing
             )
 
-            val submissionRequest = JSONObject(server.takeRequest().body.readUtf8())
+            val submissionRequest = JSONObject(server.takeRequestOrFail("POST", "/jmap/api").body.readUtf8())
             val submissionParams = submissionRequest
                 .getJSONArray("methodCalls").getJSONArray(0).getJSONObject(1)
             val onSuccess = submissionParams.getJSONObject("onSuccessUpdateEmail").getJSONObject("#submit")
@@ -465,8 +469,8 @@ class JmapRfcComplianceIntegrationTest {
             )
 
             assertTrue(moved)
-            server.takeRequest() // session
-            val update = JSONObject(server.takeRequest().body.readUtf8())
+            server.takeRequestOrFail("GET", "/.well-known/jmap") // session
+            val update = JSONObject(server.takeRequestOrFail("POST", "/jmap/api").body.readUtf8())
                 .getJSONArray("methodCalls").getJSONArray(0)
                 .getJSONObject(1).getJSONObject("update").getJSONObject("e1")
 

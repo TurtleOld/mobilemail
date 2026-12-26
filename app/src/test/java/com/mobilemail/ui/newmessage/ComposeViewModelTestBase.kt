@@ -3,6 +3,7 @@
 package com.mobilemail.ui.newmessage
 
 import android.app.Application
+import android.net.TestUri
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.security.ComposeDraftStore
 import com.mobilemail.data.security.FileBackedSecureStringStore
@@ -17,9 +18,16 @@ import com.mobilemail.domain.model.MessageBody
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.model.MessageFlags
 import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -38,7 +46,7 @@ abstract class ComposeViewModelTestBase {
 
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(Dispatchers.Unconfined)
         tempDir = Files.createTempDirectory("compose-view-model-test").toFile()
     }
 
@@ -68,6 +76,27 @@ abstract class ComposeViewModelTestBase {
         draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY
     ): StoredComposeDraft? = load(LocalAccountIdentity.of(SERVER, email), draftKey)
 
+    protected suspend fun ComposeViewModel.addAttachmentContent(
+        name: String,
+        type: String,
+        bytes: ByteArray
+    ) {
+        val resolver = fakeAttachmentContentResolver(name, type, bytes)
+        addAttachment(resolver, TestUri("content://mobilemail.test/$name"))
+        awaitAttachmentOutcome(name)
+    }
+
+    protected suspend fun ComposeViewModel.awaitAttachmentOutcome(name: String) {
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) {
+                uiState.first { state ->
+                    val message = (state.notification as? NotificationState.Snackbar)?.message
+                    message != null && message != "Загрузка вложения: $name"
+                }
+            }
+        }
+    }
+
     protected fun createViewModel(
         repository: IComposeRepository,
         attachmentStore: AttachmentFileStore = AttachmentFileStore(tempDir),
@@ -86,6 +115,22 @@ abstract class ComposeViewModelTestBase {
         draftStoreOverride = draftStore,
         draftKey = draftKey
     )
+}
+
+internal class SignallingDraftStore(
+    private val delegate: ComposeDraftStore
+) : ComposeDraftStore by delegate {
+    private val _snapshots = MutableStateFlow<StoredComposeDraft?>(null)
+    val snapshots: StateFlow<StoredComposeDraft?> = _snapshots.asStateFlow()
+
+    override fun save(accountKey: String, draftKey: String, draft: StoredComposeDraft) {
+        delegate.save(accountKey, draftKey, draft)
+        _snapshots.value = delegate.load(accountKey, draftKey)
+    }
+
+    suspend fun awaitSavedDraftId(): StoredComposeDraft = withTimeout(5_000) {
+        snapshots.filterNotNull().first { it.draftId != null }
+    }
 }
 
 internal class RecordingRepository : IComposeRepository {

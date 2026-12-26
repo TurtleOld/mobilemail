@@ -7,6 +7,7 @@ import com.mobilemail.domain.model.UpdateReleaseManifest
 import com.mobilemail.domain.port.ApkVerificationResult
 import com.mobilemail.domain.port.DownloadStatus
 import com.mobilemail.domain.port.PendingDownload
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -36,19 +37,22 @@ private fun manifest(versionCode: Int = 10505) = UpdateReleaseManifest(
  */
 class UpdateDownloadCoordinatorTest {
 
-    private fun coordinator(
+    private fun TestScope.coordinator(
         downloadPort: FakeUpdateDownloadPort = FakeUpdateDownloadPort(),
         verifier: FakeApkVerifierPort = FakeApkVerifierPort(),
         store: FakeUpdateDownloadPersistencePort = FakeUpdateDownloadPersistencePort(),
         cleaner: FakeUpdateApkCleanupPort = FakeUpdateApkCleanupPort(),
-        cleanupScheduler: FakeUpdateCleanupScheduler = FakeUpdateCleanupScheduler()
-    ) = UpdateDownloadCoordinator(
-        downloadPort,
-        verifier,
-        store,
+        cleanupScheduler: FakeUpdateCleanupScheduler = FakeUpdateCleanupScheduler(),
+        now: () -> Long = System::currentTimeMillis
+    ) = UpdateDownloadCoordinator.createAndRestore(
+        scope = backgroundScope,
+        downloadPort = downloadPort,
+        verifier = verifier,
+        store = store,
         apkFilePathFor = { APK_PATH },
         cleaner = cleaner,
-        cleanupScheduler = cleanupScheduler
+        cleanupScheduler = cleanupScheduler,
+        now = now
     )
 
     @Test
@@ -259,7 +263,6 @@ class UpdateDownloadCoordinatorTest {
         )
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         advanceTimeBy(600); runCurrent()
 
         val downloading = coordinator.state.value
@@ -296,11 +299,10 @@ class UpdateDownloadCoordinatorTest {
         val downloadPort = FakeUpdateDownloadPort()
         val store = FakeUpdateDownloadPersistencePort()
         var clock = 1_000L
-        val coordinator = UpdateDownloadCoordinator(
-            downloadPort,
-            FakeApkVerifierPort(),
-            store,
-            apkFilePathFor = { APK_PATH },
+        val coordinator = coordinator(
+            downloadPort = downloadPort,
+            verifier = FakeApkVerifierPort(),
+            store = store,
             cleaner = FakeUpdateApkCleanupPort(),
             cleanupScheduler = FakeUpdateCleanupScheduler(),
             now = { clock }
@@ -354,7 +356,6 @@ class UpdateDownloadCoordinatorTest {
         val store = FakeUpdateDownloadPersistencePort(pending = PendingDownload(manifest(), APK_PATH, 1L))
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         advanceTimeBy(600); runCurrent()
 
         downloadPort.setStatus(1L, DownloadStatus.Successful(APK_PATH))
@@ -374,7 +375,6 @@ class UpdateDownloadCoordinatorTest {
         )
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         advanceTimeBy(600); runCurrent()
 
         assertTrue(downloadPort.enqueuedManifests.isEmpty())
@@ -392,7 +392,6 @@ class UpdateDownloadCoordinatorTest {
         )
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertEquals(1, downloadPort.enqueuedManifests.size)
@@ -409,7 +408,6 @@ class UpdateDownloadCoordinatorTest {
         )
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertTrue(coordinator.state.value is UpdateDownloadState.Ready)
@@ -426,7 +424,6 @@ class UpdateDownloadCoordinatorTest {
         val verifier = FakeApkVerifierPort(ApkVerificationResult.Invalid("Скачанный файл не найден"))
         val coordinator = coordinator(downloadPort = downloadPort, verifier = verifier, store = store)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertTrue(coordinator.state.value is UpdateDownloadState.Failed)
@@ -440,7 +437,6 @@ class UpdateDownloadCoordinatorTest {
         val store = FakeUpdateDownloadPersistencePort(pending = PendingDownload(manifest(), APK_PATH, 1L))
         val coordinator = coordinator(downloadPort = downloadPort, store = store)
 
-        coordinator.reconcile(backgroundScope)
         advanceTimeBy(600); runCurrent()
 
         val failed = coordinator.state.value
@@ -453,7 +449,6 @@ class UpdateDownloadCoordinatorTest {
         val downloadPort = FakeUpdateDownloadPort()
         val coordinator = coordinator(downloadPort = downloadPort)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertEquals(UpdateDownloadState.Idle, coordinator.state.value)
@@ -468,22 +463,19 @@ class UpdateDownloadCoordinatorTest {
             completedAtMillis = 1_000L
         )
         var clock = 2_000L
-        val coordinator = UpdateDownloadCoordinator(
-            downloadPort,
-            FakeApkVerifierPort(),
-            store,
-            apkFilePathFor = { APK_PATH },
+        val coordinator = coordinator(
+            downloadPort = downloadPort,
+            verifier = FakeApkVerifierPort(),
+            store = store,
             cleaner = FakeUpdateApkCleanupPort(),
             cleanupScheduler = FakeUpdateCleanupScheduler(),
             now = { clock }
         )
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertEquals(1_000L, store.getCompletedAtMillis())
         clock = 3_000L
-        coordinator.reconcile(backgroundScope)
         runCurrent()
         assertEquals(1_000L, store.getCompletedAtMillis())
     }
@@ -498,7 +490,6 @@ class UpdateDownloadCoordinatorTest {
         val cleaner = FakeUpdateApkCleanupPort(expired = true)
         val coordinator = coordinator(downloadPort = downloadPort, store = store, cleaner = cleaner)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertEquals(listOf(APK_PATH), cleaner.cleanedPaths)
@@ -513,11 +504,10 @@ class UpdateDownloadCoordinatorTest {
         val downloadPort = FakeUpdateDownloadPort()
         val scheduler = FakeUpdateCleanupScheduler()
         var clock = 1_000L
-        val coordinator = UpdateDownloadCoordinator(
-            downloadPort,
-            FakeApkVerifierPort(),
-            FakeUpdateDownloadPersistencePort(),
-            apkFilePathFor = { APK_PATH },
+        val coordinator = coordinator(
+            downloadPort = downloadPort,
+            verifier = FakeApkVerifierPort(),
+            store = FakeUpdateDownloadPersistencePort(),
             cleaner = FakeUpdateApkCleanupPort(),
             cleanupScheduler = scheduler,
             now = { clock }
@@ -543,7 +533,6 @@ class UpdateDownloadCoordinatorTest {
         val scheduler = FakeUpdateCleanupScheduler()
         val coordinator = coordinator(downloadPort = downloadPort, store = store, cleanupScheduler = scheduler)
 
-        coordinator.reconcile(backgroundScope)
         runCurrent()
 
         assertTrue(coordinator.state.value is UpdateDownloadState.Ready)
@@ -555,11 +544,10 @@ class UpdateDownloadCoordinatorTest {
         val downloadPort = FakeUpdateDownloadPort()
         val scheduler = FakeUpdateCleanupScheduler()
         var clock = 9_999L
-        val coordinator = UpdateDownloadCoordinator(
-            downloadPort,
-            FakeApkVerifierPort(),
-            FakeUpdateDownloadPersistencePort(),
-            apkFilePathFor = { APK_PATH },
+        val coordinator = coordinator(
+            downloadPort = downloadPort,
+            verifier = FakeApkVerifierPort(),
+            store = FakeUpdateDownloadPersistencePort(),
             cleaner = FakeUpdateApkCleanupPort(),
             cleanupScheduler = scheduler,
             now = { clock }
