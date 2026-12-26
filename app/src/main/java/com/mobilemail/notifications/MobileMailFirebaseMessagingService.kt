@@ -15,6 +15,16 @@ class MobileMailFirebaseMessagingService : FirebaseMessagingService() {
             return
         }
 
+        val isAllowedTopic = runBlocking {
+            val savedAccountIds = PreferencesManager(applicationContext)
+                .getSavedAccounts()
+                .map { it.accountId }
+            NtfyTopics.isTopicAllowedForAccounts(topic, savedAccountIds)
+        }
+        if (!isAllowedTopic) {
+            return
+        }
+
         runBlocking {
             MailSyncWorker.scheduleNow(applicationContext)
         }

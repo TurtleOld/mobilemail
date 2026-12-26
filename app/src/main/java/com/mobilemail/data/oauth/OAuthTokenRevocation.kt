@@ -1,6 +1,7 @@
 package com.mobilemail.data.oauth
 
 import android.util.Log
+import com.mobilemail.util.LogRedactor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -51,7 +52,7 @@ class OAuthTokenRevocation(
                 false
             }
         } catch (e: Exception) {
-            Log.w("OAuthTokenRevocation", "Revocation request failed ($tokenTypeHint): ${e.message}")
+            Log.w("OAuthTokenRevocation", "Revocation request failed ($tokenTypeHint): ${LogRedactor.redact(e.message)}")
             false
         }
     }
