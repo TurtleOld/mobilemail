@@ -45,6 +45,7 @@ private data class ActiveDownload(
  * загрузка, ожидание сети, ошибка и готовое обновление восстанавливаются из
  * реального статуса, исчезнувший файл не остаётся готовым к установке.
  */
+@Suppress("LongParameterList")
 class UpdateDownloadCoordinator(
     private val downloadPort: UpdateDownloadPort,
     private val verifier: ApkVerifierPort,
@@ -52,7 +53,8 @@ class UpdateDownloadCoordinator(
     private val apkFilePathFor: (UpdateReleaseManifest) -> String,
     private val cleaner: UpdateApkCleanupPort,
     private val cleanupScheduler: UpdateCleanupSchedulerPort,
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val operationScope: CoroutineScope? = null
 ) {
     private val _state = MutableStateFlow<UpdateDownloadState>(UpdateDownloadState.Idle)
     val state: StateFlow<UpdateDownloadState> = _state.asStateFlow()
@@ -61,6 +63,9 @@ class UpdateDownloadCoordinator(
     private var active: ActiveDownload? = null
     private var monitorJob: Job? = null
     private var autoContinueEligible = false
+    private var lastManifest: UpdateReleaseManifest? = null
+
+    private fun scopeOf(caller: CoroutineScope): CoroutineScope = operationScope ?: caller
 
     /**
      * Уход пользователя в фон во время загрузки снимает автоматический переход
@@ -79,7 +84,8 @@ class UpdateDownloadCoordinator(
      * никогда не продолжается к установке автоматически.
      */
     fun reconcile(scope: CoroutineScope, signaledDownloadId: Long? = null) {
-        scope.launch {
+        val effectiveScope = scopeOf(scope)
+        effectiveScope.launch {
             downloadMutex.withLock {
                 if (monitorJob?.isActive == true) return@withLock
                 val pending = store.loadPendingDownload() ?: return@withLock
@@ -91,7 +97,7 @@ class UpdateDownloadCoordinator(
                     return@withLock
                 }
                 if (isAlreadyRestored(pending)) return@withLock
-                restoreLocked(scope, pending)
+                restoreLocked(effectiveScope, pending)
             }
         }
     }
@@ -101,7 +107,8 @@ class UpdateDownloadCoordinator(
      * versionCode, пока загрузка уже идёт, не создаёт вторую загрузку.
      */
     fun startDownload(scope: CoroutineScope, manifest: UpdateReleaseManifest) {
-        scope.launch {
+        val effectiveScope = scopeOf(scope)
+        effectiveScope.launch {
             downloadMutex.withLock {
                 when (downloadInProgressFor(active)) {
                     manifest.versionCode -> return@withLock
@@ -109,13 +116,14 @@ class UpdateDownloadCoordinator(
                     else -> stopActiveDownloadLocked()
                 }
                 val apkFilePath = apkFilePathFor(manifest)
+                lastManifest = manifest
                 autoContinueEligible = true
                 if (store.getCompletedAtMillis() == null) {
                     store.loadPendingDownload()?.downloadId?.let { downloadPort.cancel(it) }
                 }
                 cleanupScheduler.cancel()
                 store.savePendingDownload(PendingDownload(manifest, apkFilePath, downloadId = null))
-                enqueueAndTrackLocked(scope, manifest, apkFilePath)
+                enqueueAndTrackLocked(effectiveScope, manifest, apkFilePath)
             }
         }
     }
@@ -164,7 +172,7 @@ class UpdateDownloadCoordinator(
 
     /** Отмена по запросу пользователя: останавливает системную загрузку и удаляет файл. */
     fun cancelDownload(scope: CoroutineScope) {
-        scope.launch {
+        scopeOf(scope).launch {
             downloadMutex.withLock {
                 val pending = store.loadPendingDownload()
                 if (active == null && pending == null) return@withLock
@@ -177,10 +185,21 @@ class UpdateDownloadCoordinator(
         }
     }
 
-    /** Повтор после ошибки: новая загрузка того же релиза и того же назначения файла. */
-    fun retryDownload(scope: CoroutineScope) {
-        val failed = _state.value as? UpdateDownloadState.Failed ?: return
-        startDownload(scope, failed.manifest)
+    /** Повтор после ошибки или отмены: новая загрузка того же релиза и того же назначения файла. */
+    fun retryDownload(scope: CoroutineScope, preferredManifest: UpdateReleaseManifest? = null) {
+        val manifest = preferredManifest ?: when (val current = _state.value) {
+            is UpdateDownloadState.Failed -> current.manifest
+            UpdateDownloadState.Cancelled -> lastManifest
+            else -> null
+        } ?: return
+        startDownload(scope, manifest)
+    }
+
+    /** Сбрасывает состояние отменённой загрузки, чтобы показать результат новой проверки. */
+    fun resetCancelled() {
+        if (_state.value == UpdateDownloadState.Cancelled) {
+            _state.value = UpdateDownloadState.Idle
+        }
     }
 
     companion object {
@@ -200,8 +219,10 @@ class UpdateDownloadCoordinator(
             cleaner: UpdateApkCleanupPort,
             cleanupScheduler: UpdateCleanupSchedulerPort
         ): UpdateDownloadCoordinator {
-            val coordinator =
-                UpdateDownloadCoordinator(downloadPort, verifier, store, apkFilePathFor, cleaner, cleanupScheduler)
+            val coordinator = UpdateDownloadCoordinator(
+                downloadPort, verifier, store, apkFilePathFor, cleaner, cleanupScheduler,
+                operationScope = scope
+            )
             coordinator.reconcile(scope)
             return coordinator
         }
@@ -219,6 +240,7 @@ class UpdateDownloadCoordinator(
      * а если постановки ещё не было — ставится один раз без нового согласия.
      */
     private suspend fun restoreLocked(scope: CoroutineScope, pending: PendingDownload) {
+        lastManifest = pending.manifest
         if (store.getCompletedAtMillis() != null) {
             restoreCompletedLocked(pending)
             return

@@ -9,6 +9,7 @@ object AppRoutes {
 
     const val MessagesPattern = "messages/{server}/{email}/{accountId}"
     const val MessagePattern = "message/{server}/{email}/{accountId}/{messageId}"
+    const val MessageRoutePattern = "$MessagePattern?folderId={folderId}"
     const val ComposePattern = "compose/{server}/{email}/{accountId}/{draftToken}"
     const val SearchPattern = "search/{server}/{email}/{accountId}"
     const val OutboxPattern = "outbox/{server}/{email}/{accountId}"
@@ -19,10 +20,11 @@ object AppRoutes {
             "/${encodeRouteSegment(session.email)}/${encodeRouteSegment(session.accountId)}"
     }
 
-    fun message(session: SavedSession, messageId: String): String {
-        return "message/${encodeRouteSegment(session.server)}" +
+    fun message(session: SavedSession, messageId: String, folderId: String? = null): String {
+        val base = "message/${encodeRouteSegment(session.server)}" +
             "/${encodeRouteSegment(session.email)}/${encodeRouteSegment(session.accountId)}" +
             "/${encodeRouteSegment(messageId)}"
+        return if (folderId == null) base else "$base?folderId=${encodeRouteSegment(folderId)}"
     }
 
     fun compose(server: String, email: String, accountId: String, draftToken: String = "-"): String {

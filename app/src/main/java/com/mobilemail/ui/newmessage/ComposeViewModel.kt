@@ -22,6 +22,8 @@ import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.ui.common.SnackbarDuration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -36,10 +38,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private object DraftDeleteScope {
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+}
+
 data class ComposeUiState(
     val isSending: Boolean = false,
     val isSent: Boolean = false,
     val isDiscarded: Boolean = false,
+    val isDiscarding: Boolean = false,
     val isSavingDraft: Boolean = false,
     val attachments: List<Attachment> = emptyList(),
     val missingAttachmentIds: Set<String> = emptySet(),
@@ -144,19 +151,56 @@ class ComposeViewModel(
         persistLocalDraft()
     }
 
-    fun discardDraft() {
+    fun discardDraft(onDiscarded: () -> Unit = {}) {
         if (!canEditDraft) return
+        val serverDraftId = draftSync.draftId
+        if (serverDraftId == null) {
+            completeDraftDiscard()
+            onDiscarded()
+            return
+        }
+        _uiState.value = _uiState.value.copy(isDiscarding = true)
+        DraftDeleteScope.scope.launch {
+            val result = deleteDraftOrQueue(serverDraftId)
+            if (result.isSuccess) {
+                completeDraftDiscard()
+                onDiscarded()
+            } else {
+                _uiState.value = _uiState.value.copy(isDiscarding = false)
+                val error = result.exceptionOrNull() ?: IllegalStateException("Не удалось удалить черновик")
+                Log.w("ComposeViewModel", "Не удалось удалить черновик на сервере", error)
+                showDraftDeleteError(error)
+            }
+        }
+    }
+
+    private fun completeDraftDiscard() {
         val paths = _uiState.value.attachments.mapNotNull { it.localFilePath }
+        draftSync.discard()
         draftEditor.discard()
         _uiState.value = _uiState.value.copy(
             isDiscarded = true,
+            isDiscarding = false,
             attachments = emptyList(),
             missingAttachmentIds = emptySet()
         )
+        localDrafts.updateDraftId(null)
         localDrafts.clear()
         if (paths.isNotEmpty()) {
             viewModelScope.launch { localDrafts.releaseCopies(getApplication(), paths) }
         }
+    }
+
+    /** Выход без сохранения: отбрасывает несохранённые локальные правки. */
+    fun revertUnsavedChanges() {
+        if (isComposeTerminal || _uiState.value.isDiscarding) return
+        val reverted = draftEditor.revertToSaved()
+        _uiState.value = _uiState.value.copy(
+            attachments = reverted.attachments,
+            missingAttachmentIds = emptySet(),
+            notification = NotificationState.None
+        )
+        localDrafts.persist(reverted, reverted.attachments)
     }
 
     suspend fun autosaveDraft(): Boolean = if (canEditDraft) draftEditor.autosave() else true
@@ -236,7 +280,7 @@ class ComposeViewModel(
         body: String,
         onSuccess: () -> Unit
     ) {
-        if (_uiState.value.isSending || _uiState.value.isSent || _uiState.value.isDiscarded) return
+        if (!canEditDraft) return
         val recipients = to.map { it.trim() }.filter { it.isNotBlank() }
         val trimmedSubject = subject.trim()
         val trimmedBody = body.trim()
@@ -591,15 +635,56 @@ class ComposeViewModel(
         attachments.filter { it.isUploaded }
 
     private fun onDraftIdChanged(draftId: String?) {
+        if (_uiState.value.isDiscarded) {
+            if (draftId != null) deleteDraftRemotely(draftId)
+            return
+        }
         localDrafts.updateDraftId(draftId)
         persistLocalDraft()
+    }
+
+    private fun deleteDraftRemotely(draftId: String) {
+        DraftDeleteScope.scope.launch {
+            deleteDraftOrQueue(draftId).exceptionOrNull()?.let { error ->
+                Log.w("ComposeViewModel", "Не удалось удалить черновик на сервере", error)
+                showDraftDeleteError(error)
+            }
+        }
+    }
+
+    private suspend fun deleteDraftOrQueue(draftId: String): kotlin.Result<Unit> {
+        val repo = repository ?: return enqueueDraftDeletion(draftId)
+        return repo.deleteDraft(draftId).fold(
+            onError = { error ->
+                if (OfflineQueueManager.shouldQueue(error)) {
+                    enqueueDraftDeletion(draftId)
+                } else {
+                    kotlin.Result.failure(error)
+                }
+            },
+            onSuccess = { kotlin.Result.success(Unit) }
+        )
+    }
+
+    private suspend fun enqueueDraftDeletion(draftId: String): kotlin.Result<Unit> =
+        runCatching {
+            OfflineQueueManager.enqueueDelete(getApplication(), server, email, accountId, draftId)
+        }
+
+    private fun showDraftDeleteError(error: Throwable) {
+        _uiState.value = _uiState.value.copy(
+            notification = NotificationState.Snackbar(
+                message = "Не удалось удалить черновик: ${ErrorMapper.mapException(error).getUserMessage()}",
+                duration = SnackbarDuration.Long
+            )
+        )
     }
 
     private val isComposeTerminal: Boolean
         get() = _uiState.value.isSent || _uiState.value.isDiscarded
 
     private val canEditDraft: Boolean
-        get() = !_uiState.value.isSending && !isComposeTerminal
+        get() = !_uiState.value.isSending && !_uiState.value.isDiscarding && !isComposeTerminal
 
     private fun persistLocalDraft() {
         if (isComposeTerminal) return
@@ -660,18 +745,15 @@ class ComposeViewModel(
             to = draft.to.split(",", ";").map { it.trim() }.filter { it.isNotBlank() },
             subject = draft.subject.trim(),
             body = draft.body.trim(),
-            attachments = draft.attachments
+            attachments = uploadedAttachments(draft.attachments)
         )
-        val saved = draftSync.save(snapshot)
-        if (!saved) {
-            _uiState.value = _uiState.value.copy(
-                notification = NotificationState.Snackbar(
-                    message = "Не удалось сохранить черновик, попробуйте снова",
-                    duration = SnackbarDuration.Long
-                )
-            )
+        return when (val result = draftSync.save(snapshot)) {
+            DraftSaveResult.Success -> true
+            is DraftSaveResult.Failure -> {
+                _uiState.value = _uiState.value.copy(error = result.error)
+                false
+            }
         }
-        return saved
     }
 
     fun clearError() {

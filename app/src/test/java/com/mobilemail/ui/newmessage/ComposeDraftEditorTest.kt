@@ -376,6 +376,22 @@ class ComposeDraftEditorTest {
     }
 
     @Test
+    fun `revert restores the restored local draft snapshot`() {
+        val restored = ComposeDraft(subject = "Восстановлено", body = "Текст")
+        val editor = ComposeDraftEditor(
+            saveDraft = { true },
+            initialDraft = restored,
+            initialSeeded = true
+        )
+
+        editor.updateSubject("Несохранённое")
+        val reverted = editor.revertToSaved()
+
+        assertEquals(restored, reverted)
+        assertEquals(restored, editor.draft.value)
+    }
+
+    @Test
     fun `cancelled autosave still records the confirmed save`() = runTest {
         val saved = mutableListOf<String>()
         val gate = CompletableDeferred<Unit>()

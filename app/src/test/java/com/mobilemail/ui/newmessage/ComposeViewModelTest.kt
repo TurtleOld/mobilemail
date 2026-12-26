@@ -450,6 +450,130 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
     }
 
     @Test
+    fun `discarding a draft with a server draft id deletes it remotely before closing`() = runTest {
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository)
+        viewModel.updateBody("Текст")
+        assertTrue(viewModel.flushDraft())
+        assertEquals(1, repository.saveCalls.size)
+        var discarded = false
+
+        viewModel.discardDraft(onDiscarded = { discarded = true })
+        runCurrent()
+
+        assertEquals(listOf("draft-1"), repository.deletedDraftIds)
+        assertTrue(discarded)
+        assertTrue(viewModel.uiState.value.isDiscarded)
+        assertFalse(viewModel.uiState.value.isDiscarding)
+        assertTrue(viewModel.draft.value.isEmpty)
+    }
+
+    @Test
+    fun `discarding blocks repeated delete and send until the server confirms`() = runTest {
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository)
+        viewModel.updateTo("a@example.com")
+        viewModel.updateBody("Текст")
+        assertTrue(viewModel.flushDraft())
+        val gate = CompletableDeferred<Unit>()
+        repository.deleteGate = gate
+        var discardedCount = 0
+
+        viewModel.discardDraft { discardedCount++ }
+        runCurrent()
+        assertTrue(viewModel.uiState.value.isDiscarding)
+
+        viewModel.discardDraft { discardedCount++ }
+        viewModel.sendMessage(
+            to = listOf("a@example.com"),
+            subject = "Тема",
+            body = "Текст",
+            onSuccess = {}
+        )
+        runCurrent()
+
+        assertEquals(0, discardedCount)
+        assertTrue(repository.sendCalls.isEmpty())
+
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, discardedCount)
+        assertEquals(listOf("draft-1"), repository.deletedDraftIds)
+        assertTrue(viewModel.uiState.value.isDiscarded)
+        assertFalse(viewModel.uiState.value.isDiscarding)
+    }
+
+    @Test
+    fun `failed server draft deletion keeps editor open and shows error`() = runTest {
+        val repository = RecordingRepository().apply {
+            deleteFailure = IllegalStateException("сервер отклонил удаление")
+        }
+        val viewModel = createViewModel(repository)
+        viewModel.updateBody("Текст")
+        assertTrue(viewModel.flushDraft())
+        var discarded = false
+
+        viewModel.discardDraft(onDiscarded = { discarded = true })
+        runCurrent()
+
+        val notification = viewModel.uiState.value.notification
+        assertFalse(discarded)
+        assertFalse(viewModel.uiState.value.isDiscarded)
+        assertFalse(viewModel.uiState.value.isDiscarding)
+        assertEquals("Текст", viewModel.draft.value.body)
+        assertTrue(notification is NotificationState.Snackbar)
+        assertTrue((notification as NotificationState.Snackbar).message.contains("Не удалось удалить черновик"))
+    }
+
+    @Test
+    fun `exit without saving keeps restored offline attachment in the local snapshot`() = runTest {
+        val storeFile = File(tempDir, "revert-offline-attachment.json")
+        val offlineRepository = RecordingRepository().apply { uploadFailure = IOException("нет сети") }
+        val first = createViewModel(offlineRepository, draftStore = openDraftStore(storeFile))
+        first.updateSubject("Тема")
+        first.updateBody("Текст")
+        first.addAttachmentContent("report.pdf", "application/pdf", "payload".toByteArray())
+        val pendingPath = first.uiState.value.attachments.single().localFilePath
+        assertNotNull(pendingPath)
+
+        val restarted = createViewModel(
+            RecordingRepository(),
+            draftStore = openDraftStore(storeFile)
+        )
+        restarted.updateBody("Несохранённая правка")
+
+        restarted.revertUnsavedChanges()
+
+        val attachment = restarted.uiState.value.attachments.single()
+        assertEquals("report.pdf", attachment.filename)
+        assertEquals(pendingPath, attachment.localFilePath)
+        assertFalse(attachment.isUploaded)
+        assertEquals("Текст", restarted.draft.value.body)
+        assertEquals(pendingPath, restarted.draft.value.attachments.single().localFilePath)
+        assertEquals(pendingPath, openDraftStore(storeFile).snapshot()?.attachments?.single()?.localFilePath)
+    }
+
+    @Test
+    fun `exit without saving reverts unsaved edits to the last saved snapshot`() = runTest {
+        val storeFile = File(tempDir, "revert-unsaved.json")
+        val store = openDraftStore(storeFile)
+        val repository = RecordingRepository()
+        val viewModel = createViewModel(repository, draftStore = store)
+        viewModel.updateSubject("Сохранено")
+        viewModel.updateBody("Текст")
+        assertTrue(viewModel.flushDraft())
+
+        viewModel.updateSubject("Несохранённое")
+        assertEquals("Несохранённое", openDraftStore(storeFile).snapshot()?.subject)
+
+        viewModel.revertUnsavedChanges()
+
+        assertEquals("Сохранено", viewModel.draft.value.subject)
+        assertEquals("Сохранено", openDraftStore(storeFile).snapshot()?.subject)
+    }
+
+    @Test
     fun `local snapshots are isolated between accounts`() = runTest {
         val storeFile = File(tempDir, "account-isolation.json")
         val repository = RecordingRepository()

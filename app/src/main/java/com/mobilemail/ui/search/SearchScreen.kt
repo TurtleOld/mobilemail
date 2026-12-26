@@ -18,6 +18,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.LabelImportant
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -37,7 +38,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.domain.repository.DateRange
+import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.common.EmailListSkeleton
+import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.FeatureScreenEffects
 import com.mobilemail.ui.common.isMediumOrExpandedWindowWidth
 import com.mobilemail.ui.common.rememberFeatureScreenSnackbarHostState
@@ -247,16 +250,6 @@ fun SearchScreen(
                                 )
                             }
                         )
-                        FilterChip(
-                            selected = uiState.unreadOnly,
-                            onClick = { viewModel.toggleUnreadOnly() },
-                            label = { Text("Непрочитанные") }
-                        )
-                        FilterChip(
-                            selected = uiState.hasAttachments,
-                            onClick = { viewModel.toggleHasAttachments() },
-                            label = { Text("С вложениями") }
-                        )
                     }
 
                     if (uiState.showAdvancedFilters) {
@@ -285,11 +278,6 @@ fun SearchScreen(
                                 onClick = { viewModel.setDateRange(DateRange.TODAY) }
                             )
                             DateFilterChip(
-                                label = "7 дней",
-                                selected = uiState.dateRange == DateRange.LAST_7_DAYS,
-                                onClick = { viewModel.setDateRange(DateRange.LAST_7_DAYS) }
-                            )
-                            DateFilterChip(
                                 label = "30 дней",
                                 selected = uiState.dateRange == DateRange.LAST_30_DAYS,
                                 onClick = { viewModel.setDateRange(DateRange.LAST_30_DAYS) }
@@ -306,37 +294,72 @@ fun SearchScreen(
                             )
                         }
 
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = uiState.starredOnly,
-                                onClick = { viewModel.toggleStarredOnly() },
-                                label = { Text("Избранные") }
-                            )
-                            FilterChip(
-                                selected = uiState.importantOnly,
-                                onClick = { viewModel.toggleImportantOnly() },
-                                label = { Text("Важные") }
-                            )
-                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            uiState.serverError?.let { serverError ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (serverError is AppError.AuthError) {
+                                serverError.getUserMessage()
+                            } else {
+                                "Показаны сохранённые результаты. ${serverError.getUserMessage()}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { pagingItems.refresh() }) {
+                            Text("Повторить")
+                        }
+                    }
+                }
+            }
+
             // Результаты поиска
-            if (pagingItems.loadState.refresh is LoadState.Loading && pagingItems.itemCount == 0) {
+            val refreshState = pagingItems.loadState.refresh
+            val appendState = pagingItems.loadState.append
+            if (refreshState is LoadState.Loading && pagingItems.itemCount == 0) {
                 EmailListSkeleton(
                     count = 6,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 )
-            } else if (pagingItems.itemCount == 0 && uiState.hasSearched && pagingItems.loadState.refresh !is LoadState.Loading) {
+            } else if (refreshState is LoadState.Error && pagingItems.itemCount == 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = ErrorMapper.mapException(refreshState.error).getUserMessage(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(onClick = { pagingItems.retry() }) {
+                        Text("Повторить")
+                    }
+                }
+            } else if (pagingItems.itemCount == 0 && uiState.hasSearched && refreshState !is LoadState.Loading) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -365,6 +388,26 @@ fun SearchScreen(
                         .padding(horizontal = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    if (refreshState is LoadState.Error) {
+                        item(key = "refresh_error") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = ErrorMapper.mapException(refreshState.error).getUserMessage(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                                TextButton(onClick = { pagingItems.retry() }) {
+                                    Text("Повторить")
+                                }
+                            }
+                        }
+                    }
                     items(
                         count = displayMessages.size,
                         key = { index -> displayMessages[index].id }
@@ -381,7 +424,7 @@ fun SearchScreen(
                             pagingItems[pagingItems.itemCount - 1]
                         }
                     }
-                    if (pagingItems.loadState.append is LoadState.Loading) {
+                    if (appendState is LoadState.Loading) {
                         item {
                             Box(
                                 modifier = Modifier
@@ -390,6 +433,25 @@ fun SearchScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            }
+                        }
+                    }
+                    if (appendState is LoadState.Error) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = ErrorMapper.mapException(appendState.error).getUserMessage(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                TextButton(onClick = { pagingItems.retry() }) {
+                                    Text("Повторить")
+                                }
                             }
                         }
                     }
@@ -442,6 +504,8 @@ fun MessageItem(
                 role = Role.Button
                 stateDescription = buildString {
                     append(if (message.flags.unread) "Непрочитанное" else "Прочитанное")
+                    if (message.flags.starred) append(", в избранном")
+                    if (message.flags.important) append(", важное")
                     if (message.flags.hasAttachments) append(", с вложением")
                 }
             }
@@ -510,13 +574,34 @@ fun MessageItem(
                 )
             }
 
-            if (message.flags.hasAttachments) {
+            if (message.flags.starred || message.flags.important || message.flags.hasAttachments) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Есть вложения",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (message.flags.starred) {
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = "В избранном",
+                            tint = com.mobilemail.ui.theme.StarredColor,
+                            modifier = Modifier.padding(end = 4.dp).size(14.dp)
+                        )
+                    }
+                    if (message.flags.important) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.LabelImportant,
+                            contentDescription = "Важное",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(end = 4.dp).size(14.dp)
+                        )
+                    }
+                    if (message.flags.hasAttachments) {
+                        Icon(
+                            Icons.Default.Attachment,
+                            contentDescription = "Есть вложения",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
         }
     }

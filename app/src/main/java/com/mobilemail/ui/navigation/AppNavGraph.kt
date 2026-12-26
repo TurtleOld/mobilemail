@@ -27,8 +27,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.navArgument
 import com.mobilemail.data.jmap.JmapOAuthClient
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
@@ -391,7 +393,8 @@ fun AppNavGraph(
                     navController.navigate(
                         AppRoutes.message(
                             SavedSession(server, email, accountId),
-                            messageId
+                            messageId,
+                            viewModel.uiState.value.selectedFolder?.id
                         )
                     )
                 },
@@ -415,13 +418,16 @@ fun AppNavGraph(
                             }
                         }
                     } else {
+                        val messagesUiState by viewModel.uiState.collectAsStateWithLifecycle()
                         val detailViewModel: MessageDetailViewModel = viewModel(
-                            key = "embedded_message_${server}_${email}_${accountId}_$selectedMessageId",
+                            key = "embedded_message_${server}_${email}_${accountId}_${selectedMessageId}_" +
+                                messagesUiState.selectedFolder?.id.orEmpty(),
                             factory = MessageDetailViewModelFactory(
                                 application,
                                 SavedSession(server, email, accountId),
                                 selectedMessageId,
-                                database
+                                database,
+                                sourceFolderId = messagesUiState.selectedFolder?.id
                             )
                         )
                         val bridgeCoordinator = remember(viewModel) {
@@ -436,10 +442,17 @@ fun AppNavGraph(
                             bridgeCoordinator.bindDetailReadStatusCallback {
                                 detailViewModel.setOnReadStatusChanged(it)
                             }
+                            detailViewModel.setOnActionError {
+                                viewModel.handleBackgroundActionError(it)
+                            }
                         }
                         MessageDetailScreen(
                             viewModel = detailViewModel,
-                            onBack = { viewModel.selectMessage(null) },
+                            onBack = {
+                                if (viewModel.uiState.value.selectedMessageId == selectedMessageId) {
+                                    viewModel.selectMessage(null)
+                                }
+                            },
                             onReply = { message ->
                                 navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY))
                             },
@@ -599,7 +612,8 @@ fun AppNavGraph(
                     navController.navigate(
                         AppRoutes.message(
                             SavedSession(server, email, accountId),
-                            messageId
+                            messageId,
+                            viewModel.uiState.value.selectedFolder?.id
                         )
                     )
                 },
@@ -651,14 +665,30 @@ fun AppNavGraph(
             )
         }
 
-        composable(AppRoutes.MessagePattern) { backStackEntry ->
+        composable(
+            route = AppRoutes.MessageRoutePattern,
+            arguments = listOf(
+                navArgument("folderId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                }
+            )
+        ) { backStackEntry ->
             val routeArgs = backStackEntry.decodeMessageRouteArgs() ?: return@composable
             val server = routeArgs.server
             val email = routeArgs.email
             val accountId = routeArgs.accountId
             val messageId = routeArgs.messageId
             val viewModel: MessageDetailViewModel = viewModel(
-                factory = MessageDetailViewModelFactory(application, SavedSession(server, email, accountId), messageId, database)
+                key = "message_${server}_${email}_${accountId}_${messageId}_${routeArgs.folderId.orEmpty()}",
+                factory = MessageDetailViewModelFactory(
+                    application,
+                    SavedSession(server, email, accountId),
+                    messageId,
+                    database,
+                    sourceFolderId = routeArgs.folderId
+                )
             )
 
             val messagesViewModelContext = remember(server, email, accountId) {
@@ -686,10 +716,30 @@ fun AppNavGraph(
                     }
                 )
             }
+            val searchParentEntry = remember(backStackEntry) {
+                navController.previousBackStackEntry?.takeIf {
+                    it.destination.route == AppRoutes.SearchPattern
+                }
+            }
+            val searchViewModel: SearchViewModel? = if (searchParentEntry != null) {
+                viewModel(
+                    searchParentEntry,
+                    factory = SearchViewModelFactory(application, server, email, accountId, database)
+                )
+            } else {
+                null
+            }
 
-            LaunchedEffect(viewModel, messagesViewModel) {
+            LaunchedEffect(viewModel, messagesViewModel, searchViewModel) {
                 bridgeCoordinator.bindDetailReadStatusCallback {
                     viewModel.setOnReadStatusChanged(it)
+                }
+                viewModel.setOnActionError { error ->
+                    if (searchViewModel != null) {
+                        searchViewModel.handleBackgroundActionError(error)
+                    } else {
+                        messagesViewModel.handleBackgroundActionError(error)
+                    }
                 }
             }
 

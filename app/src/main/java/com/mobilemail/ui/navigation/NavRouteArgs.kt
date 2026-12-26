@@ -13,6 +13,7 @@ data class MessageRouteArgs(
     val email: String,
     val accountId: String,
     val messageId: String,
+    val folderId: String? = null,
 )
 
 data class ComposeRouteArgs(
@@ -37,11 +38,13 @@ fun NavBackStackEntry.decodeAccountRouteArgs(): AccountRouteArgs? {
 fun NavBackStackEntry.decodeMessageRouteArgs(): MessageRouteArgs? {
     val account = decodeAccountRouteArgs() ?: return null
     val messageId = decodeRouteSegment(arguments?.getString("messageId") ?: return null)
+    val folderId = arguments?.getString("folderId")?.takeIf { it.isNotBlank() }?.let(::decodeRouteSegment)
     return MessageRouteArgs(
         server = account.server,
         email = account.email,
         accountId = account.accountId,
         messageId = messageId,
+        folderId = folderId,
     )
 }
 

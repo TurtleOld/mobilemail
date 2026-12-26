@@ -14,6 +14,7 @@ import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.data.paging.SearchPagingSource
 import com.mobilemail.data.repository.MailRepository
+import com.mobilemail.data.repository.SearchPageRepository
 import com.mobilemail.data.repository.SearchRepository
 import com.mobilemail.domain.repository.DateRange
 import com.mobilemail.domain.repository.SearchQuery
@@ -24,6 +25,8 @@ import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.domain.common.fold
 import com.mobilemail.data.local.LocalAccountIdentity
 import com.mobilemail.data.local.database.AppDatabase
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +34,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+
+internal const val SEARCH_SENDER_DEBOUNCE_MILLIS = 400L
 
 enum class SearchSmartFilter(
     val label: String,
@@ -60,6 +65,7 @@ data class SearchUiState(
     val showAdvancedFilters: Boolean = false,
     val hasSearched: Boolean = false,
     val isLoading: Boolean = false,
+    val serverError: AppError? = null,
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None,
 ) : FeatureScreenUiState {
@@ -74,11 +80,13 @@ class SearchViewModel(
     private val server: String,
     private val email: String,
     private val accountId: String,
-    private val database: AppDatabase? = null
+    private val database: AppDatabase? = null,
+    private val searchRepositoryOverride: SearchPageRepository? = null
 ) : AndroidViewModel(application) {
 
     private var mailRepository: MailRepository? = null
-    private var searchRepository: SearchRepository? = null
+    private var searchRepository: SearchPageRepository? = null
+    private var senderQueryDebounceJob: Job? = null
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState
 
@@ -97,29 +105,35 @@ class SearchViewModel(
                         prefetchDistance = 10,
                         enablePlaceholders = false
                     ),
-                    pagingSourceFactory = { SearchPagingSource(repo, query) }
+                    pagingSourceFactory = {
+                        SearchPagingSource(repo, query) { error -> onServerSearchError(error) }
+                    }
                 ).flow
             }
         }
         .cachedIn(viewModelScope)
 
     init {
-        viewModelScope.launch {
-            try {
-                val jmapClient = MailClientFactory.create(getApplication(), server, email, accountId)
-                mailRepository = MailRepository(jmapClient)
-                searchRepository = SearchRepository(
-                    jmapClient,
-                    database?.messageDao(),
-                    LocalAccountIdentity.of(server, email),
-                    database?.pendingOperationDao()
-                )
-            } catch (e: Exception) {
-                Log.e("SearchViewModel", "Ошибка инициализации клиента", e)
-                _uiState.value = _uiState.value.copy(error = ErrorMapper.mapException(e))
-                return@launch
+        if (searchRepositoryOverride != null) {
+            searchRepository = searchRepositoryOverride
+        } else {
+            viewModelScope.launch {
+                try {
+                    val jmapClient = MailClientFactory.create(getApplication(), server, email, accountId)
+                    mailRepository = MailRepository(jmapClient)
+                    searchRepository = SearchRepository(
+                        jmapClient,
+                        database?.messageDao(),
+                        LocalAccountIdentity.of(server, email),
+                        database?.pendingOperationDao()
+                    )
+                } catch (e: Exception) {
+                    Log.e("SearchViewModel", "Ошибка инициализации клиента", e)
+                    _uiState.value = _uiState.value.copy(error = ErrorMapper.mapException(e))
+                    return@launch
+                }
+                loadFolders()
             }
-            loadFolders()
         }
     }
 
@@ -161,7 +175,12 @@ class SearchViewModel(
 
     fun updateSenderQuery(query: String) {
         _uiState.value = _uiState.value.copy(senderQuery = query)
-        refreshIfNeeded()
+        senderQueryDebounceJob?.cancel()
+        senderQueryDebounceJob = viewModelScope.launch {
+            delay(SEARCH_SENDER_DEBOUNCE_MILLIS)
+            senderQueryDebounceJob = null
+            refreshIfNeeded()
+        }
     }
 
     fun selectFolder(folder: Folder?) {
@@ -223,10 +242,16 @@ class SearchViewModel(
     }
 
     fun performSearch() {
+        senderQueryDebounceJob?.cancel()
+        senderQueryDebounceJob = null
+        executeSearch()
+    }
+
+    private fun executeSearch() {
         val currentQuery = _uiState.value.query.trim()
         if (currentQuery.isBlank() && !_uiState.value.hasActiveFilters) {
             activeSearchQuery.value = null
-            _uiState.value = _uiState.value.copy(hasSearched = false)
+            _uiState.value = _uiState.value.copy(hasSearched = false, serverError = null)
             return
         }
 
@@ -240,7 +265,18 @@ class SearchViewModel(
             importantOnly = _uiState.value.importantOnly,
             dateRange = _uiState.value.dateRange
         )
-        _uiState.value = _uiState.value.copy(hasSearched = true, error = null)
+        _uiState.value = _uiState.value.copy(hasSearched = true, error = null, serverError = null)
+    }
+
+    private fun onServerSearchError(error: Throwable?) {
+        val mapped = error?.let(ErrorMapper::mapException)
+        if (_uiState.value.serverError != mapped) {
+            _uiState.value = _uiState.value.copy(serverError = mapped)
+        }
+    }
+
+    fun handleBackgroundActionError(error: AppError) {
+        _uiState.value = _uiState.value.copy(error = error)
     }
 
     fun clearError() {
@@ -253,7 +289,14 @@ class SearchViewModel(
 
     private fun refreshIfNeeded() {
         if (_uiState.value.query.isNotBlank() || _uiState.value.hasActiveFilters) {
-            performSearch()
+            senderQueryDebounceJob?.cancel()
+            senderQueryDebounceJob = null
+            executeSearch()
+        } else {
+            senderQueryDebounceJob?.cancel()
+            senderQueryDebounceJob = null
+            activeSearchQuery.value = null
+            _uiState.value = _uiState.value.copy(hasSearched = false, error = null, serverError = null)
         }
     }
 }

@@ -1,10 +1,7 @@
 package com.mobilemail.ui.messages
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,7 +9,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
@@ -20,6 +16,7 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Refresh
@@ -35,8 +32,6 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,21 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobilemail.domain.model.FolderRole
+import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.data.preferences.SavedSession
@@ -75,11 +65,6 @@ import com.mobilemail.ui.common.isExpandedWindowWidth
 import com.mobilemail.domain.model.UpdateCheckResult
 import com.mobilemail.ui.common.rememberFeatureScreenSnackbarHostState
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.min
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,6 +91,12 @@ fun MessagesScreen(
     val snackbarHostState = rememberFeatureScreenSnackbarHostState()
     var showMoveDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var deleteConfirmationMessageId by remember { mutableStateOf<String?>(null) }
+    var showDeleteSelectedDialog by remember { mutableStateOf(false) }
+    var showEmptyFolderDialog by remember { mutableStateOf(false) }
+    val selectedFolderRole = uiState.selectedFolder?.role
+    val isInTrashOrSpam = MessageFolderPolicy.isTrashOrSpam(selectedFolderRole)
+    val isInSpam = selectedFolderRole == FolderRole.SPAM
 
     FeatureScreenEffects(
         uiState = uiState,
@@ -188,6 +179,76 @@ fun MessagesScreen(
         )
     }
 
+    deleteConfirmationMessageId?.let { messageId ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmationMessageId = null },
+            title = { Text("Удалить письмо навсегда?") },
+            text = { Text("Письмо будет удалено без возможности восстановления.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteConfirmationMessageId = null
+                        viewModel.deleteMessageWithUndo(messageId)
+                    }
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmationMessageId = null }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    if (showDeleteSelectedDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteSelectedDialog = false },
+            title = { Text("Удалить выбранные письма навсегда?") },
+            text = { Text("Письма будут удалены без возможности восстановления.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteSelectedDialog = false
+                        viewModel.deleteSelected()
+                    }
+                ) {
+                    Text("Удалить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSelectedDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    if (showEmptyFolderDialog) {
+        val folderName = uiState.selectedFolder?.name.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showEmptyFolderDialog = false },
+            title = { Text("Очистить папку «$folderName»?") },
+            text = { Text("Все письма в папке будут удалены навсегда.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showEmptyFolderDialog = false
+                        viewModel.clearCurrentFolder()
+                    }
+                ) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEmptyFolderDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
     val closeDrawerOnMobile: () -> Unit = {
         if (!isExpandedLayout) {
             scope.launch { drawerState.close() }
@@ -243,7 +304,13 @@ fun MessagesScreen(
                             IconButton(onClick = { viewModel.archiveSelected() }) {
                                 Icon(Icons.Default.Archive, contentDescription = "Архивировать")
                             }
-                            IconButton(onClick = { viewModel.deleteSelected() }) {
+                            IconButton(onClick = {
+                                if (isInTrashOrSpam) {
+                                    showDeleteSelectedDialog = true
+                                } else {
+                                    viewModel.deleteSelected()
+                                }
+                            }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Удалить")
                             }
                             Box {
@@ -270,14 +337,25 @@ fun MessagesScreen(
                                             showMoveDialog = true
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text("В спам") },
-                                        leadingIcon = { Icon(Icons.Default.Report, null) },
-                                        onClick = {
-                                            showSelectionMenu = false
-                                            viewModel.reportSpamSelected()
-                                        }
-                                    )
+                                    if (isInSpam) {
+                                        DropdownMenuItem(
+                                            text = { Text("Не спам") },
+                                            leadingIcon = { Icon(Icons.Default.Email, null) },
+                                            onClick = {
+                                                showSelectionMenu = false
+                                                viewModel.markSelectedNotSpam()
+                                            }
+                                        )
+                                    } else {
+                                        DropdownMenuItem(
+                                            text = { Text("В спам") },
+                                            leadingIcon = { Icon(Icons.Default.Report, null) },
+                                            onClick = {
+                                                showSelectionMenu = false
+                                                viewModel.reportSpamSelected()
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Выбрать все") },
                                         leadingIcon = { Icon(Icons.Default.SelectAll, null) },
@@ -306,6 +384,11 @@ fun MessagesScreen(
                         actions = {
                             IconButton(onClick = onSearchClick) {
                                 Icon(Icons.Default.Search, contentDescription = "Поиск")
+                            }
+                            if (isInTrashOrSpam) {
+                                IconButton(onClick = { showEmptyFolderDialog = true }) {
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = "Очистить папку")
+                                }
                             }
                             IconButton(onClick = { viewModel.refresh() }) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Обновить")
@@ -357,7 +440,13 @@ fun MessagesScreen(
                 },
                 onMessageLongClick = { messageId -> viewModel.toggleMessageSelection(messageId) },
                 onSwipeArchive = { messageId -> viewModel.archiveMessage(messageId) },
-                onSwipeDelete = { messageId -> viewModel.deleteMessageWithUndo(messageId) },
+                onSwipeDelete = { messageId ->
+                    if (isInTrashOrSpam) {
+                        deleteConfirmationMessageId = messageId
+                    } else {
+                        viewModel.deleteMessageWithUndo(messageId)
+                    }
+                },
                 onSwipeMarkRead = { messageId -> viewModel.updateMessageReadStatus(messageId, isUnread = false) },
                 onRefresh = { viewModel.refresh() },
                 modifier = Modifier.weight(1f)
@@ -646,42 +735,33 @@ fun MessagesList(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 88.dp)
             ) {
-                var lastSectionLabel = ""
+                var lastSectionKey = ""
                 for (message in messages) {
                     if (message.id in hiddenMessageIds) continue
-                    val sectionLabel = dateSectionLabel(message.date)
-                    if (sectionLabel != lastSectionLabel) {
-                        lastSectionLabel = sectionLabel
-                        item(key = "section_${dateSectionKey(message.date)}") {
-                            DateSectionHeader(label = sectionLabel)
+                    val sectionKey = dateSectionKey(message.date)
+                    if (sectionKey != lastSectionKey) {
+                        lastSectionKey = sectionKey
+                        item(key = "section_$sectionKey") {
+                            DateSectionHeader(label = dateSectionLabel(message.date))
                         }
                     }
                     item(key = message.id) {
                         val displayedMessage = readStatusOverrides[message.id]?.let { isUnread ->
                             message.copy(flags = message.flags.copy(unread = isUnread))
                         } ?: message
-                        if (selectedIds.isNotEmpty()) {
-                            MessageItem(
-                                message = displayedMessage,
-                                isSelected = selectedIds.contains(message.id),
-                                isActive = selectedMessageId == message.id,
-                                onClick = { onMessageClick(message.id) },
-                                onLongClick = { onMessageLongClick(message.id) },
-                                onSwipeArchive = { onSwipeArchive(message.id) },
-                                onSwipeDelete = { onSwipeDelete(message.id) }
-                            )
-                        } else {
-                            SwipeableEmailItem(
-                                message = displayedMessage,
-                                onClick = { onMessageClick(message.id) },
-                                onLongClick = { onMessageLongClick(message.id) },
-                                onArchive = { onSwipeArchive(message.id) },
-                                onDelete = { onSwipeDelete(message.id) },
-                                onMarkRead = { onSwipeMarkRead(message.id) },
-                                swipeRightAction = swipeRightAction,
-                                swipeLeftAction = swipeLeftAction,
-                            )
-                        }
+                        SwipeableEmailItem(
+                            message = displayedMessage,
+                            onClick = { onMessageClick(message.id) },
+                            onLongClick = { onMessageLongClick(message.id) },
+                            onArchive = { onSwipeArchive(message.id) },
+                            onDelete = { onSwipeDelete(message.id) },
+                            onMarkRead = { onSwipeMarkRead(message.id) },
+                            swipeRightAction = swipeRightAction,
+                            swipeLeftAction = swipeLeftAction,
+                            isSelected = selectedIds.contains(message.id),
+                            isActive = selectedMessageId == message.id,
+                            swipeEnabled = selectedIds.isEmpty(),
+                        )
                     }
                 }
 
@@ -733,233 +813,6 @@ fun MessagesList(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun MessageItem(
-    message: MessageListItem,
-    isSelected: Boolean,
-    isActive: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onSwipeArchive: () -> Unit,
-    onSwipeDelete: () -> Unit
-) {
-    val locale = LocalConfiguration.current.locales[0]
-    val dateFormat = remember(locale) { SimpleDateFormat("dd.MM.yyyy HH:mm", locale) }
-    val isUnread = message.flags.unread
-    val haptics = LocalHapticFeedback.current
-    val swipeThresholdPx = with(LocalDensity.current) { 112.dp.toPx() }
-    val maxSwipePx = swipeThresholdPx * 1.7f
-    var offsetX by remember(message.id) { mutableFloatStateOf(0f) }
-    var thresholdDirection by remember(message.id) { mutableIntStateOf(0) }
-    val swipeProgress = min(abs(offsetX) / swipeThresholdPx, 1f)
-
-    val backgroundColor = when {
-        offsetX > 0f -> MaterialTheme.colorScheme.secondaryContainer
-        offsetX < 0f -> MaterialTheme.colorScheme.errorContainer
-        else -> MaterialTheme.colorScheme.surfaceVariant
-    }
-    val backgroundAlignment = when {
-        offsetX > 0f -> Alignment.CenterStart
-        offsetX < 0f -> Alignment.CenterEnd
-        else -> Alignment.Center
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .clip(MaterialTheme.shapes.medium)
-            .background(backgroundColor.copy(alpha = 0.35f + (0.45f * swipeProgress)))
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .padding(horizontal = 20.dp),
-            contentAlignment = backgroundAlignment
-        ) {
-            if (offsetX != 0f) {
-                Icon(
-                    imageVector = if (offsetX > 0f) Icons.Default.Archive else Icons.Default.Delete,
-                    contentDescription = if (offsetX > 0f) "Архивировать" else "Удалить",
-                    tint = if (offsetX > 0f) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
-        }
-
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.roundToInt(), 0) }
-                .semantics(mergeDescendants = true) {
-                    role = Role.Button
-                    stateDescription = buildString {
-                        append(if (isUnread) "Непрочитанное" else "Прочитанное")
-                        if (message.flags.starred) append(", в избранном")
-                        if (message.flags.hasAttachments) append(", с вложением")
-                        if (isActive) append(", открыто")
-                        if (isSelected) append(", выбрано")
-                    }
-                }
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick
-                )
-                .pointerInput(message.id, isSelected) {
-                    if (isSelected) return@pointerInput
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            offsetX = (offsetX + dragAmount).coerceIn(-maxSwipePx, maxSwipePx)
-                            val currentDirection = when {
-                                offsetX >= swipeThresholdPx -> 1
-                                offsetX <= -swipeThresholdPx -> -1
-                                else -> 0
-                            }
-                            if (currentDirection != 0 && currentDirection != thresholdDirection) {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
-                            thresholdDirection = currentDirection
-                        },
-                        onDragEnd = {
-                            when {
-                                offsetX >= swipeThresholdPx -> onSwipeArchive()
-                                offsetX <= -swipeThresholdPx -> onSwipeDelete()
-                            }
-                            offsetX = 0f
-                            thresholdDirection = 0
-                        },
-                        onDragCancel = {
-                            offsetX = 0f
-                            thresholdDirection = 0
-                        }
-                    )
-                },
-            elevation = CardDefaults.cardElevation(
-                defaultElevation = if (isUnread) 4.dp else 2.dp
-            ),
-            colors = CardDefaults.cardColors(
-                containerColor = when {
-                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
-                    isActive -> MaterialTheme.colorScheme.secondaryContainer
-                    isUnread -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                    else -> MaterialTheme.colorScheme.surface
-                }
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-            ) {
-                if (isUnread && !isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .width(4.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                if (isSelected) {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Выбрано",
-                        modifier = Modifier
-                            .size(20.dp)
-                            .padding(end = 0.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isUnread && !isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(androidx.compose.foundation.shape.CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            val senderWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold
-                            Text(
-                                text = message.from.name ?: message.from.email,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = senderWeight),
-                                color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = dateFormat.format(message.date),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    val subjectWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold
-                    Text(
-                        text = message.subject,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = subjectWeight),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    if (message.snippet.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = message.snippet,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (message.flags.hasAttachments) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.DriveFileMove,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Есть вложения",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
                 }
             }
         }

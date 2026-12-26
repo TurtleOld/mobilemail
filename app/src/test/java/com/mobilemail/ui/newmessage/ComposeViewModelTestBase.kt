@@ -91,6 +91,9 @@ abstract class ComposeViewModelTestBase {
 internal class RecordingRepository : IComposeRepository {
     val saveCalls = mutableListOf<SavedDraft>()
     val sendCalls = mutableListOf<SavedDraft>()
+    val deletedDraftIds = mutableListOf<String>()
+    var deleteFailure: Throwable? = null
+    var deleteGate: CompletableDeferred<Unit>? = null
     var uploadAttempts = 0
     var uploadFailure: Throwable? = null
     var beforeUpload: (() -> Unit)? = null
@@ -161,6 +164,13 @@ internal class RecordingRepository : IComposeRepository {
         )
         onSend?.invoke()
         return sendResult
+    }
+
+    override suspend fun deleteDraft(draftId: String): Result<Unit> {
+        deleteGate?.await()
+        deleteFailure?.let { return Result.Error(it) }
+        deletedDraftIds += draftId
+        return Result.Success(Unit)
     }
 
     override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =

@@ -1,7 +1,10 @@
 package com.mobilemail.ui.newmessage
 
 import com.mobilemail.domain.common.Result
+import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.model.Attachment
+import com.mobilemail.ui.common.AppError
+import com.mobilemail.ui.common.ErrorMapper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +24,14 @@ data class DraftSnapshot(
 ) {
     val isEmpty: Boolean
         get() = to.isEmpty() && subject.isBlank() && body.isBlank() && attachments.isEmpty()
+}
+
+sealed interface DraftSaveResult {
+    data object Success : DraftSaveResult
+    data class Failure(val error: AppError) : DraftSaveResult
+
+    val isSuccess: Boolean
+        get() = this is Success
 }
 
 /**
@@ -52,28 +63,41 @@ class DraftSyncCoordinator(
 
     private var persisted: DraftSnapshot? = null
     private var sent = false
+    private var discarded = false
 
     /** Ставит снимок в очередь на сохранение, вытесняя ещё не начатые правки. */
     fun requestSave(snapshot: DraftSnapshot) {
-        if (sent) return
+        if (sent || discarded) return
         pending.value = snapshot
         _isSaving.value = true
         scope.launch { drain() }
     }
 
     /** Сохранение при выходе подтверждается только после ответа сервера. */
-    suspend fun save(snapshot: DraftSnapshot): Boolean = mutex.withLock {
-        if (sent || snapshot == persisted) return@withLock true
+    suspend fun save(snapshot: DraftSnapshot): DraftSaveResult = mutex.withLock {
+        if (sent || discarded || snapshot == persisted) return@withLock DraftSaveResult.Success
         _isSaving.value = true
         try {
-            persist(snapshot).isSuccess
+            persist(snapshot).fold(
+                onError = { DraftSaveResult.Failure(ErrorMapper.mapException(it)) },
+                onSuccess = { DraftSaveResult.Success }
+            )
         } finally {
-            _isSaving.value = pending.value != null
+            _isSaving.value = pending.value != null && !discarded
         }
+    }
+
+    fun discard() {
+        pending.value = null
+        discarded = true
+        draftId = null
+        persisted = null
+        _isSaving.value = false
     }
 
     /** Дожидается текущего сохранения и отправляет последний снимок с актуальным draftId. */
     suspend fun send(snapshot: DraftSnapshot): Result<String> = mutex.withLock {
+        if (discarded) return@withLock Result.Error(IllegalStateException("Черновик удалён"))
         pending.value = null
         val result = sendMessage(snapshot, draftId)
         if (result.isSuccess) {
@@ -99,17 +123,21 @@ class DraftSyncCoordinator(
     }
 
     private suspend fun drain() {
-        while (true) {
-            val snapshot = takePending() ?: break
+        var snapshot = takePending()
+        while (snapshot != null && !discarded) {
+            val current = snapshot
             mutex.withLock {
                 when {
+                    discarded -> pending.value = null
                     sent -> pending.value = null
-                    snapshot != persisted -> persist(snapshot)
+                    current != persisted -> persist(current)
                 }
             }
-            _isSaving.value = pending.value != null
+            _isSaving.value = pending.value != null && !discarded
+            snapshot = takePending()
         }
-        _isSaving.value = pending.value != null
+        if (discarded) pending.value = null
+        _isSaving.value = pending.value != null && !discarded
     }
 
     private fun takePending(): DraftSnapshot? {
@@ -122,11 +150,15 @@ class DraftSyncCoordinator(
     private suspend fun persist(snapshot: DraftSnapshot): Result<String> {
         _isSaving.value = true
         return saveDraft(snapshot, draftId).onSuccess { newDraftId ->
-            val changed = draftId != newDraftId
-            draftId = newDraftId
-            persisted = snapshot
-            if (changed) {
+            if (discarded) {
                 onDraftIdChanged(newDraftId)
+            } else {
+                val changed = draftId != newDraftId
+                draftId = newDraftId
+                persisted = snapshot
+                if (changed) {
+                    onDraftIdChanged(newDraftId)
+                }
             }
         }
     }

@@ -46,7 +46,7 @@ class ComposeLocalDraftController(
             to = snapshot.to,
             subject = snapshot.subject,
             body = snapshot.body,
-            attachments = snapshot.attachments.filter { it.isUploaded },
+            attachments = snapshot.attachments,
             autoSignatureBody = snapshot.autoSignatureBody
         )
     }
