@@ -1,5 +1,7 @@
 package com.mobilemail.ui.newmessage
 
+import android.content.Context
+import com.mobilemail.R
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailAddress
 import com.mobilemail.domain.model.MessageDetail
@@ -16,6 +18,30 @@ data class ComposePrefill(
     val attachments: List<Attachment> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList()
+)
+
+data class ComposePrefillText(
+    val replyPrefix: String,
+    val forwardPrefix: String,
+    val forwardedHeader: String,
+    val fromLabel: String,
+    val dateLabel: String,
+    val subjectLabel: String,
+    val toLabel: String,
+    val ccLabel: String,
+    val quotedHeaderFormat: String
+)
+
+fun composePrefillText(context: Context): ComposePrefillText = ComposePrefillText(
+    replyPrefix = context.getString(R.string.compose_prefill_reply_prefix),
+    forwardPrefix = context.getString(R.string.compose_prefill_forward_prefix),
+    forwardedHeader = context.getString(R.string.compose_prefill_forwarded_header),
+    fromLabel = context.getString(R.string.compose_prefill_from),
+    dateLabel = context.getString(R.string.compose_prefill_date),
+    subjectLabel = context.getString(R.string.compose_prefill_subject),
+    toLabel = context.getString(R.string.compose_prefill_to),
+    ccLabel = context.getString(R.string.compose_prefill_cc),
+    quotedHeaderFormat = context.getString(R.string.compose_prefill_quoted_header)
 )
 
 enum class ReplyAction {
@@ -47,15 +73,16 @@ object ComposePrefillStore {
     fun createReplyDraft(
         message: MessageDetail,
         currentUserEmail: String,
-        action: ReplyAction
+        action: ReplyAction,
+        text: ComposePrefillText
     ): String {
         val token = draftKey(action, message.id)
         val (inReplyTo, references) = threadHeaders(message, action)
         drafts[token] = when (action) {
             ReplyAction.REPLY -> ComposePrefill(
                 to = message.from.email,
-                subject = withReplyPrefix(message.subject),
-                body = quotedBody(message),
+                subject = withReplyPrefix(message.subject, text.replyPrefix),
+                body = quotedBody(message, text),
                 inReplyTo = inReplyTo,
                 references = references
             )
@@ -64,16 +91,16 @@ object ComposePrefillStore {
                 ComposePrefill(
                     to = to.joinToString(", "),
                     cc = cc.joinToString(", "),
-                    subject = withReplyPrefix(message.subject),
-                    body = quotedBody(message),
+                    subject = withReplyPrefix(message.subject, text.replyPrefix),
+                    body = quotedBody(message, text),
                     inReplyTo = inReplyTo,
                     references = references
                 )
             }
             ReplyAction.FORWARD -> ComposePrefill(
                 to = "",
-                subject = withForwardPrefix(message.subject),
-                body = forwardedBody(message),
+                subject = withForwardPrefix(message.subject, text.forwardPrefix),
+                body = forwardedBody(message, text),
                 attachments = forwardableAttachments(message)
             )
         }
@@ -104,12 +131,12 @@ object ComposePrefillStore {
     private fun forwardableAttachments(message: MessageDetail): List<Attachment> =
         message.attachments.filter { it.isBlobId && it.id.isNotBlank() }
 
-    private fun withReplyPrefix(subject: String): String {
-        return if (subject.startsWith("Re:", ignoreCase = true)) subject else "Re: $subject"
+    private fun withReplyPrefix(subject: String, prefix: String): String {
+        return if (subject.startsWith(prefix, ignoreCase = true)) subject else "$prefix $subject"
     }
 
-    private fun withForwardPrefix(subject: String): String {
-        return if (subject.startsWith("Fwd:", ignoreCase = true)) subject else "Fwd: $subject"
+    private fun withForwardPrefix(subject: String, prefix: String): String {
+        return if (subject.startsWith(prefix, ignoreCase = true)) subject else "$prefix $subject"
     }
 
     private data class RecipientSplit(val to: List<String>, val cc: List<String>)
@@ -139,9 +166,14 @@ object ComposePrefillStore {
         return RecipientSplit(to = to, cc = cc)
     }
 
-    private fun quotedBody(message: MessageDetail): String {
+    private fun quotedBody(message: MessageDetail, text: ComposePrefillText): String {
         val formatter = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-        val header = "${formatter.format(message.date)} ${message.from.name ?: message.from.email} wrote:"
+        val header = String.format(
+            Locale.getDefault(),
+            text.quotedHeaderFormat,
+            formatter.format(message.date),
+            message.from.name ?: message.from.email
+        )
         val quoted = messagePlainBody(message)
             .lines()
             .joinToString("\n") { line -> "> $line" }
@@ -149,28 +181,30 @@ object ComposePrefillStore {
         return "\n\n$header\n$quoted"
     }
 
-    private fun forwardedBody(message: MessageDetail): String {
+    private fun forwardedBody(message: MessageDetail, text: ComposePrefillText): String {
         val formatter = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
         val plainBody = messagePlainBody(message)
         return buildString {
-            append("\n\n---------- Forwarded message ----------\n")
-            append("From: ")
+            append("\n\n")
+            append(text.forwardedHeader)
+            append("\n")
+            append(text.fromLabel).append(" ")
             append(message.from.name ?: message.from.email)
             append(" <")
             append(message.from.email)
             append(">\n")
-            append("Date: ")
+            append(text.dateLabel).append(" ")
             append(formatter.format(message.date))
             append("\n")
-            append("Subject: ")
+            append(text.subjectLabel).append(" ")
             append(message.subject)
             append("\n")
-            append("To: ")
+            append(text.toLabel).append(" ")
             append(message.to.joinToString(", ") { it.email })
             append("\n")
             val cc = message.cc.orEmpty().map { it.email }.filter { it.isNotBlank() }
             if (cc.isNotEmpty()) {
-                append("Cc: ")
+                append(text.ccLabel).append(" ")
                 append(cc.joinToString(", "))
                 append("\n")
             }

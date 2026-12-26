@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,7 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.mobilemail.R
 import com.mobilemail.data.security.PinManager
 
 private fun Context.findActivity(): FragmentActivity? {
@@ -72,6 +74,10 @@ fun PinSetupScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val isExpandedLayout = isExpandedWindowWidth()
+    val biometricTitle = stringResource(R.string.pin_setup_biometric_title)
+    val biometricSubtitle = stringResource(R.string.pin_setup_biometric_subtitle)
+    val cancelLabel = stringResource(R.string.common_cancel)
+    val savedMessage = stringResource(R.string.pin_setup_saved)
     val centeredCardModifier = if (isExpandedLayout) {
         Modifier
             .fillMaxWidth()
@@ -113,10 +119,10 @@ fun PinSetupScreen(
             )
 
             val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Включение биометрии")
-                .setSubtitle("Подтвердите биометрией для включения")
+                .setTitle(biometricTitle)
+                .setSubtitle(biometricSubtitle)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButtonText("Отмена")
+                .setNegativeButtonText(cancelLabel)
                 .build()
 
             biometricPrompt.authenticate(promptInfo)
@@ -125,7 +131,7 @@ fun PinSetupScreen(
 
     LaunchedEffect(uiState.showSavedMessage) {
         if (uiState.showSavedMessage) {
-            snackbarHostState.showSnackbar("PIN-код сохранён")
+            snackbarHostState.showSnackbar(savedMessage)
             viewModel.resetSavedMessage()
         }
     }
@@ -141,10 +147,10 @@ fun PinSetupScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Настройки входа") },
+                title = { Text(stringResource(R.string.pin_setup_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 }
             )
@@ -181,12 +187,12 @@ fun PinSetupScreen(
                             )
                             Column {
                                 Text(
-                                    text = "Вход по PIN-коду",
+                                    text = stringResource(R.string.pin_setup_pin_title),
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Защитите приложение PIN-кодом",
+                                    text = stringResource(R.string.pin_setup_pin_subtitle),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -211,14 +217,21 @@ fun PinSetupScreen(
                     ) {
                         if (!uiState.isConfirmStep) {
                             Text(
-                                text = "Введите новый PIN-код",
+                                text = stringResource(R.string.pin_setup_new_pin),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Medium
                             )
                             OutlinedTextField(
                                 value = uiState.pin,
                                 onValueChange = { viewModel.onPinChanged(it) },
-                                label = { Text("PIN-код (${PinManager.PIN_LENGTH} цифр)") },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            R.string.pin_setup_pin_label,
+                                            PinManager.PIN_LENGTH
+                                        )
+                                    )
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation(),
@@ -230,18 +243,18 @@ fun PinSetupScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = uiState.pin.length == PinManager.PIN_LENGTH
                             ) {
-                                Text("Далее")
+                                Text(stringResource(R.string.pin_setup_next))
                             }
                         } else {
                             Text(
-                                text = "Подтвердите PIN-код",
+                                text = stringResource(R.string.pin_setup_confirm_pin),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Medium
                             )
                             OutlinedTextField(
                                 value = uiState.confirmPin,
                                 onValueChange = { viewModel.onConfirmPinChanged(it) },
-                                label = { Text("Повторите PIN-код") },
+                                label = { Text(stringResource(R.string.pin_setup_repeat_pin)) },
                                 modifier = Modifier.fillMaxWidth(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                 visualTransformation = PasswordVisualTransformation(),
@@ -256,14 +269,14 @@ fun PinSetupScreen(
                                     onClick = { viewModel.goBackToPin() },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("Назад")
+                                    Text(stringResource(R.string.common_back))
                                 }
                                 Button(
                                     onClick = { viewModel.onConfirmPinEntered() },
                                     modifier = Modifier.weight(1f),
                                     enabled = uiState.confirmPin.length == PinManager.PIN_LENGTH && !uiState.isProcessing
                                 ) {
-                                    Text("Сохранить")
+                                    Text(stringResource(R.string.common_save))
                                 }
                             }
                         }
@@ -295,12 +308,12 @@ fun PinSetupScreen(
                                 )
                                 Column {
                                     Text(
-                                        text = "Биометрия",
+                                        text = stringResource(R.string.pin_setup_biometric_title_label),
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        text = "Разблокировка отпечатком или лицом",
+                                        text = stringResource(R.string.pin_setup_biometric_subtitle_label),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -322,14 +335,14 @@ fun PinSetupScreen(
     if (uiState.isConfirmingDisable) {
         AlertDialog(
             onDismissRequest = viewModel::cancelDisablePin,
-            title = { Text("Отключение PIN-кода") },
+            title = { Text(stringResource(R.string.pin_setup_disable_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Введите текущий PIN-код для отключения защиты")
+                    Text(stringResource(R.string.pin_setup_disable_message))
                     OutlinedTextField(
                         value = uiState.disablePin,
                         onValueChange = viewModel::onDisablePinChanged,
-                        label = { Text("Текущий PIN-код") },
+                        label = { Text(stringResource(R.string.pin_setup_disable_label)) },
                         modifier = Modifier.fillMaxWidth(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         visualTransformation = PasswordVisualTransformation(),
@@ -346,12 +359,12 @@ fun PinSetupScreen(
                     onClick = viewModel::confirmDisablePin,
                     enabled = uiState.disablePin.length == PinManager.PIN_LENGTH && !uiState.isProcessing
                 ) {
-                    Text("Отключить")
+                    Text(stringResource(R.string.pin_setup_disable_confirm))
                 }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::cancelDisablePin) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )

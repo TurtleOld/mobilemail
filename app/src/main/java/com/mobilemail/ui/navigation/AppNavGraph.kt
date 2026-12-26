@@ -1,6 +1,7 @@
 package com.mobilemail.ui.navigation
 
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +61,7 @@ import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
 import com.mobilemail.domain.usecase.ResolveValidSessionUseCase
 import com.mobilemail.notifications.NtfyPushStateCleaner
 import com.mobilemail.notifications.PushNavigationStore
+import com.mobilemail.ui.common.AppError
 import com.mobilemail.ui.login.LoginScreen
 import com.mobilemail.ui.login.LoginViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailScreen
@@ -70,6 +72,7 @@ import com.mobilemail.ui.messages.MessagesScreen
 import com.mobilemail.ui.messages.MessagesViewModel
 import com.mobilemail.ui.messages.MessagesViewModelFactory
 import com.mobilemail.ui.newmessage.ComposePrefillStore
+import com.mobilemail.ui.newmessage.composePrefillText
 import com.mobilemail.ui.newmessage.ComposeViewModel
 import com.mobilemail.ui.newmessage.ComposeViewModelFactory
 import com.mobilemail.ui.newmessage.NewMessageScreen
@@ -94,6 +97,7 @@ import com.mobilemail.domain.model.UpdateDownloadState
 import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.BuildConfig
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.security.PinManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -170,7 +174,7 @@ fun AppNavGraph(
                 },
                 onLogout = { forceFullWipe ->
                     if (!viewModel.onWipeStarted()) return@PinLockScreen
-                    activityScope.launch {
+                    LogoutCleanupScope.launchCleanup {
                         try {
                             val savedSession = readOrDefault(null) {
                                 preferencesManager.getSavedSession()
@@ -242,16 +246,14 @@ fun AppNavGraph(
                                     },
                                     shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled,
                                 ),
-                                onUnlocked = onPinUnlocked,
-                                onNavigateToLogin = {
-                                    navController.navigate(AppRoutes.Login) {
-                                        popUpTo(0) { inclusive = true }
-                                    }
+                                onUnlocked = {
+                                    PinLockState.update(false)
+                                    onPinUnlocked()
                                 },
                                 onLogoutFailed = viewModel::onLogoutResetFailed,
                                 launchPostWipeNetworkCleanup = {
                                     launchPostWipeNetworkCleanup(
-                                        scope = activityScope,
+                                        scope = LogoutCleanupScope.scope,
                                         accountIds = accountIds,
                                         unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                                         revocationSnapshots = revocationSnapshots,
@@ -269,9 +271,12 @@ fun AppNavGraph(
         }
 
         composable(AppRoutes.Login) {
+            val isLogoutCleaning by LogoutCleanupScope.isCleaning.collectAsStateWithLifecycle()
             var isCheckingSession by remember { mutableStateOf(true) }
 
-            LaunchedEffect(Unit) {
+            LaunchedEffect(isLogoutCleaning) {
+                if (isLogoutCleaning) return@LaunchedEffect
+                isCheckingSession = true
                 val activeSession = preferencesManager.getSavedSession()
                 val validSession = resolveValidSessionUseCase(activeSession) { session ->
                     tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
@@ -291,7 +296,7 @@ fun AppNavGraph(
                 }
             }
 
-            if (isCheckingSession) {
+            if (isLogoutCleaning || isCheckingSession) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator()
                 }
@@ -300,7 +305,17 @@ fun AppNavGraph(
                     factory = object : ViewModelProvider.Factory {
                         override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
                             @Suppress("UNCHECKED_CAST")
-                            return LoginViewModel(application, autoLoginEnabled = true) as T
+                            return LoginViewModel(
+                                application = application,
+                                autoLoginEnabled = true,
+                                beforeSaveSession = {
+                                    prepareCleanSessionBeforeLogin(
+                                        application = application,
+                                        database = database,
+                                        preferencesManager = preferencesManager,
+                                    )
+                                }
+                            ) as T
                         }
                     }
                 )
@@ -478,13 +493,34 @@ fun AppNavGraph(
                                 }
                             },
                             onReply = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.REPLY
+                                ))
                             },
                             onReplyAll = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY_ALL))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.REPLY_ALL
+                                ))
                             },
                             onForward = { message ->
-                                navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.FORWARD))
+                                navController.navigate(replyDraftRoute(
+                                    application,
+                                    server,
+                                    email,
+                                    accountId,
+                                    message,
+                                    ReplyAction.FORWARD
+                                ))
                             },
                             onMessageDeleted = bridgeCoordinator::onMessageDeleted,
                             onMessageMoved = bridgeCoordinator::onMessageMoved,
@@ -516,8 +552,9 @@ fun AppNavGraph(
                 swipeRightAction = swipeRightAction,
                 swipeLeftAction = swipeLeftAction,
                 onLogout = {
-                    activityScope.launch {
-                        logoutAccountUseCase(
+                    LogoutCleanupScope.launchCleanup {
+                        WipeEpoch.advance()
+                        val loggedOut = logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
                             unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                             revokeTokens = { targetServer, targetEmail ->
@@ -529,7 +566,9 @@ fun AppNavGraph(
                                 )
                             },
                             clearTokens = { targetServer, targetEmail ->
-                                tokenStore.clearTokens(targetServer, targetEmail)
+                                WipeEpoch.withWipeLock {
+                                    tokenStore.clearTokens(targetServer, targetEmail)
+                                }
                             },
                             clearDraft = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
@@ -562,46 +601,26 @@ fun AppNavGraph(
                                 )
                                 RemoteContentAllowanceStore.clearAccount(localAccountId)
                             },
-                            clearLocalCache = { loggedOutSession ->
-                                withContext(Dispatchers.IO) {
-                                    val localAccountId = LocalAccountIdentity.of(
-                                        loggedOutSession.server,
-                                        loggedOutSession.email
-                                    )
-                                    WipeEpoch.withSuspendWipeLock {
-                                        database.messageDao().deleteMessagesByAccount(localAccountId)
-                                        database.folderDao().deleteFoldersByAccount(localAccountId)
-                                        database.syncStateDao().deleteByAccount(localAccountId)
-                                        val removedOperations = database.pendingOperationDao().getAll().filter {
-                                            it.server == loggedOutSession.server && it.email == loggedOutSession.email
-                                        }
-                                        database.pendingOperationDao().deleteByAccount(
-                                            loggedOutSession.server,
-                                            loggedOutSession.email
-                                        )
-                                        com.mobilemail.data.sync.QueuedAttachmentCleanup.releaseForOperations(
-                                            application,
-                                            removedOperations
-                                        )
-                                    }
-                                }
+                            clearLocalCache = { _ ->
+                                clearAllLocalSessionData(application, database)
                             },
-                            shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
-                        )
-                        if (preferencesManager.isClearCacheOnLogoutEnabled()) {
-                            RemoteContentAllowanceStore.clearAll()
-                            withContext(Dispatchers.IO) {
-                                database.clearAllTables()
-                                withAttachmentStorageLock {
-                                    OfflineAttachmentStorage.forContext(application).clearAll()
+                            clearJmapCache = { JmapOAuthClient.clearCache() },
+                            clearPin = {
+                                val cleared = withContext(Dispatchers.IO) { PinManager(application).clearPin() }
+                                if (cleared) {
+                                    PinLockState.updatePinEnabled(false)
+                                    PinLockState.update(false)
                                 }
-                                IncomingAttachmentStorage.forContext(application).clearAll()
-                                NtfyPushStateCleaner.forContext(application).clearAll()
+                                cleared
                             }
-                        }
-                        JmapOAuthClient.clearCache()
-                        navController.navigate(AppRoutes.Login) {
-                            popUpTo(0) { inclusive = true }
+                        )
+                        if (!loggedOut) {
+                            viewModel.handleBackgroundActionError(
+                                AppError.UnknownError(
+                                    "Не удалось сбросить PIN. Попробуйте выйти из аккаунта ещё раз."
+                                )
+                            )
+                            return@launchCleanup
                         }
                     }
                 }
@@ -825,18 +844,80 @@ fun AppNavGraph(
                     navController.popBackStack()
                 },
                 onReply = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.REPLY
+                        )
+                    )
                 },
                 onReplyAll = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.REPLY_ALL))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.REPLY_ALL
+                        )
+                    )
                 },
                 onForward = { message ->
-                    navController.navigate(replyDraftRoute(server, email, accountId, message, ReplyAction.FORWARD))
+                    navController.navigate(
+                        replyDraftRoute(
+                            application,
+                            server,
+                            email,
+                            accountId,
+                            message,
+                            ReplyAction.FORWARD
+                        )
+                    )
                 },
                 onMessageDeleted = bridgeCoordinator::onMessageDeleted,
                 onMessageMoved = bridgeCoordinator::onMessageMoved,
                 onReadStatusChanged = bridgeCoordinator::onReadStatusChanged
             )
+        }
+    }
+}
+
+private suspend fun prepareCleanSessionBeforeLogin(
+    application: Application,
+    database: AppDatabase,
+    preferencesManager: PreferencesManager,
+): Boolean {
+    WipeEpoch.advance()
+    preferencesManager.clearSession()
+    clearAllLocalSessionData(application, database)
+    JmapOAuthClient.clearCache()
+    val cleared = withContext(Dispatchers.IO) { PinManager(application).clearPin() }
+    if (cleared) {
+        PinLockState.update(false)
+        PinLockState.updatePinEnabled(false)
+    }
+    return cleared
+}
+
+private suspend fun clearAllLocalSessionData(
+    application: Application,
+    database: AppDatabase,
+) {
+    RemoteContentAllowanceStore.clearAll()
+    withContext(Dispatchers.IO) {
+        WipeEpoch.withSuspendWipeLock {
+            database.clearAllTables()
+            withAttachmentStorageLock {
+                OfflineAttachmentStorage.forContext(application).clearAll()
+            }
+            IncomingAttachmentStorage.forContext(application).clearAll()
+            ComposeDraftCleanup.forApplication(application).clearAll()
+            NtfyPushStateCleaner.forContext(application).clearAll()
         }
     }
 }
@@ -943,12 +1024,18 @@ private suspend fun revokeTokensBestEffort(
 }
 
 private fun replyDraftRoute(
+    context: Context,
     server: String,
     email: String,
     accountId: String,
     message: MessageDetail,
     action: ReplyAction,
 ): String {
-    val token = ComposePrefillStore.createReplyDraft(message, email, action)
+    val token = ComposePrefillStore.createReplyDraft(
+        message = message,
+        currentUserEmail = email,
+        action = action,
+        text = composePrefillText(context)
+    )
     return AppRoutes.compose(server, email, accountId, token)
 }

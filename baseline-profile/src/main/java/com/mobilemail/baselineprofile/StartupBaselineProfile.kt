@@ -18,7 +18,7 @@ class StartupBaselineProfile {
     @Test
     fun generateStartupProfile() {
         val packageName = InstrumentationRegistry.getArguments().getString("targetAppId")
-            ?: "com.mobilemail"
+            ?: "app.turtleold.mobilemail"
 
         baselineProfileRule.collect(packageName) {
             pressHome()

@@ -1,5 +1,7 @@
 package com.mobilemail.ui.settings
 
+import com.mobilemail.domain.common.fold
+import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.domain.model.UpdateDownloadProgress
 import com.mobilemail.domain.model.UpdateDownloadState
 import com.mobilemail.domain.model.UpdateReleaseManifest
@@ -146,15 +148,19 @@ class UpdateDownloadCoordinator private constructor(
         apkFilePath: String
     ) {
         _state.value = UpdateDownloadState.Requesting
-        val downloadId = runCatching { downloadPort.enqueue(manifest) }
-            .getOrElse { error ->
+        val downloadId = runCatchingSuspend {
+            downloadPort.enqueue(manifest)
+        }.fold(
+            onError = { error ->
                 failDownload(
                     manifest,
                     error.message ?: "Недопустимый URL загрузки обновления",
                     clearRecord = true
                 )
                 return
-            }
+            },
+            onSuccess = { it }
+        )
         store.saveDownloadId(downloadId)
         active = ActiveDownload(downloadId, manifest, apkFilePath)
         monitorJob = scope.launch { monitorDownload(downloadId, manifest) }

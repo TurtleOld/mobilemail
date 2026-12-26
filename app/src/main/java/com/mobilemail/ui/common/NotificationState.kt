@@ -8,15 +8,6 @@ sealed class NotificationState {
         val onAction: (() -> Unit)? = null,
         val duration: SnackbarDuration = SnackbarDuration.Short
     ) : NotificationState()
-    
-    data class Alert(
-        val title: String,
-        val message: String,
-        val confirmLabel: String = "OK",
-        val cancelLabel: String? = null,
-        val onConfirm: (() -> Unit)? = null,
-        val onCancel: (() -> Unit)? = null
-    ) : NotificationState()
 }
 
 enum class SnackbarDuration {

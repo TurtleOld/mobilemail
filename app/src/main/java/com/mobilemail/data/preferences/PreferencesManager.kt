@@ -20,7 +20,9 @@ import org.json.JSONObject
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
 
 @Suppress("TooManyFunctions")
-class PreferencesManager(private val context: Context) {
+class PreferencesManager(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.dataStore)
+
     companion object {
         private val SERVER_URL_KEY = stringPreferencesKey("server_url")
         private val SAVED_EMAIL_KEY = stringPreferencesKey("saved_email")
@@ -40,13 +42,13 @@ class PreferencesManager(private val context: Context) {
     private fun signatureKey(server: String, email: String) =
         stringPreferencesKey("signature_${server}_$email")
 
-    val serverUrl: Flow<String?> = context.dataStore.data.map { preferences ->
+    val serverUrl: Flow<String?> = dataStore.data.map { preferences ->
         preferences[SERVER_URL_KEY]?.let { it.normalizeServerUrl() }?.takeIf { it.isNotBlank() }
     }
 
     suspend fun saveServerUrl(url: String) {
         val normalized = url.normalizeServerUrl()
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             val previous = preferences[SERVER_URL_KEY]?.normalizeServerUrl()
             if (!previous.isNullOrBlank() && previous != normalized) {
                 preferences.remove(stringPreferencesKey("oauth_metadata_$previous"))
@@ -60,14 +62,14 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun getServerUrl(): String? {
-        return context.dataStore.data.first()[SERVER_URL_KEY]
+        return dataStore.data.first()[SERVER_URL_KEY]
             ?.let { it.normalizeServerUrl() }
             ?.takeIf { it.isNotBlank() }
     }
 
     suspend fun saveSession(server: String, email: String, accountId: String) {
         val normalizedServer = server.normalizeServerUrl()
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[SERVER_URL_KEY] = normalizedServer
             preferences[SAVED_EMAIL_KEY] = email
             preferences[SAVED_ACCOUNT_ID_KEY] = accountId
@@ -81,7 +83,7 @@ class PreferencesManager(private val context: Context) {
         isPinLocked: () -> Boolean,
     ): Boolean {
         var updated = false
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             if (isPinLocked()) return@edit
             if (session == null) {
                 preferences.remove(SAVED_EMAIL_KEY)
@@ -99,16 +101,12 @@ class PreferencesManager(private val context: Context) {
         return updated
     }
 
-    suspend fun getSavedSession(): SavedSession? {
-        val preferences = context.dataStore.data.first()
-        val storedSession = readActiveSession(preferences)
-        if (storedSession != null) {
-            return storedSession.normalized()
-        }
-        return parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
-            .firstOrNull()
-            ?.normalized()
+    val savedSession: Flow<SavedSession?> = dataStore.data.map { preferences ->
+        readActiveSession(preferences)?.normalized()
+            ?: parseAccounts(preferences[SAVED_ACCOUNTS_KEY]).firstOrNull()?.normalized()
     }
+
+    suspend fun getSavedSession(): SavedSession? = savedSession.first()
 
     private fun readActiveSession(preferences: Preferences): SavedSession? {
         val server = preferences[SERVER_URL_KEY]
@@ -127,34 +125,33 @@ class PreferencesManager(private val context: Context) {
     private fun SavedSession.normalized(): SavedSession = copy(server = server.normalizeServerUrl())
 
     internal suspend fun getLegacySavedAccounts(): List<SavedSession> {
-        val preferences = context.dataStore.data.first()
+        val preferences = dataStore.data.first()
         val legacyAccounts = parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
         if (legacyAccounts.isNotEmpty()) return legacyAccounts
         return listOfNotNull(readActiveSession(preferences)?.normalized())
     }
 
     suspend fun isNotificationPermissionRequested(): Boolean {
-        return context.dataStore.data.first()[NOTIFICATION_PERMISSION_REQUESTED_KEY] ?: false
+        return dataStore.data.first()[NOTIFICATION_PERMISSION_REQUESTED_KEY] ?: false
     }
 
     suspend fun markNotificationPermissionRequested() {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[NOTIFICATION_PERMISSION_REQUESTED_KEY] = true
         }
     }
 
     suspend fun clearSession() {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences.remove(SAVED_EMAIL_KEY)
             preferences.remove(SAVED_ACCOUNT_ID_KEY)
-            preferences.remove(SERVER_URL_KEY)
             preferences.remove(SAVED_ACCOUNTS_KEY)
             preferences[SESSION_SAVED_KEY] = false
         }
     }
 
     suspend fun clearAllSessions() {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences.remove(SAVED_EMAIL_KEY)
             preferences.remove(SAVED_ACCOUNT_ID_KEY)
             preferences.remove(SERVER_URL_KEY)
@@ -163,22 +160,22 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    val blockRemoteContent: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val blockRemoteContent: Flow<Boolean> = dataStore.data.map { preferences ->
         preferences[BLOCK_REMOTE_CONTENT_KEY] ?: true
     }
 
     suspend fun isBlockRemoteContentEnabled(): Boolean {
-        return context.dataStore.data.first()[BLOCK_REMOTE_CONTENT_KEY] ?: true
+        return dataStore.data.first()[BLOCK_REMOTE_CONTENT_KEY] ?: true
     }
 
     suspend fun setBlockRemoteContent(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[BLOCK_REMOTE_CONTENT_KEY] = enabled
         }
     }
 
     val notificationPrivacyMode: Flow<NotificationPrivacyMode> = combine(
-        context.dataStore.data,
+        dataStore.data,
         PinLockState.isPinEnabled
     ) { preferences, isPinEnabled ->
         notificationPrivacyMode(preferences, isPinEnabled)
@@ -195,7 +192,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setNotificationPrivacy(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[NOTIFICATION_PRIVACY_KEY] = enabled
             preferences[NOTIFICATION_PRIVACY_MODE_KEY] = if (enabled) {
                 NotificationPrivacyMode.PRIVATE_CONTENT.name
@@ -208,18 +205,18 @@ class PreferencesManager(private val context: Context) {
     suspend fun getNotificationPrivacyMode(
         isPinEnabled: Boolean = PinLockState.isPinEnabled.value
     ): NotificationPrivacyMode {
-        return notificationPrivacyMode(context.dataStore.data.first(), isPinEnabled)
+        return notificationPrivacyMode(dataStore.data.first(), isPinEnabled)
     }
 
     suspend fun getNotificationPrivacyMode(
         isPinEnabledProvider: () -> Boolean,
     ): NotificationPrivacyMode {
-        val preferences = context.dataStore.data.first()
+        val preferences = dataStore.data.first()
         return notificationPrivacyMode(preferences, isPinEnabledProvider())
     }
 
     suspend fun setNotificationPrivacyMode(mode: NotificationPrivacyMode) {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[NOTIFICATION_PRIVACY_MODE_KEY] = mode.name
             preferences[NOTIFICATION_PRIVACY_KEY] = mode == NotificationPrivacyMode.PRIVATE_CONTENT
         }
@@ -236,52 +233,52 @@ class PreferencesManager(private val context: Context) {
         )
     }
 
-    val clearCacheOnLogout: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val clearCacheOnLogout: Flow<Boolean> = dataStore.data.map { preferences ->
         preferences[CLEAR_CACHE_ON_LOGOUT_KEY] ?: true
     }
 
     suspend fun isClearCacheOnLogoutEnabled(): Boolean {
-        return context.dataStore.data.first()[CLEAR_CACHE_ON_LOGOUT_KEY] ?: true
+        return dataStore.data.first()[CLEAR_CACHE_ON_LOGOUT_KEY] ?: true
     }
 
     suspend fun setClearCacheOnLogout(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[CLEAR_CACHE_ON_LOGOUT_KEY] = enabled
         }
     }
 
-    val swipeRightAction: Flow<SwipeAction> = context.dataStore.data.map { preferences ->
+    val swipeRightAction: Flow<SwipeAction> = dataStore.data.map { preferences ->
         preferences[SWIPE_RIGHT_ACTION_KEY]
             ?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() }
             ?: SwipeAction.ARCHIVE
     }
 
-    val swipeLeftAction: Flow<SwipeAction> = context.dataStore.data.map { preferences ->
+    val swipeLeftAction: Flow<SwipeAction> = dataStore.data.map { preferences ->
         preferences[SWIPE_LEFT_ACTION_KEY]
             ?.let { runCatching { SwipeAction.valueOf(it) }.getOrNull() }
             ?: SwipeAction.DELETE
     }
 
     suspend fun setSwipeRightAction(action: SwipeAction) {
-        context.dataStore.edit { it[SWIPE_RIGHT_ACTION_KEY] = action.name }
+        dataStore.edit { it[SWIPE_RIGHT_ACTION_KEY] = action.name }
     }
 
     suspend fun setSwipeLeftAction(action: SwipeAction) {
-        context.dataStore.edit { it[SWIPE_LEFT_ACTION_KEY] = action.name }
+        dataStore.edit { it[SWIPE_LEFT_ACTION_KEY] = action.name }
     }
 
-    fun signature(server: String, email: String): Flow<String?> = context.dataStore.data.map { preferences ->
+    fun signature(server: String, email: String): Flow<String?> = dataStore.data.map { preferences ->
         preferences[signatureKey(server, email)]
     }
 
     suspend fun saveSignature(server: String, email: String, signature: String) {
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[signatureKey(server, email)] = signature
         }
     }
 
     suspend fun getSignature(server: String, email: String): String? {
-        return context.dataStore.data.first()[signatureKey(server, email)]
+        return dataStore.data.first()[signatureKey(server, email)]
     }
 
     suspend fun saveOAuthMetadata(
@@ -291,7 +288,7 @@ class PreferencesManager(private val context: Context) {
     ) {
         val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
         val json = serializeOAuthMetadata(metadata, nowMillis)
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             preferences[key] = json
         }
     }
@@ -302,10 +299,10 @@ class PreferencesManager(private val context: Context) {
         maxAgeMillis: Long = OAUTH_METADATA_TTL_MILLIS
     ): OAuthServerMetadata? {
         val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
-        val jsonStr = context.dataStore.data.first()[key] ?: return null
+        val jsonStr = dataStore.data.first()[key] ?: return null
         val metadata = deserializeOAuthMetadata(jsonStr, server, nowMillis, maxAgeMillis)
         if (metadata == null) {
-            context.dataStore.edit { preferences ->
+            dataStore.edit { preferences ->
                 if (preferences[key] == jsonStr) {
                     preferences.remove(key)
                 }
@@ -316,7 +313,7 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String? = null) {
         val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
-        context.dataStore.edit { preferences ->
+        dataStore.edit { preferences ->
             if (expectedTokenEndpoint == null) {
                 preferences.remove(key)
                 return@edit
@@ -428,14 +425,7 @@ private fun JSONObject.optNullableString(key: String): String? {
 }
 
 enum class SwipeAction {
-    ARCHIVE, DELETE, MARK_READ, NONE;
-
-    fun label(): String = when (this) {
-        ARCHIVE    -> "Архивировать"
-        DELETE     -> "Удалить"
-        MARK_READ  -> "Отметить прочитанным"
-        NONE       -> "Ничего"
-    }
+    ARCHIVE, DELETE, MARK_READ, NONE
 }
 
 internal fun defaultNotificationPrivacyMode(
@@ -458,19 +448,5 @@ enum class NotificationPrivacyMode {
     SHOW_DETAILS,
     PRIVATE_CONTENT,
     HIDE_ON_LOCK_SCREEN,
-    DISABLED;
-
-    fun label(): String = when (this) {
-        SHOW_DETAILS -> "Показывать детали"
-        PRIVATE_CONTENT -> "Только «Новое письмо»"
-        HIDE_ON_LOCK_SCREEN -> "Скрывать на экране блокировки"
-        DISABLED -> "Не показывать"
-    }
-
-    fun description(): String = when (this) {
-        SHOW_DETAILS -> "Отправитель и тема видны после разблокировки, на lock screen показывается безопасная версия"
-        PRIVATE_CONTENT -> "Всегда скрывать отправителя и тему"
-        HIDE_ON_LOCK_SCREEN -> "Не показывать уведомление на экране блокировки"
-        DISABLED -> "Не показывать push-уведомления о новых письмах"
-    }
+    DISABLED
 }

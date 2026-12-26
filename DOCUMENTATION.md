@@ -1,104 +1,78 @@
 # Документация проекта
 
-Проект использует [Dokka](https://kotlinlang.org/docs/dokka-introduction.html) — официальный инструмент от JetBrains для генерации документации из Kotlin кода.
+## Архитектура
 
-Документация генерируется автоматически из KDoc комментариев в исходном коде и не требует дополнительных зависимостей.
+Проект состоит из двух Gradle-модулей:
 
-## Быстрый старт
+- `app` — Android-приложение (`namespace com.mobilemail`, `applicationId app.turtleold.mobilemail`).
+- `baseline-profile` — генерация baseline profile для ускорения запуска релизной сборки (SDK и `applicationId` выровнены с `app`).
 
-### Генерация документации
+Основные слои `app/src/main/java/com/mobilemail`:
 
-```bash
-# Генерация HTML документации
-./gradlew dokkaHtml
+- `data/jmap` — JMAP-клиент, работа с сессией, письмами, вложениями и отправкой.
+- `data/oauth` — OAuth Discovery, Device Flow, Authorization Code + PKCE, обновление и отзыв токенов.
+- `data/local` — Room/SQLCipher-база, сущности и DAO.
+- `data/preferences` — DataStore-настройки, сессия единственного аккаунта, подпись, приватность уведомлений и жесты.
+- `data/security` — PIN-менеджер и хранилище секретов на Android Keystore.
+- `data/repository` — репозитории писем, папок, поиска, черновиков и вложений.
+- `data/paging` — источники пагинации списка писем и поиска.
+- `data/sync` — офлайн-очередь операций и воркеры синхронизации.
+- `data/update` — проверка релизов GitHub, скачивание и безопасная установка APK.
+- `notifications` — push-уведомления через прокси и ntfy-совместимый сервис.
+- `domain` — модели, `Result`, use-case'ы и правила для папок писем.
+- `ui` — Compose-экраны и ViewModel: вход, письма, просмотр письма, поиск, редактор, очередь, настройки, безопасность.
+- `util` — валидация и нормализация URL, JSON-хелперы, работа с файлами и редактирование логов.
 
-# Или через Makefile
-make docs-build
-```
+Приложение работает с одним активным аккаунтом. Мультиаккаунт удалён; хранение сессии и переключение аккаунта не возвращаются.
 
-Документация будет сгенерирована в папке `docs/api/`.
+## Сборка и конфигурация
 
-### Просмотр документации
+Требования: JDK 17, Android SDK с `compileSdk`/`targetSdk` 37 (minor 1), `minSdk` 31.
 
-После генерации откройте файл `docs/api/index.html` в браузере.
+Переменные окружения или файл `.env` в корне:
 
-## KDoc комментарии
+| Переменная | Обязательна | Назначение |
+|---|---|---|
+| `OAUTH_CLIENT_ID` | да | OAuth client ID для входа и тестов |
+| `MOBILE_PUSH_PROXY_URL` | нет | HTTPS-адрес push-прокси |
+| `NTFY_TOPIC_PATTERN` | нет | Шаблон темы ntfy, например `mobilemail/{accountId}` |
+| `KEYSTORE_PASSWORD` | нет | Пароль хранилища `.keystore/release.jks` |
+| `KEY_ALIAS` | нет | Алиас ключа подписи |
+| `KEY_PASSWORD` | нет | Пароль ключа подписи |
 
-Документация генерируется из KDoc комментариев в коде. Пример:
+Без переменных подписи релизная сборка остаётся неподписанной. Для сборки с Google Services нужен `app/google-services.json` для пакета `app.turtleold.mobilemail`; он не хранится в репозитории.
 
-```kotlin
-/**
- * OAuth 2.0 Device Authorization Grant клиент.
- * 
- * Реализует процесс авторизации устройства через OAuth 2.0 Device Flow (RFC 8628).
- * 
- * @param metadata Метаданные OAuth сервера
- * @param clientId Идентификатор клиента
- * @param client HTTP клиент для выполнения запросов
- * 
- * @see [OAuthDiscovery] для получения метаданных сервера
- * @see [TokenStore] для хранения токенов
- * 
- * @sample com.mobilemail.data.oauth.DeviceFlowClientExample.usage
- */
-class DeviceFlowClient(
-    private val metadata: OAuthServerMetadata,
-    private val clientId: String,
-    private val client: OkHttpClient
-)
-```
+Версия по умолчанию читается из `version.txt` (`MAJOR.MINOR.PATCH`), а `versionCode` вычисляется по формуле релизного workflow `major * 10000 + minor * 100 + patch`. Переопределение: `-PVERSION_NAME=... -PVERSION_CODE=...`. `version.txt`, `.release-please-manifest.json` и `CHANGELOG.md` обновляет Release Please, если явно не требуется ручная правка.
 
-## Структура документации
-
-- `docs/api/` — сгенерированная HTML документация
-- `docs/package.md` — описание модуля/пакета
-- Исходный код с KDoc комментариями
-
-## Настройка
-
-Конфигурация Dokka находится в `app/build.gradle.kts`:
-
-```kotlin
-tasks.dokkaHtml {
-    outputDirectory.set(file("${project.rootDir}/docs/api"))
-    // ... настройки
-}
-```
-
-## Публикация документации
-
-### GitHub Pages (автоматически)
-
-Документация автоматически публикуется на GitHub Pages при пуше в ветку `main` через GitHub Actions (см. `.github/workflows/docs.yml`).
-
-Документация будет доступна по адресу:
-**https://turtleold.github.io/mobilemail/**
-
-После первого запуска workflow документация будет доступна через несколько минут.
-
-**Настройка GitHub Pages:**
-
-1. Перейдите в Settings → Pages вашего репозитория
-2. В разделе "Source" выберите "GitHub Actions"
-3. GitHub Actions автоматически будет публиковать документацию при каждом пуше
-
-### Локальная сборка
+Команды:
 
 ```bash
-./gradlew dokkaHtml
+./gradlew --no-daemon --build-cache :app:lintDebug :app:detekt :app:testDebugUnitTest :app:assembleDebug
+./gradlew --no-daemon --build-cache :app:assembleRelease
+make check
 ```
 
-Документация будет сгенерирована в `docs/api/`.
+## Тесты и локализация
 
-## Лучшие практики
+JVM-тесты запускаются через `:app:testDebugUnitTest` и покрывают ключевые ViewModel, `PinManager`, `TokenStore`, `PreferencesManager`, мапперы, пагинацию и работу с офлайн-очередью.
 
-1. **Документируйте публичные API** — все публичные классы, функции и свойства должны иметь KDoc комментарии
-2. **Используйте теги** — `@param`, `@return`, `@throws`, `@see`, `@sample`
-3. **Добавляйте примеры** — используйте `@sample` для ссылок на примеры кода
-4. **Обновляйте документацию** — при изменении API обновляйте документацию
+Пользовательские строки Compose-экранов находятся в `app/src/main/res/values/strings.xml`. Форматирование чисел и размеров выполняется через строковые ресурсы с учётом текущей локали.
 
-## Дополнительная информация
+## CI и релизы
 
-- [Официальная документация Dokka](https://kotlinlang.org/docs/dokka-introduction.html)
-- [KDoc синтаксис](https://kotlinlang.org/docs/kotlin-doc.html)
-- [Примеры KDoc комментариев](https://kotlinlang.org/docs/kotlin-doc.html#block-tags)
+Workflow в `.github/workflows`:
+
+- `android-ci.yml` — проверка секретов (Gitleaks), lint, detekt, юнит-тесты и debug-сборка на push/PR и `workflow_dispatch`.
+- `android-apk-release.yml` — запускается по тегам `v*` и вручную (`workflow_dispatch`). Сначала выполняет lint, detekt, юнит-тесты и R8-сборку `assembleRelease`, затем собирает подписанный APK, публикует артефакт, а для тега загружает APK и `update-metadata.json` в GitHub Release.
+- `baseline-profile.yml` — генерирует baseline profile по тегу `v*` или вручную.
+- `release-please.yml` — обновляет версию и `CHANGELOG.md` после изменений в `main`.
+
+Для тегов `v*` workflow `android-apk-release.yml` требует секреты `GOOGLE_SERVICES_JSON_BASE64`, `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`, `OAUTH_CLIENT_ID` и `RELEASE_PLEASE_TOKEN` (для Release Please). При ручном запуске допускается тестовая подпись и заглушка `google-services.json`: публикация в GitHub Release выполняется только для тега.
+
+Версия APK для тега берётся из имени тега `vX.Y.Z`; `versionCode` вычисляется как `major * 10000 + minor * 100 + patch`.
+
+## Правила работы
+
+- Ветки создаются от `main` в формате `<type>/<short-kebab-description>`.
+- Коммиты — Conventional Commits; изменения, которые не должны попадать в `CHANGELOG.md`, помечаются типами `docs` или `chore`.
+- Обязательный quality gate перед коммитом указан в `AGENTS.md`.

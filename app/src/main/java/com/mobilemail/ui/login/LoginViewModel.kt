@@ -108,7 +108,8 @@ class LoginViewModel(
             }
         )
         MailRepository(jmapClient).getAccount()
-    }
+    },
+    private val beforeSaveSession: suspend () -> Boolean = { true }
 ) : AndroidViewModel(application) {
     private val app = getApplication<Application>()
     private val _uiState = MutableStateFlow(LoginUiState())
@@ -358,7 +359,7 @@ class LoginViewModel(
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 error = AppError.NetworkError(
-                    errorMessage = "OAuth configuration error: Server metadata is incomplete",
+                    errorMessage = "Ошибка настройки OAuth: сервер вернул неполные метаданные.",
                     isConnectionError = true
                 )
             )
@@ -432,6 +433,19 @@ class LoginViewModel(
         onSuccess: (Account) -> Unit
     ) {
         try {
+            if (!beforeSaveSession()) {
+                deviceFlowClient?.cancel()
+                OAuthBrowserSession.clear()
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    error = AppError.UnknownError("Не удалось сбросить старый PIN. Повторите вход."),
+                    oauthUserCode = null,
+                    oauthVerificationUri = null,
+                    oauthVerificationUriComplete = null,
+                    oauthExpiresAt = null
+                )
+                return
+            }
             val normalizedServer = server.normalizeServerUrl()
             val tempEmail = normalizedServer
             Log.d(
@@ -464,12 +478,12 @@ class LoginViewModel(
                         tokenStore.saveTokens(normalizedServer, accountEmail, tokenResponse)
                         tokenStore.clearTokens(normalizedServer, tempEmail)
                     }
+                    val savedSession = SavedSession(normalizedServer, accountEmail, account.id)
                     Log.d(
                         "LoginViewModel",
                         "Сохранение сессии: server=$normalizedServer, accountEmail=$accountEmail, " +
                             "tempEmail=$tempEmail, accountId=${account.id}"
                     )
-                    val savedSession = SavedSession(normalizedServer, accountEmail, account.id)
                     sessionStore.saveSession(savedSession.server, savedSession.email, savedSession.accountId)
                     deviceFlowClient?.cancel()
                     OAuthBrowserSession.clear()

@@ -11,10 +11,12 @@ import androidx.navigation.NavDeepLinkRequest
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.security.PinLockPolicy
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.notifications.PushNavigationStore
 import com.mobilemail.util.LogRedactor
+import kotlinx.coroutines.flow.combine
 
 private const val TAG = "AppNavigationHost"
 
@@ -23,19 +25,38 @@ fun AppNavigationHost(
     dependencies: AppNavigationDependencies,
     startDestination: String,
     intent: Intent?,
-    isPinLocked: Boolean,
+    hasRestorableSession: Boolean,
     onPinUnlocked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val navController = rememberNavController()
+    val isPinLocked by PinLockState.isLocked.collectAsStateWithLifecycle()
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val pendingPushTarget by PushNavigationStore.pendingTarget.collectAsStateWithLifecycle()
+
+    LaunchedEffect(hasRestorableSession, currentBackStackEntry != null) {
+        if (
+            !hasRestorableSession &&
+            currentBackStackEntry != null &&
+            currentBackStackEntry?.destination?.route != AppRoutes.Login
+        ) {
+            navController.navigate(AppRoutes.Login) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
 
     RootPushNavigationEffect(
         navController = navController,
         currentRoute = currentBackStackEntry?.destination?.route,
         pendingPushTarget = pendingPushTarget,
-        preferencesManager = dependencies.preferencesManager,
+        getActiveSession = {
+            val savedSession = dependencies.preferencesManager.getSavedSession()
+            dependencies.resolveValidSessionUseCase(savedSession) { session ->
+                dependencies.tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
+            }
+        },
         resolvePushNavigationUseCase = dependencies.resolvePushNavigationUseCase,
         isPinLocked = isPinLocked,
     )
@@ -44,6 +65,12 @@ fun AppNavigationHost(
         navController = navController,
         isPinLocked = isPinLocked,
         currentRoute = currentBackStackEntry?.destination?.route,
+    )
+
+    SessionClearedNavigationEffect(
+        navController = navController,
+        currentRoute = currentBackStackEntry?.destination?.route,
+        preferencesManager = dependencies.preferencesManager,
     )
 
     AppNavGraph(
@@ -79,6 +106,51 @@ private fun PinLockNavigationEffect(
         ) {
             navController.navigate(AppRoutes.PinLock) {
                 launchSingleTop = true
+            }
+        }
+    }
+}
+
+internal object SessionClearedNavigationPolicy {
+    fun shouldNavigateToLogin(
+        currentRoute: String?,
+        hasSession: Boolean,
+        isCleaning: Boolean,
+        isPinLocked: Boolean,
+    ): Boolean = currentRoute != null &&
+        currentRoute != AppRoutes.Login &&
+        !hasSession &&
+        !isCleaning &&
+        !isPinLocked
+}
+
+@Composable
+private fun SessionClearedNavigationEffect(
+    navController: NavHostController,
+    currentRoute: String?,
+    preferencesManager: PreferencesManager,
+) {
+    LaunchedEffect(currentRoute, preferencesManager) {
+        if (currentRoute == null || currentRoute == AppRoutes.Login) return@LaunchedEffect
+        combine(
+            preferencesManager.savedSession,
+            LogoutCleanupScope.isCleaning,
+            PinLockState.isLocked,
+        ) { session, isCleaning, isLocked ->
+            Triple(session != null, isCleaning, isLocked)
+        }.collect { (hasSession, isCleaning, isLocked) ->
+            if (
+                SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                    currentRoute = currentRoute,
+                    hasSession = hasSession,
+                    isCleaning = isCleaning,
+                    isPinLocked = isLocked,
+                )
+            ) {
+                navController.navigate(AppRoutes.Login) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
             }
         }
     }

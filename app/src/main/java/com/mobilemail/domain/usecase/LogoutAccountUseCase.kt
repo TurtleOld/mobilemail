@@ -1,6 +1,8 @@
 package com.mobilemail.domain.usecase
 
 import com.mobilemail.data.preferences.SavedSession
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 class LogoutAccountUseCase {
     @Suppress("LongParameterList")
@@ -14,9 +16,10 @@ class LogoutAccountUseCase {
         clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
         clearRemoteContentAllowances: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
-        shouldClearLocalCache: suspend () -> Boolean = { false },
-        clearDraft: suspend (SavedSession) -> Unit = {}
-    ) {
+        clearJmapCache: suspend () -> Unit = {},
+        clearDraft: suspend (SavedSession) -> Unit = {},
+        clearPin: suspend () -> Boolean = { true }
+    ): Boolean = withContext(NonCancellable) {
         unsubscribeTopic(session.accountId)
         try {
             revokeTokens(session.server, session.email)
@@ -27,10 +30,10 @@ class LogoutAccountUseCase {
         clearDraft(session)
         clearIncomingAttachmentCache(session)
         clearRemoteContentAllowances(session)
-        if (shouldClearLocalCache()) {
-            clearLocalCache(session)
-        }
+        clearLocalCache(session)
+        clearJmapCache()
         clearSession()
         clearPushState(session)
+        clearPin()
     }
 }

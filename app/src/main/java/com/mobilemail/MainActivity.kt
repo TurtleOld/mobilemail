@@ -7,14 +7,19 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.oauth.TokenStore
@@ -39,24 +44,30 @@ import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.ui.login.OAuthBrowserSession
 import com.mobilemail.ui.theme.MobileMailTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
-    private var database: AppDatabase? = null
+    private var database by mutableStateOf<AppDatabase?>(null)
     private var databaseError by mutableStateOf<Throwable?>(null)
+    private var openDatabaseJob: Job? = null
     private val preferencesManager by lazy { PreferencesManager(applicationContext) }
     private val tokenStore by lazy { TokenStore(applicationContext) }
     private val pinManager by lazy { PinManager(applicationContext) }
     private val installCoordinator by lazy { UpdateInstallCoordinatorHolder.get(applicationContext) }
     private val downloadCoordinator by lazy { UpdateDownloadCoordinatorHolder.get(applicationContext) }
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val resolveValidSessionUseCase = ResolveValidSessionUseCase()
     private val publishPushNavigationFromIntentUseCase = PublishPushNavigationFromIntentUseCase()
     private val autoLockHandler = Handler(Looper.getMainLooper())
     private val autoLockRunnable = Runnable {
-        if (pinManager.isPinEnabled() && !isPinLocked) {
+        if (PinLockState.isPinEnabled.value && !PinLockState.isLocked.value) {
             updatePinLocked(true)
         }
     }
@@ -67,7 +78,7 @@ class MainActivity : FragmentActivity() {
             preferencesManager = preferencesManager,
             tokenStore = tokenStore,
             activityScope = activityScope,
-            resolveValidSessionUseCase = ResolveValidSessionUseCase(),
+            resolveValidSessionUseCase = resolveValidSessionUseCase,
             logoutAccountUseCase = LogoutAccountUseCase(),
             logoutAllUseCase = LogoutAllUseCase(),
             resolvePushNavigationUseCase = ResolvePushNavigationUseCase(),
@@ -78,7 +89,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private var navigationIntent by mutableStateOf<Intent?>(null)
-    private var isPinLocked by mutableStateOf(false)
+    private var isPinGateResolved by mutableStateOf(false)
+    private var hasRestorableSession by mutableStateOf(false)
     private var lastUserInteractionAtMillis = 0L
 
     override fun onNewIntent(intent: Intent) {
@@ -90,68 +102,116 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pinConfigState = pinManager.readConfigState()
-        val pinEnabled = pinConfigState !is PinConfigState.Disabled
-        PinLockState.updatePinEnabled(pinEnabled)
-        updatePinLocked(pinEnabled)
         lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
-        syncSecureWindowFlag(pinEnabled)
         lifecycleScope.launch {
             PinLockState.isPinEnabled.collect { enabled ->
                 syncSecureWindowFlag(enabled)
             }
         }
-        scheduleAutoLock()
         navigationIntent = intent
         publishPushNavigationFromIntentUseCase(intent)
         openDatabase()
         setContent {
+            val isPinLocked by PinLockState.isLocked.collectAsStateWithLifecycle()
             MobileMailTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val error = databaseError
-                    if (error != null) {
-                        DatabaseRecoveryScreen(error = error, onRetry = ::openDatabase)
-                    } else {
-                        val startDestination = if (isPinLocked) AppRoutes.PinLock else AppRoutes.Login
-                        AppNavigationHost(
-                            dependencies = navigationDependencies,
-                            startDestination = startDestination,
-                            intent = navigationIntent,
-                            isPinLocked = isPinLocked,
-                            onPinUnlocked = {
-                                updatePinLocked(false)
-                                installCoordinator.onAppForegrounded(activityScope, unlocked = true)
-                                lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
-                                scheduleAutoLock()
-                            },
-                        )
+                    when {
+                        error != null -> DatabaseRecoveryScreen(error = error, onRetry = ::openDatabase)
+                        database == null || !isPinGateResolved -> Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                        else -> {
+                            val startDestination = if (isPinLocked) AppRoutes.PinLock else AppRoutes.Login
+                            AppNavigationHost(
+                                dependencies = navigationDependencies,
+                                startDestination = startDestination,
+                                intent = navigationIntent,
+                                hasRestorableSession = hasRestorableSession,
+                                onPinUnlocked = {
+                                    updatePinLocked(false)
+                                    installCoordinator.onAppForegrounded(activityScope, unlocked = true)
+                                    lastUserInteractionAtMillis = SystemClock.elapsedRealtime()
+                                    scheduleAutoLock()
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
+        lifecycleScope.launch {
+            resolveStartupPinGate()
+        }
+    }
+
+    private suspend fun resolveStartupPinGate() {
+        hasRestorableSession = try {
+            withContext(Dispatchers.IO) {
+                val savedSession = preferencesManager.getSavedSession()
+                resolveValidSessionUseCase(savedSession) { session ->
+                    tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
+                } != null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        val pinConfigState = withContext(Dispatchers.IO) { pinManager.readConfigState() }
+        val pinEnabled = PinLockPolicy.shouldActivatePinGate(
+            pinConfigState = pinConfigState,
+            hasRestorableSession = hasRestorableSession,
+        )
+        PinLockState.updatePinEnabled(pinEnabled)
+        updatePinLocked(pinEnabled)
+        syncSecureWindowFlag(pinEnabled)
+        isPinGateResolved = true
+        scheduleAutoLock()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            installCoordinator.onAppForegrounded(activityScope, unlocked = !PinLockState.isLocked.value)
+        }
     }
 
     private fun openDatabase() {
-        runCatching { AppDatabase.getInstance(applicationContext) }
-            .onSuccess { opened ->
+        if (database != null || openDatabaseJob?.isActive == true) return
+        databaseError = null
+        openDatabaseJob = activityScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { AppDatabase.getInstance(applicationContext) }
+            }
+            result.onSuccess { opened ->
                 database = opened
                 databaseError = null
-            }
-            .onFailure { error -> databaseError = error }
+            }.onFailure { error -> databaseError = error }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         OAuthBrowserSession.onAppResumed()
-        val pinEnabled = pinManager.isPinEnabled()
-        PinLockState.updatePinEnabled(pinEnabled)
-        syncSecureWindowFlag(pinEnabled)
-        scheduleAutoLock()
         downloadCoordinator.reconcile(activityScope)
-        installCoordinator.onAppForegrounded(activityScope, unlocked = !isPinLocked)
+        if (isPinGateResolved) {
+            val pinEnabled = PinLockState.isPinEnabled.value
+            syncSecureWindowFlag(pinEnabled)
+            scheduleAutoLock()
+            installCoordinator.onAppForegrounded(
+                activityScope,
+                unlocked = !PinLockState.isLocked.value
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        autoLockHandler.removeCallbacks(autoLockRunnable)
+        activityScope.cancel()
+        super.onDestroy()
     }
 
     override fun onStop() {
@@ -160,9 +220,14 @@ class MainActivity : FragmentActivity() {
             downloadCoordinator.onAppBackgrounded()
         }
         installCoordinator.onAppBackgrounded()
+        val pinConfigState = if (PinLockState.isPinEnabled.value) {
+            pinManager.readConfigState()
+        } else {
+            PinConfigState.Disabled
+        }
         val shouldLock = PinLockPolicy.shouldLockOnBackground(
             isChangingConfigurations = isChangingConfigurations,
-            pinConfigState = pinManager.readConfigState(),
+            pinConfigState = pinConfigState,
             isOAuthBrowserSessionActive = OAuthBrowserSession.isActive()
         )
         if (shouldLock) {
@@ -178,13 +243,12 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun updatePinLocked(locked: Boolean) {
-        isPinLocked = locked
         PinLockState.update(locked)
     }
 
     private fun scheduleAutoLock() {
         autoLockHandler.removeCallbacks(autoLockRunnable)
-        if (!pinManager.isPinEnabled() || isPinLocked) return
+        if (!PinLockState.isPinEnabled.value || PinLockState.isLocked.value) return
 
         val elapsedSinceInteraction = SystemClock.elapsedRealtime() - lastUserInteractionAtMillis
         val remainingDelay = (AUTO_LOCK_TIMEOUT_MILLIS - elapsedSinceInteraction).coerceAtLeast(0L)

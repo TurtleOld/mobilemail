@@ -58,12 +58,12 @@ object ErrorMapper {
 
         return when (root) {
             is SocketTimeoutException -> AppError.NetworkError(
-                errorMessage = if (messageForUi.isBlank()) "Timeout" else messageForUi,
+                errorMessage = if (messageForUi.isBlank()) "Превышено время ожидания" else messageForUi,
                 errorCause = exception,
                 isTimeout = true
             )
             is UnknownHostException -> AppError.NetworkError(
-                errorMessage = "Сервер не найден (DNS). Проверьте адрес сервера и интернет.",
+                errorMessage = "Сервер не найден. Проверьте адрес сервера и подключение к интернету.",
                 errorCause = exception,
                 isConnectionError = true
             )
@@ -74,7 +74,7 @@ object ErrorMapper {
             )
             is UnknownServiceException -> mapUnknownServiceException(rootMessage, messageForUi, exception)
             is SSLHandshakeException, is SSLPeerUnverifiedException -> AppError.NetworkError(
-                errorMessage = "Проблема TLS/сертификата сервера: ${shorten(rootMessage)}",
+                errorMessage = "Ошибка проверки сертификата сервера: ${shorten(rootMessage)}",
                 errorCause = exception,
                 isConnectionError = true
             )
@@ -92,7 +92,7 @@ object ErrorMapper {
             rootMessage.contains("cleartext", ignoreCase = true)
         ) {
             AppError.NetworkError(
-                errorMessage = "HTTP запрещён (cleartext). Используйте HTTPS или настройте network security config.",
+                errorMessage = "Незашифрованное соединение запрещено. Используйте HTTPS или настройте политику сетевой безопасности.",
                 errorCause = exception,
                 isConnectionError = true
             )
@@ -113,17 +113,17 @@ object ErrorMapper {
         val m = rootMessage.lowercase()
         return when {
             m.contains("timeout") -> AppError.NetworkError(
-                errorMessage = "Timeout при подключении к серверу.",
+                errorMessage = "Превышено время ожидания подключения к серверу.",
                 errorCause = exception,
                 isTimeout = true
             )
             m.contains("refused") || m.contains("connection refused") -> AppError.NetworkError(
-                errorMessage = "Сервер отказал в соединении (connection refused). Проверьте порт/файрвол/прокси.",
+                errorMessage = "Сервер отказал в соединении. Проверьте порт, файрвол и прокси.",
                 errorCause = exception,
                 isConnectionError = true
             )
             m.contains("reset") || m.contains("connection reset") -> AppError.NetworkError(
-                errorMessage = "Соединение сброшено сервером (connection reset).",
+                errorMessage = "Соединение сброшено сервером.",
                 errorCause = exception,
                 isConnectionError = true
             )
@@ -158,7 +158,7 @@ object ErrorMapper {
                 errorCause = exception
             )
             statusCode == 404 -> AppError.ServerError(
-                errorMessage = if (messageForUi.isBlank()) "Не найдено (404)" else messageForUi,
+                errorMessage = if (messageForUi.isBlank()) "Сервер не найден. Проверьте адрес сервера." else messageForUi,
                 errorCause = exception,
                 statusCode = 404
             )
@@ -168,11 +168,11 @@ object ErrorMapper {
                 statusCode = statusCode
             )
             combined.contains("parse") || combined.contains("json") -> AppError.ParseError(
-                errorMessage = if (messageForUi.isBlank()) "Ошибка обработки данных (parse/json)" else messageForUi,
+                errorMessage = if (messageForUi.isBlank()) "Ошибка обработки данных." else messageForUi,
                 errorCause = exception
             )
             combined.contains("timeout") -> AppError.NetworkError(
-                errorMessage = if (messageForUi.isBlank()) "Timeout" else messageForUi,
+                errorMessage = if (messageForUi.isBlank()) "Превышено время ожидания" else messageForUi,
                 errorCause = exception,
                 isTimeout = true
             )

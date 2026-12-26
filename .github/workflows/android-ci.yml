@@ -93,8 +93,6 @@ jobs:
           KEYSTORE_PASSWORD: android
           KEY_ALIAS: ci
           KEY_PASSWORD: android
-          NTFY_URL: https://ntfy.sh
-          NTFY_TOKEN: ci
           NTFY_TOPIC_PATTERN: mobilemail/{user}
           OAUTH_CLIENT_ID: ci
         run: |

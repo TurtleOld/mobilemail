@@ -14,6 +14,44 @@ class PinLockPolicyTest {
     }
 
     @Test
+    fun `pin gate does not activate without restorable session`() {
+        assertFalse(
+            PinLockPolicy.shouldActivatePinGate(
+                pinConfigState = PinConfigState.Enabled,
+                hasRestorableSession = false,
+            )
+        )
+        assertFalse(
+            PinLockPolicy.shouldActivatePinGate(
+                pinConfigState = PinConfigState.Unreadable(reason = "Corrupted"),
+                hasRestorableSession = false,
+            )
+        )
+        assertFalse(
+            PinLockPolicy.shouldActivatePinGate(
+                pinConfigState = PinConfigState.Disabled,
+                hasRestorableSession = true,
+            )
+        )
+    }
+
+    @Test
+    fun `pin gate activates for restorable session with configured or unreadable pin`() {
+        assertTrue(
+            PinLockPolicy.shouldActivatePinGate(
+                pinConfigState = PinConfigState.Enabled,
+                hasRestorableSession = true,
+            )
+        )
+        assertTrue(
+            PinLockPolicy.shouldActivatePinGate(
+                pinConfigState = PinConfigState.Unreadable(reason = "Keystore error"),
+                hasRestorableSession = true,
+            )
+        )
+    }
+
+    @Test
     fun `disabled pin does not lock on background`() {
         assertFalse(
             PinLockPolicy.shouldLockOnBackground(

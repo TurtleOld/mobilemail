@@ -15,6 +15,18 @@ import java.util.Date
 
 class ComposePrefillStoreTest {
 
+    private val prefillText = ComposePrefillText(
+        replyPrefix = "Re:",
+        forwardPrefix = "Fwd:",
+        forwardedHeader = "---------- Пересланное сообщение ----------",
+        fromLabel = "От:",
+        dateLabel = "Дата:",
+        subjectLabel = "Тема:",
+        toLabel = "Кому:",
+        ccLabel = "Копия:",
+        quotedHeaderFormat = "%1\$s %2\$s пишет:"
+    )
+
     private fun message(
         from: String = "sender@example.com",
         to: List<String> = listOf("me@example.com", "Bob <bob@example.com>"),
@@ -53,7 +65,8 @@ class ComposePrefillStoreTest {
         val token = ComposePrefillStore.createReplyDraft(
             message(references = listOf("root@example.com", "second@example.com")),
             currentUserEmail = "me@example.com",
-            action = ReplyAction.REPLY
+            action = ReplyAction.REPLY,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)
@@ -77,7 +90,8 @@ class ComposePrefillStoreTest {
                 inReplyTo = listOf("parent@example.com")
             ),
             currentUserEmail = "me@example.com",
-            action = ReplyAction.REPLY
+            action = ReplyAction.REPLY,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)!!
@@ -107,7 +121,8 @@ class ComposePrefillStoreTest {
                 )
             ),
             currentUserEmail = "me@example.com",
-            action = ReplyAction.REPLY_ALL
+            action = ReplyAction.REPLY_ALL,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)!!
@@ -126,7 +141,8 @@ class ComposePrefillStoreTest {
                 cc = listOf("dave@example.com")
             ),
             currentUserEmail = "ME@example.com",
-            action = ReplyAction.REPLY_ALL
+            action = ReplyAction.REPLY_ALL,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)!!
@@ -148,15 +164,16 @@ class ComposePrefillStoreTest {
                 attachments = attachments
             ),
             currentUserEmail = "me@example.com",
-            action = ReplyAction.FORWARD
+            action = ReplyAction.FORWARD,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)!!
         assertEquals("", prefill.to)
         assertEquals("", prefill.cc)
         assertEquals(listOf("blob-report"), prefill.attachments.map { it.id })
-        assertTrue(prefill.body.contains("Cc: carol@example.com, dave@example.com"))
-        assertTrue(prefill.body.contains("---------- Forwarded message ----------"))
+        assertTrue(prefill.body.contains("Копия: carol@example.com, dave@example.com"))
+        assertTrue(prefill.body.contains("---------- Пересланное сообщение ----------"))
         assertTrue(prefill.inReplyTo.isEmpty())
         assertTrue(prefill.references.isEmpty())
     }
@@ -166,11 +183,12 @@ class ComposePrefillStoreTest {
         val token = ComposePrefillStore.createReplyDraft(
             message(to = listOf("me@example.com"), cc = emptyList()),
             currentUserEmail = "me@example.com",
-            action = ReplyAction.FORWARD
+            action = ReplyAction.FORWARD,
+            text = prefillText
         )
 
         val prefill = ComposePrefillStore.consume(token)!!
-        assertFalse(prefill.body.contains("Cc:"))
+        assertFalse(prefill.body.contains("Копия:"))
     }
 
     @Test

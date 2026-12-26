@@ -41,7 +41,9 @@ class MessagePageMergeTest {
             merged.map { it.date.time }.sortedDescending(),
             merged.map { it.date.time }
         )
-        val labels = merged.map { dateSectionLabel(it.date) }
+        val labels = merged.map {
+            dateSectionLabel(it.date, todayLabel = "Сегодня", yesterdayLabel = "Вчера")
+        }
         val headers = labels.fold(mutableListOf<String>()) { result, label ->
             if (result.lastOrNull() != label) result += label
             result

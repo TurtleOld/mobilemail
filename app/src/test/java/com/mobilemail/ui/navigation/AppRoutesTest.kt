@@ -2,6 +2,7 @@ package com.mobilemail.ui.navigation
 
 import com.mobilemail.data.preferences.SavedSession
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,6 +82,50 @@ class AppRoutesTest {
         assertEquals("user%40host.com", encodeRouteSegment("user@host.com"))
         assertEquals("msg%2Fthread%2F42", encodeRouteSegment("msg/thread/42"))
         assertEquals("https%3A%2F%2Fmail.example.com", encodeRouteSegment("https://mail.example.com"))
+    }
+
+    @Test
+    fun `session cleared navigation waits for cleanup and unlock`() {
+        assertFalse(
+            SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                currentRoute = AppRoutes.MessagesPattern,
+                hasSession = true,
+                isCleaning = false,
+                isPinLocked = false,
+            )
+        )
+        assertFalse(
+            SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                currentRoute = AppRoutes.MessagesPattern,
+                hasSession = false,
+                isCleaning = true,
+                isPinLocked = false,
+            )
+        )
+        assertFalse(
+            SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                currentRoute = AppRoutes.MessagesPattern,
+                hasSession = false,
+                isCleaning = false,
+                isPinLocked = true,
+            )
+        )
+        assertFalse(
+            SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                currentRoute = AppRoutes.Login,
+                hasSession = false,
+                isCleaning = false,
+                isPinLocked = false,
+            )
+        )
+        assertTrue(
+            SessionClearedNavigationPolicy.shouldNavigateToLogin(
+                currentRoute = AppRoutes.MessagesPattern,
+                hasSession = false,
+                isCleaning = false,
+                isPinLocked = false,
+            )
+        )
     }
 
     @Test
