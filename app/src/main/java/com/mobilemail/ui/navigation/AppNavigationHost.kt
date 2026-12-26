@@ -23,6 +23,7 @@ fun AppNavigationHost(
     dependencies: AppNavigationDependencies,
     startDestination: String,
     intent: Intent?,
+    hasRestorableSession: Boolean,
     isPinLocked: Boolean,
     onPinUnlocked: () -> Unit,
     modifier: Modifier = Modifier,
@@ -31,11 +32,29 @@ fun AppNavigationHost(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val pendingPushTarget by PushNavigationStore.pendingTarget.collectAsStateWithLifecycle()
 
+    LaunchedEffect(hasRestorableSession, currentBackStackEntry != null) {
+        if (
+            !hasRestorableSession &&
+            currentBackStackEntry != null &&
+            currentBackStackEntry?.destination?.route != AppRoutes.Login
+        ) {
+            navController.navigate(AppRoutes.Login) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     RootPushNavigationEffect(
         navController = navController,
         currentRoute = currentBackStackEntry?.destination?.route,
         pendingPushTarget = pendingPushTarget,
-        preferencesManager = dependencies.preferencesManager,
+        getActiveSession = {
+            val savedSession = dependencies.preferencesManager.getSavedSession()
+            dependencies.resolveValidSessionUseCase(savedSession) { session ->
+                dependencies.tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
+            }
+        },
         resolvePushNavigationUseCase = dependencies.resolvePushNavigationUseCase,
         isPinLocked = isPinLocked,
     )
