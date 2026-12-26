@@ -193,6 +193,7 @@ fun AppNavGraph(
                                         endpoint = endpoint,
                                         accessToken = stored.accessToken,
                                         refreshToken = stored.refreshToken,
+                                        clientId = preferencesManager.resolveOAuthClientId(session.server),
                                     )
                                 }
                             }
@@ -1019,6 +1020,7 @@ private suspend fun revokeTokensBestEffort(
             endpoint = endpoint,
             accessToken = stored.accessToken,
             refreshToken = stored.refreshToken,
+            clientId = preferencesManager.resolveOAuthClientId(server),
         )
     )
 }

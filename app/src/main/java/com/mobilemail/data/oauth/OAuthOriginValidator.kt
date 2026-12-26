@@ -46,8 +46,13 @@ internal object OAuthOriginValidator {
     fun isMetadataValid(metadata: OAuthServerMetadata, serverUrl: String): Boolean = runCatching {
         val expectedServer = requireHttpsOrigin(serverUrl, "serverUrl")
         requireMatchingIssuer(metadata.issuer, expectedServer)
-        requireSameOriginHttps(metadata.deviceAuthorizationEndpoint, expectedServer, "device_authorization_endpoint")
         requireSameOriginHttps(metadata.tokenEndpoint, expectedServer, "token_endpoint")
+        require(!metadata.deviceAuthorizationEndpoint.isNullOrBlank() || !metadata.authorizationEndpoint.isNullOrBlank()) {
+            "Метаданные должны содержать authorization_endpoint или device_authorization_endpoint"
+        }
+        metadata.deviceAuthorizationEndpoint?.let {
+            requireSameOriginHttps(it, expectedServer, "device_authorization_endpoint")
+        }
         metadata.authorizationEndpoint?.let {
             requireSameOriginHttps(it, expectedServer, "authorization_endpoint")
         }

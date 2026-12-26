@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import com.mobilemail.data.jmap.TokenStoreAccess
 import com.mobilemail.data.oauth.OAuthServerMetadata
+import com.mobilemail.data.oauth.PendingPkceSession
+import com.mobilemail.data.oauth.PendingPkceStore
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.domain.usecase.LogoutAccountUseCase
@@ -78,7 +80,8 @@ class PreferencesManagerLogoutTest {
             tokenStore = EmptyTokenStoreAccess(),
             accountLoader = LoginAccountLoader { _, _, _, _, _ ->
                 error("auto login must not run after logout")
-            }
+            },
+            pkceStore = EmptyPendingPkceStore()
         )
 
         val prefilled = withTimeout(5_000) {
@@ -109,5 +112,11 @@ class PreferencesManagerLogoutTest {
         override fun getTokens(server: String, email: String): StoredToken? = null
         override fun saveTokens(server: String, email: String, tokenResponse: TokenResponse) = Unit
         override fun clearTokens(server: String, email: String) = Unit
+    }
+
+    private class EmptyPendingPkceStore : PendingPkceStore {
+        override fun save(session: PendingPkceSession): Boolean = true
+        override fun load(): PendingPkceSession? = null
+        override fun clear() = Unit
     }
 }

@@ -43,6 +43,7 @@ import com.mobilemail.ui.navigation.AppRoutes
 import com.mobilemail.ui.settings.UpdateDownloadCoordinatorHolder
 import com.mobilemail.ui.settings.UpdateInstallCoordinatorHolder
 import com.mobilemail.ui.login.OAuthBrowserSession
+import com.mobilemail.ui.login.OAuthCallbackStore
 import com.mobilemail.ui.theme.MobileMailTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -97,7 +98,9 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         navigationIntent = intent
-        publishPushNavigationFromIntentUseCase(intent)
+        if (!OAuthCallbackStore.publishFromIntent(intent)) {
+            publishPushNavigationFromIntentUseCase(intent)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -109,7 +112,9 @@ class MainActivity : FragmentActivity() {
             }
         }
         navigationIntent = intent
-        publishPushNavigationFromIntentUseCase(intent)
+        if (!OAuthCallbackStore.publishFromIntent(intent)) {
+            publishPushNavigationFromIntentUseCase(intent)
+        }
         openDatabase()
         setContent {
             val isPinLocked by PinLockState.isLocked.collectAsStateWithLifecycle()

@@ -15,11 +15,18 @@ import com.mobilemail.domain.model.Account
 import com.mobilemail.domain.common.Result
 import com.mobilemail.data.oauth.DeviceFlowClient
 import com.mobilemail.data.oauth.DeviceFlowState
+import com.mobilemail.data.oauth.OAuthCallbackResult
 import com.mobilemail.data.oauth.OAuthDeviceFlowError
 import com.mobilemail.data.oauth.OAuthDiscovery
+import com.mobilemail.data.oauth.OAuthDynamicClientRegistration
 import com.mobilemail.data.oauth.OAuthException
+import com.mobilemail.data.oauth.OAuthFlow
+import com.mobilemail.data.oauth.OAuthPkceClient
 import com.mobilemail.data.oauth.OAuthServerMetadata
+import com.mobilemail.data.oauth.PendingPkceStore
+import com.mobilemail.data.oauth.SecurePendingPkceStore
 import com.mobilemail.data.oauth.TokenStore
+import com.mobilemail.data.oauth.selectOAuthFlow
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.repository.IncomingAttachmentStorage
@@ -41,11 +48,15 @@ import kotlinx.coroutines.withContext
 
 data class LoginUiState(
     val server: String = "",
+    val customClientId: String = "",
+    val selectedOAuthFlow: OAuthFlow? = null,
     val isLoading: Boolean = false,
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None,
     val account: Account? = null,
     val loggedInSession: SavedSession? = null,
+    val oauthAuthorizationUrl: String? = null,
+    val isWaitingForBrowserCallback: Boolean = false,
     val oauthUserCode: String? = null,
     val oauthVerificationUri: String? = null,
     val oauthVerificationUriComplete: String? = null,
@@ -61,6 +72,9 @@ interface LoginSessionStore {
     suspend fun getOAuthMetadata(server: String): OAuthServerMetadata?
     suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata)
     suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String? = null) {}
+    suspend fun getOAuthClientId(server: String): String? = null
+    suspend fun saveOAuthClientId(server: String, clientId: String) {}
+    suspend fun clearOAuthClientId(server: String) {}
 }
 
 fun interface LoginAccountLoader {
@@ -88,28 +102,42 @@ private class PreferencesLoginSessionStore(
         preferencesManager.saveOAuthMetadata(server, metadata)
     override suspend fun clearOAuthMetadata(server: String, expectedTokenEndpoint: String?) =
         preferencesManager.clearOAuthMetadata(server, expectedTokenEndpoint)
+    override suspend fun getOAuthClientId(server: String): String? =
+        preferencesManager.getOAuthClientId(server)
+    override suspend fun saveOAuthClientId(server: String, clientId: String) =
+        preferencesManager.saveOAuthClientId(server, clientId)
+    override suspend fun clearOAuthClientId(server: String) =
+        preferencesManager.clearOAuthClientId(server)
 }
 
+@Suppress("TooManyFunctions", "LargeClass", "LongParameterList")
 class LoginViewModel(
     application: Application,
     private val autoLoginEnabled: Boolean = true,
     private val sessionStore: LoginSessionStore = PreferencesLoginSessionStore(PreferencesManager(application)),
     private val tokenStore: TokenStoreAccess = AndroidTokenStoreAccess(TokenStore(application)),
     private val accountLoader: LoginAccountLoader = LoginAccountLoader { serverUrl, email, accountId, tokens, metadata ->
+        val clientId = sessionStore.getOAuthClientId(serverUrl) ?: BuildConfig.OAUTH_CLIENT_ID
         val jmapClient = JmapOAuthClient.getOrCreate(
             serverUrl = serverUrl,
             email = email,
             accountId = accountId,
             tokenStore = tokens,
             metadata = metadata,
-            clientId = BuildConfig.OAUTH_CLIENT_ID,
+            clientId = clientId,
             onMetadataInvalidated = { failedTokenEndpoint ->
                 sessionStore.clearOAuthMetadata(serverUrl, failedTokenEndpoint)
             }
         )
         MailRepository(jmapClient).getAccount()
     },
-    private val beforeSaveSession: suspend () -> Boolean = { true }
+    private val beforeSaveSession: suspend () -> Boolean = { true },
+    private val pkceStore: PendingPkceStore = SecurePendingPkceStore(application),
+    private val pkceClient: OAuthPkceClient = OAuthPkceClient(),
+    private val dcrClient: OAuthDynamicClientRegistration = OAuthDynamicClientRegistration(),
+    private val discoveryClientProvider: () -> OAuthDiscovery = { OAuthDiscovery(OAuthDiscovery.createClient()) },
+    private val redirectUri: String = OAuthPkceClient.DEFAULT_REDIRECT_URI,
+    private val defaultClientId: String = BuildConfig.OAUTH_CLIENT_ID
 ) : AndroidViewModel(application) {
     private val app = getApplication<Application>()
     private val _uiState = MutableStateFlow(LoginUiState())
@@ -118,14 +146,27 @@ class LoginViewModel(
     private var deviceFlowClient: DeviceFlowClient? = null
     private var discovery: OAuthDiscovery? = null
 
-    private val oauthClientId = BuildConfig.OAUTH_CLIENT_ID
-
     init {
+        val pendingPkce = pkceStore.load()
+        if (pendingPkce != null) {
+            if (pendingPkce.isExpired()) {
+                pkceStore.clear()
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    server = pendingPkce.serverUrl,
+                    isWaitingForBrowserCallback = true
+                )
+            }
+        }
         if (!autoLoginEnabled) {
             viewModelScope.launch {
                 val savedServer = sessionStore.getServerUrl()?.let { it.normalizeServerUrl() }
                 if (!savedServer.isNullOrBlank()) {
-                    _uiState.value = _uiState.value.copy(server = savedServer)
+                    val savedClientId = sessionStore.getOAuthClientId(savedServer).orEmpty()
+                    _uiState.value = _uiState.value.copy(
+                        server = _uiState.value.server.ifBlank { savedServer },
+                        customClientId = savedClientId
+                    )
                 }
             }
         } else {
@@ -146,7 +187,11 @@ class LoginViewModel(
                 } else {
                     val savedServer = sessionStore.getServerUrl()?.let { it.normalizeServerUrl() }
                     if (!savedServer.isNullOrBlank()) {
-                        _uiState.value = _uiState.value.copy(server = savedServer)
+                        val savedClientId = sessionStore.getOAuthClientId(savedServer).orEmpty()
+                        _uiState.value = _uiState.value.copy(
+                            server = _uiState.value.server.ifBlank { savedServer },
+                            customClientId = savedClientId
+                        )
                         Log.d("LoginViewModel", "Загружен сохраненный адрес сервера: $savedServer")
                     } else {
                         Log.d("LoginViewModel", "Сохраненный адрес сервера не найден")
@@ -201,8 +246,7 @@ class LoginViewModel(
 
     private suspend fun fetchOrDiscoverMetadata(serverUrl: String): OAuthServerMetadata {
         return sessionStore.getOAuthMetadata(serverUrl) ?: run {
-            val httpClient = OAuthDiscovery.createClient()
-            val discoveryClient = OAuthDiscovery(httpClient)
+            val discoveryClient = discoveryClientProvider()
             val discovered = discoveryClient.discover(serverUrl)
             sessionStore.saveOAuthMetadata(serverUrl, discovered)
             Log.d("LoginViewModel", "OAuth metadata discovered:")
@@ -257,6 +301,18 @@ class LoginViewModel(
         }
     }
 
+    fun updateCustomClientId(clientId: String) {
+        _uiState.value = _uiState.value.copy(customClientId = clientId)
+    }
+
+    fun selectOAuthFlow(flow: OAuthFlow?) {
+        _uiState.value = _uiState.value.copy(selectedOAuthFlow = flow)
+    }
+
+    fun clearOAuthAuthorizationUrl() {
+        _uiState.value = _uiState.value.copy(oauthAuthorizationUrl = null)
+    }
+
     fun clearError() {
         _uiState.value = _uiState.value.copy(error = null)
     }
@@ -268,6 +324,8 @@ class LoginViewModel(
     fun onAuthorizationPageOpenFailed(message: String?) {
         OAuthBrowserSession.clear()
         _uiState.value = _uiState.value.copy(
+            oauthAuthorizationUrl = null,
+            isWaitingForBrowserCallback = false,
             notification = NotificationState.Snackbar(
                 message = message ?: "Не удалось открыть страницу авторизации"
             )
@@ -292,7 +350,9 @@ class LoginViewModel(
             server = serverUrl,
             isLoading = true,
             error = null,
-            loggedInSession = null
+            loggedInSession = null,
+            oauthAuthorizationUrl = null,
+            isWaitingForBrowserCallback = false
         )
 
         viewModelScope.launch {
@@ -300,24 +360,25 @@ class LoginViewModel(
                 Log.d("LoginViewModel", LogRedactor.redact("Нормализованный URL сервера: $serverUrl"))
 
                 val metadata = discoverAndValidateMetadata(serverUrl) ?: return@launch
+                val chosenFlow = selectOAuthFlow(metadata, _uiState.value.selectedOAuthFlow)
+                if (chosenFlow == null) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = AppError.AuthError("Сервер не поддерживает Authorization Code + PKCE или Device Flow.")
+                    )
+                    return@launch
+                }
 
-                setupDeviceFlow(metadata)
-                val deviceCode = requestDeviceCode()
-                val expiresAt = System.currentTimeMillis() + (deviceCode.expiresIn * 1000L)
-
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    oauthUserCode = deviceCode.userCode,
-                    oauthVerificationUri = deviceCode.verificationUri,
-                    oauthVerificationUriComplete = deviceCode.verificationUriComplete,
-                    oauthExpiresAt = expiresAt
-                )
-
-                startTokenPolling(serverUrl, metadata, deviceCode, expiresAt, onSuccess)
+                val clientId = resolveClientIdForLogin(serverUrl, metadata, _uiState.value.customClientId)
+                when (chosenFlow) {
+                    OAuthFlow.AUTHORIZATION_CODE_PKCE -> startPkceFlow(serverUrl, metadata, clientId)
+                    OAuthFlow.DEVICE_CODE -> startDeviceFlowLogin(serverUrl, metadata, clientId, onSuccess)
+                }
             } catch (e: OAuthException) {
                 Log.e("LoginViewModel", "Ошибка OAuth", e)
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
+                    isWaitingForBrowserCallback = false,
                     error = AppError.NetworkError(
                         errorMessage = "Ошибка OAuth: ${e.message}",
                         errorCause = e,
@@ -326,16 +387,216 @@ class LoginViewModel(
                 )
             } catch (e: Exception) {
                 Log.e("LoginViewModel", "Ошибка OAuth авторизации", e)
-                _uiState.value = _uiState.value.copy(isLoading = false, error = ErrorMapper.mapException(e))
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isWaitingForBrowserCallback = false,
+                    error = ErrorMapper.mapException(e)
+                )
             }
+        }
+    }
+
+    private suspend fun resolveClientIdForLogin(
+        serverUrl: String,
+        metadata: OAuthServerMetadata,
+        customClientIdInput: String
+    ): String {
+        val custom = customClientIdInput.trim()
+        if (custom.isNotBlank()) {
+            sessionStore.saveOAuthClientId(serverUrl, custom)
+            return custom
+        }
+        val stored = sessionStore.getOAuthClientId(serverUrl)?.trim()?.takeIf { it.isNotBlank() }
+        if (stored != null) {
+            return stored
+        }
+        if (metadata.supportsDynamicClientRegistration) {
+            val registered = dcrClient.registerClient(
+                serverUrl = serverUrl,
+                metadata = metadata,
+                redirectUri = redirectUri
+            )
+            sessionStore.saveOAuthClientId(serverUrl, registered.clientId)
+            return registered.clientId
+        }
+        return defaultClientId
+    }
+
+    private fun startPkceFlow(
+        serverUrl: String,
+        metadata: OAuthServerMetadata,
+        clientId: String
+    ) {
+        val authRequest = pkceClient.buildAuthorizationRequest(
+            serverUrl = serverUrl,
+            metadata = metadata,
+            clientId = clientId,
+            redirectUri = redirectUri
+        )
+        if (!pkceStore.save(authRequest.session)) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                error = AppError.UnknownError("Не удалось сохранить состояние безопасности PKCE.")
+            )
+            return
+        }
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            oauthAuthorizationUrl = authRequest.authorizationUrl,
+            isWaitingForBrowserCallback = true,
+            oauthUserCode = null,
+            oauthVerificationUri = null,
+            oauthVerificationUriComplete = null,
+            oauthExpiresAt = null
+        )
+    }
+
+    private suspend fun startDeviceFlowLogin(
+        serverUrl: String,
+        metadata: OAuthServerMetadata,
+        clientId: String,
+        onSuccess: (Account) -> Unit
+    ) {
+        setupDeviceFlow(metadata, clientId)
+        val deviceCode = requestDeviceCode()
+        val expiresAt = System.currentTimeMillis() + (deviceCode.expiresIn * 1000L)
+
+        _uiState.value = _uiState.value.copy(
+            isLoading = false,
+            oauthUserCode = deviceCode.userCode,
+            oauthVerificationUri = deviceCode.verificationUri,
+            oauthVerificationUriComplete = deviceCode.verificationUriComplete,
+            oauthExpiresAt = expiresAt
+        )
+
+        startTokenPolling(serverUrl, metadata, deviceCode, expiresAt, onSuccess)
+    }
+
+    fun handleAuthorizationCallback(
+        callbackUri: String,
+        onSuccess: (Account) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            processAuthorizationCallback(callbackUri, onSuccess)
+        }
+    }
+
+    internal suspend fun processAuthorizationCallback(
+        callbackUri: String,
+        onSuccess: (Account) -> Unit = {}
+    ) {
+        val session = pkceStore.load()
+        if (session == null) {
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                isWaitingForBrowserCallback = false,
+                error = AppError.AuthError("Сессия авторизации не найдена или истекла. Начните вход заново.")
+            )
+            return
+        }
+        if (session.isExpired()) {
+            pkceStore.clear()
+            OAuthBrowserSession.clear()
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                isWaitingForBrowserCallback = false,
+                error = AppError.AuthError("Время ожидания авторизации истекло. Начните вход заново.")
+            )
+            return
+        }
+
+        when (val result = OAuthPkceClient.parseCallbackUri(callbackUri, session.redirectUri)) {
+            is OAuthCallbackResult.Invalid -> {
+                pkceStore.clear()
+                OAuthBrowserSession.clear()
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isWaitingForBrowserCallback = false,
+                    error = AppError.AuthError(result.reason)
+                )
+            }
+            is OAuthCallbackResult.Error -> {
+                pkceStore.clear()
+                OAuthBrowserSession.clear()
+                val message = when {
+                    result.state != null && !OAuthPkceClient.validateCallbackState(session.state, result.state) ->
+                        "Ошибка безопасности OAuth: несовпадение параметра state."
+                    result.error == "access_denied" ->
+                        "Авторизация отклонена пользователем."
+                    else ->
+                        result.description ?: "Ошибка авторизации: ${result.error}"
+                }
+                _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    isWaitingForBrowserCallback = false,
+                    error = AppError.AuthError(message)
+                )
+            }
+            is OAuthCallbackResult.Code -> {
+                if (!OAuthPkceClient.validateCallbackState(session.state, result.state)) {
+                    pkceStore.clear()
+                    OAuthBrowserSession.clear()
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        isWaitingForBrowserCallback = false,
+                        error = AppError.AuthError("Ошибка безопасности OAuth: несовпадение параметра state.")
+                    )
+                    return
+                }
+                exchangePkceCode(session, result.code, result.state, onSuccess)
+            }
+        }
+    }
+
+    private suspend fun exchangePkceCode(
+        session: com.mobilemail.data.oauth.PendingPkceSession,
+        code: String,
+        receivedState: String,
+        onSuccess: (Account) -> Unit
+    ) {
+        pkceStore.clear()
+        _uiState.value = _uiState.value.copy(
+            server = session.serverUrl,
+            isLoading = true,
+            isWaitingForBrowserCallback = false,
+            error = null
+        )
+        try {
+            val metadata = fetchOrDiscoverMetadata(session.serverUrl)
+            val tokenResponse = pkceClient.exchangeCodeForToken(
+                session = session,
+                code = code,
+                receivedState = receivedState,
+                metadata = metadata
+            )
+            handleOAuthTokenSuccess(
+                server = session.serverUrl,
+                metadata = metadata,
+                tokenResponse = tokenResponse,
+                onSuccess = onSuccess
+            )
+        } catch (e: OAuthException) {
+            Log.e("LoginViewModel", "Ошибка обмена PKCE authorization code", e)
+            OAuthBrowserSession.clear()
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                isWaitingForBrowserCallback = false,
+                error = AppError.AuthError(e.message)
+            )
+        } catch (e: Exception) {
+            Log.e("LoginViewModel", "Ошибка обмена PKCE authorization code", e)
+            OAuthBrowserSession.clear()
+            _uiState.value = _uiState.value.copy(
+                isLoading = false,
+                isWaitingForBrowserCallback = false,
+                error = ErrorMapper.mapException(e)
+            )
         }
     }
 
     private suspend fun discoverAndValidateMetadata(serverUrl: String): OAuthServerMetadata? {
         Log.d("LoginViewModel", "Creating HTTP client and discovery service")
-        val httpClient = OAuthDiscovery.createClient()
-        Log.d("LoginViewModel", "HTTP client created")
-        discovery = OAuthDiscovery(httpClient)
+        discovery = discoveryClientProvider()
         Log.d("LoginViewModel", "Discovery service created")
 
         Log.d("LoginViewModel", "Checking for cached OAuth metadata")
@@ -348,14 +609,16 @@ class LoginViewModel(
             discovered
         }
         Log.d("LoginViewModel", LogRedactor.redact("Using metadata: ${metadata.issuer}"))
+        Log.d("LoginViewModel", LogRedactor.redact("Authorization Endpoint: ${metadata.authorizationEndpoint}"))
         Log.d("LoginViewModel", LogRedactor.redact("Device Auth Endpoint: ${metadata.deviceAuthorizationEndpoint}"))
         Log.d("LoginViewModel", LogRedactor.redact("Token Endpoint: ${metadata.tokenEndpoint}"))
         Log.d("LoginViewModel", "Grant Types: ${metadata.grantTypesSupported.joinToString(", ")}")
 
-        if (metadata.deviceAuthorizationEndpoint.isBlank() || metadata.tokenEndpoint.isBlank()) {
+        val hasSupportedEndpoint =
+            !metadata.deviceAuthorizationEndpoint.isNullOrBlank() ||
+                !metadata.authorizationEndpoint.isNullOrBlank()
+        if (!hasSupportedEndpoint || metadata.tokenEndpoint.isBlank()) {
             Log.e("LoginViewModel", "OAuth metadata is incomplete - cannot proceed with OAuth flow")
-            Log.e("LoginViewModel", LogRedactor.redact("Device auth endpoint: '${metadata.deviceAuthorizationEndpoint}'"))
-            Log.e("LoginViewModel", LogRedactor.redact("Token endpoint: '${metadata.tokenEndpoint}'"))
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
                 error = AppError.NetworkError(
@@ -368,10 +631,10 @@ class LoginViewModel(
         return metadata
     }
 
-    private fun setupDeviceFlow(metadata: OAuthServerMetadata) {
+    private fun setupDeviceFlow(metadata: OAuthServerMetadata, clientId: String) {
         deviceFlowClient = DeviceFlowClient(
             metadata = metadata,
-            clientId = oauthClientId,
+            clientId = clientId,
             client = DeviceFlowClient.createClient()
         )
     }
@@ -551,8 +814,12 @@ class LoginViewModel(
 
     fun cancelOAuthLogin() {
         deviceFlowClient?.cancel()
+        pkceStore.clear()
+        OAuthCallbackStore.clear()
         OAuthBrowserSession.clear()
         _uiState.value = _uiState.value.copy(
+            oauthAuthorizationUrl = null,
+            isWaitingForBrowserCallback = false,
             oauthUserCode = null,
             oauthVerificationUri = null,
             oauthVerificationUriComplete = null,

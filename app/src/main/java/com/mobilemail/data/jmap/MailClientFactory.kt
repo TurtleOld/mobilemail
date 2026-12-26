@@ -1,7 +1,6 @@
 package com.mobilemail.data.jmap
 
 import android.content.Context
-import com.mobilemail.BuildConfig
 import com.mobilemail.data.oauth.OAuthDiscovery
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
@@ -34,7 +33,7 @@ object MailClientFactory {
             accountId = accountId,
             tokenStore = tokenStore,
             metadata = metadata,
-            clientId = BuildConfig.OAUTH_CLIENT_ID,
+            clientId = preferencesManager.resolveOAuthClientId(normalizedServer),
             onMetadataInvalidated = { failedTokenEndpoint ->
                 preferencesManager.clearOAuthMetadata(normalizedServer, failedTokenEndpoint)
             }

@@ -11,21 +11,51 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
+ * Поддерживаемый способ OAuth 2.0 авторизации.
+ */
+enum class OAuthFlow {
+    AUTHORIZATION_CODE_PKCE,
+    DEVICE_CODE
+}
+
+/**
+ * Выбирает способ OAuth 2.0 авторизации на основе метаданных сервера и предпочтения пользователя.
+ * По умолчанию предпочитается Authorization Code + PKCE (S256), с fallback на Device Flow.
+ */
+fun selectOAuthFlow(
+    metadata: OAuthServerMetadata,
+    preferredFlow: OAuthFlow? = null
+): OAuthFlow? = when (preferredFlow) {
+    OAuthFlow.DEVICE_CODE -> when {
+        metadata.supportsDeviceCode -> OAuthFlow.DEVICE_CODE
+        metadata.supportsAuthorizationCodePkce -> OAuthFlow.AUTHORIZATION_CODE_PKCE
+        else -> null
+    }
+    OAuthFlow.AUTHORIZATION_CODE_PKCE, null -> when {
+        metadata.supportsAuthorizationCodePkce -> OAuthFlow.AUTHORIZATION_CODE_PKCE
+        metadata.supportsDeviceCode -> OAuthFlow.DEVICE_CODE
+        else -> null
+    }
+}
+
+/**
  * Метаданные OAuth сервера, полученные из discovery endpoint.
  *
  * @param issuer Идентификатор OAuth сервера
- * @param deviceAuthorizationEndpoint URL для запроса device code
+ * @param deviceAuthorizationEndpoint URL для запроса device code (опционально)
  * @param tokenEndpoint URL для получения и обновления токенов
  * @param authorizationEndpoint URL для авторизации (опционально)
  * @param registrationEndpoint URL для регистрации клиента (опционально)
  * @param introspectionEndpoint URL для интроспекции токена (опционально)
+ * @param revocationEndpoint URL для отзыва токена (опционально)
  * @param grantTypesSupported Список поддерживаемых grant types
  * @param responseTypesSupported Список поддерживаемых response types (опционально)
  * @param scopesSupported Список поддерживаемых scopes (опционально)
+ * @param codeChallengeMethodsSupported Список поддерживаемых методов PKCE (опционально)
  */
 data class OAuthServerMetadata(
     val issuer: String,
-    val deviceAuthorizationEndpoint: String,
+    val deviceAuthorizationEndpoint: String?,
     val tokenEndpoint: String,
     val authorizationEndpoint: String?,
     val registrationEndpoint: String?,
@@ -33,8 +63,29 @@ data class OAuthServerMetadata(
     val revocationEndpoint: String?,
     val grantTypesSupported: List<String>,
     val responseTypesSupported: List<String>?,
-    val scopesSupported: List<String>?
-)
+    val scopesSupported: List<String>?,
+    val codeChallengeMethodsSupported: List<String>? = null
+) {
+    val supportsAuthorizationCodePkce: Boolean
+        get() = !authorizationEndpoint.isNullOrBlank() &&
+            (grantTypesSupported.isEmpty() || GRANT_AUTHORIZATION_CODE in grantTypesSupported) &&
+            (responseTypesSupported.isNullOrEmpty() || RESPONSE_CODE in responseTypesSupported) &&
+            (codeChallengeMethodsSupported.isNullOrEmpty() || PKCE_METHOD_S256 in codeChallengeMethodsSupported)
+
+    val supportsDeviceCode: Boolean
+        get() = !deviceAuthorizationEndpoint.isNullOrBlank() &&
+            (grantTypesSupported.isEmpty() || GRANT_DEVICE_CODE in grantTypesSupported)
+
+    val supportsDynamicClientRegistration: Boolean
+        get() = !registrationEndpoint.isNullOrBlank()
+
+    companion object {
+        const val GRANT_AUTHORIZATION_CODE = "authorization_code"
+        const val GRANT_DEVICE_CODE = "urn:ietf:params:oauth:grant-type:device_code"
+        const val RESPONSE_CODE = "code"
+        const val PKCE_METHOD_S256 = "S256"
+    }
+}
 
 /**
  * Клиент для получения метаданных OAuth сервера из discovery endpoint.
@@ -215,11 +266,9 @@ class OAuthDiscovery(client: OkHttpClient) {
                 json.getString("issuer"),
                 expectedOrigin
             )
-            val deviceAuthorizationEndpoint = OAuthOriginValidator.requireSameOriginHttps(
-                json.getString("device_authorization_endpoint"),
-                expectedOrigin,
-                "device_authorization_endpoint"
-            )
+            val deviceAuthorizationEndpoint = json.optNonBlankString("device_authorization_endpoint")?.let {
+                OAuthOriginValidator.requireSameOriginHttps(it, expectedOrigin, "device_authorization_endpoint")
+            }
             val tokenEndpoint = OAuthOriginValidator.requireSameOriginHttps(
                 json.getString("token_endpoint"),
                 expectedOrigin,
@@ -240,6 +289,7 @@ class OAuthDiscovery(client: OkHttpClient) {
             val grantTypesSupported = json.optJsonArrayToList("grant_types_supported") ?: emptyList()
             val responseTypesSupported = json.optJsonArrayToList("response_types_supported")
             val scopesSupported = json.optJsonArrayToList("scopes_supported")
+            val codeChallengeMethodsSupported = json.optJsonArrayToList("code_challenge_methods_supported")
 
             Log.d("OAuthDiscovery", "Discovery successful:")
             Log.d("OAuthDiscovery", LogRedactor.redact("  Issuer: $issuer"))
@@ -258,7 +308,8 @@ class OAuthDiscovery(client: OkHttpClient) {
                 revocationEndpoint = revocationEndpoint,
                 grantTypesSupported = grantTypesSupported,
                 responseTypesSupported = responseTypesSupported,
-                scopesSupported = scopesSupported
+                scopesSupported = scopesSupported,
+                codeChallengeMethodsSupported = codeChallengeMethodsSupported
             )
         } catch (e: MissingDiscoveryEndpointsException) {
             throw e
@@ -275,24 +326,31 @@ class OAuthDiscovery(client: OkHttpClient) {
 
     private fun validateRequiredFields(json: JSONObject) {
         val hasIssuer = json.has("issuer")
-        val hasDeviceAuthEndpoint = json.has("device_authorization_endpoint")
         val hasTokenEndpoint = json.has("token_endpoint")
+        val hasDeviceAuthEndpoint = json.optNonBlankString("device_authorization_endpoint") != null
+        val hasAuthEndpoint = json.optNonBlankString("authorization_endpoint") != null
+        val hasFlowEndpoint = hasDeviceAuthEndpoint || hasAuthEndpoint
         Log.d(
             "OAuthDiscovery",
-            "Required fields check - issuer: $hasIssuer, device_auth: $hasDeviceAuthEndpoint, token: $hasTokenEndpoint"
+            "Required fields check - issuer: $hasIssuer, auth: $hasAuthEndpoint, " +
+                "device_auth: $hasDeviceAuthEndpoint, token: $hasTokenEndpoint"
         )
-        if (!hasIssuer || !hasDeviceAuthEndpoint || !hasTokenEndpoint) {
+        if (!hasIssuer || !hasTokenEndpoint || !hasFlowEndpoint) {
             Log.e("OAuthDiscovery", "Discovery response missing required fields!")
             Log.e("OAuthDiscovery", "Available fields: ${json.keys().asSequence().toList()}")
             throw MissingDiscoveryEndpointsException("Discovery response missing required OAuth endpoints")
         }
 
         val grantTypes = json.optJsonArrayToList("grant_types_supported") ?: emptyList()
-        val deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
-        if (grantTypes.isNotEmpty() && deviceCodeGrant !in grantTypes) {
-            Log.e("OAuthDiscovery", "Server does not support device_code grant. Supported: $grantTypes")
+        val supportsDevice = hasDeviceAuthEndpoint &&
+            (grantTypes.isEmpty() || OAuthServerMetadata.GRANT_DEVICE_CODE in grantTypes)
+        val supportsAuthCode = hasAuthEndpoint &&
+            (grantTypes.isEmpty() || OAuthServerMetadata.GRANT_AUTHORIZATION_CODE in grantTypes)
+        if (grantTypes.isNotEmpty() && !supportsDevice && !supportsAuthCode) {
+            Log.e("OAuthDiscovery", "Server does not support authorization_code or device_code grant. Supported: $grantTypes")
             throw OAuthException(
-                "Server does not support Device Authorization Grant (device_code). Supported grant types: ${grantTypes.joinToString()}",
+                "Server does not support supported OAuth grant types (authorization_code or device_code). " +
+                    "Supported grant types: ${grantTypes.joinToString()}",
                 null
             )
         }

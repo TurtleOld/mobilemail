@@ -24,6 +24,16 @@
     <string name="login_open_auth_page">Открыть страницу авторизации</string>
     <string name="login_cancel">Отменить</string>
     <string name="login_oauth_button">Войти через OAuth</string>
+    <string name="login_waiting_browser">Ожидание подтверждения входа в браузере…</string>
+    <string name="login_advanced_options_show">Дополнительные параметры OAuth</string>
+    <string name="login_advanced_options_hide">Скрыть параметры OAuth</string>
+    <string name="login_client_id_label">Client ID (необязательно)</string>
+    <string name="login_client_id_placeholder">Оставьте пустым для DCR или значения по умолчанию</string>
+    <string name="login_client_id_supporting">Если сервер поддерживает DCR, клиент зарегистрируется автоматически</string>
+    <string name="login_flow_label">Способ входа</string>
+    <string name="login_flow_auto">Авто</string>
+    <string name="login_flow_pkce">Браузер (PKCE)</string>
+    <string name="login_flow_device">Device Flow</string>
 
     <string name="notification_channel_mail">Новые письма</string>
     <string name="notification_channel_mail_description">Уведомления о новых входящих письмах</string>
