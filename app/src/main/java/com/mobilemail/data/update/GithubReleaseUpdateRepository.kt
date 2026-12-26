@@ -29,6 +29,8 @@ private const val HTTP_NOT_MODIFIED = 304
 private const val HTTP_TOO_MANY_REQUESTS = 429
 private const val HTTP_FORBIDDEN = 403
 private const val DEFAULT_OVERALL_TIMEOUT_MILLIS = 20_000L
+private const val MAX_REDIRECTS = 5
+private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
 /**
  * Клиент ручной проверки обновлений через GitHub Releases.
@@ -40,12 +42,21 @@ private const val DEFAULT_OVERALL_TIMEOUT_MILLIS = 20_000L
  * Самодостаточно потокобезопасен: параллельные вызовы [checkForUpdate] не
  * требуют внешней сериализации, ETag-кеш защищён собственным [cacheMutex].
  */
+/**
+ * Настройка источника обновлений: базовый URL API и предикат allowlist для
+ * всех запросов (список релизов, метаданные и APK-ассет).
+ */
+data class UpdateEndpointConfig(
+    val apiBaseUrl: String = "https://api.github.com",
+    val isUrlAllowed: (String) -> Boolean = UpdateUrlPolicy::isAllowedGithubUrl
+)
+
 class GithubReleaseUpdateRepository(
     private val httpClient: OkHttpClient,
     private val repoOwnerAndName: String,
     private val expectedApplicationId: String,
     private val deviceSdkInt: Int,
-    private val apiBaseUrl: String = "https://api.github.com",
+    private val endpointConfig: UpdateEndpointConfig = UpdateEndpointConfig(),
     private val maxMetadataBytes: Long = DEFAULT_MAX_METADATA_BYTES,
     private val overallTimeoutMillis: Long = DEFAULT_OVERALL_TIMEOUT_MILLIS
 ) : UpdateCheckPort {
@@ -123,6 +134,7 @@ class GithubReleaseUpdateRepository(
             expectedVersionCode == null -> ConsistencyCheck.UnparseableReleaseTag
             expectedVersionCode != metadata.versionCode -> ConsistencyCheck.VersionCodeTagMismatch
             apkAsset == null -> ConsistencyCheck.ApkAssetMissing
+            !endpointConfig.isUrlAllowed(apkAsset.downloadUrl) -> ConsistencyCheck.InvalidApkUrl
             apkAsset.sizeBytes != metadata.apkSizeBytes -> ConsistencyCheck.ApkSizeMismatch
             else -> ConsistencyCheck.Consistent(apkAsset)
         }
@@ -140,6 +152,7 @@ class GithubReleaseUpdateRepository(
         data object UnparseableReleaseTag : ConsistencyCheck()
         data object VersionCodeTagMismatch : ConsistencyCheck()
         data object ApkAssetMissing : ConsistencyCheck()
+        data object InvalidApkUrl : ConsistencyCheck()
         data object ApkSizeMismatch : ConsistencyCheck()
     }
 
@@ -152,13 +165,17 @@ class GithubReleaseUpdateRepository(
      * а не была гарантирована самим репозиторием.
      */
     private suspend fun fetchReleases(): FetchOutcome = cacheMutex.withLock {
+        val releasesUrl = "${endpointConfig.apiBaseUrl}/repos/$repoOwnerAndName/releases"
         val requestBuilder = Request.Builder()
-            .url("$apiBaseUrl/repos/$repoOwnerAndName/releases")
+            .url(releasesUrl)
             .header("Accept", "application/vnd.github+json")
         cachedETag?.let { requestBuilder.header("If-None-Match", it) }
 
         try {
-            httpClient.newCall(requestBuilder.build()).await().use { response ->
+            executeFollowingAllowedRedirects(
+                requestBuilder.build(),
+                invalidUrlMessage = "Недопустимый URL списка релизов"
+            ).use { response ->
                 when {
                     response.code == HTTP_NOT_MODIFIED -> notModifiedOutcome()
                     isRateLimited(response) -> FetchOutcome.RateLimited
@@ -193,21 +210,71 @@ class GithubReleaseUpdateRepository(
             response.header("X-RateLimit-Remaining") == "0"
 
     private suspend fun fetchMetadata(url: String): MetadataOutcome {
-        val request = Request.Builder().url(url).build()
+        val request = runCatching { Request.Builder().url(url).build() }
+            .getOrElse { return MetadataOutcome.Error(IOException("Недопустимый URL метаданных обновления", it)) }
         return try {
-            httpClient.newCall(request).await().use { response ->
-                if (!response.isSuccessful) {
-                    return MetadataOutcome.Error(IOException("Не удалось загрузить метаданные обновления: ${response.code}"))
-                }
-                val body = response.body ?: return MetadataOutcome.Error(IOException("Пустой ответ метаданных обновления"))
-                val bytes = body.byteStream().readLimited(maxMetadataBytes)
-                    ?: return MetadataOutcome.Error(IOException("Метаданные обновления превышают допустимый размер"))
-                MetadataOutcome.Success(UpdateMetadata.parse(bytes.toString(Charsets.UTF_8)))
-            }
+            executeFollowingAllowedRedirects(
+                request,
+                invalidUrlMessage = "Недопустимый URL метаданных обновления"
+            ).use { response -> readMetadataResponse(response) }
         } catch (e: IOException) {
             MetadataOutcome.Error(e)
         } catch (e: UpdateMetadataException) {
             MetadataOutcome.Error(e)
+        }
+    }
+
+    /**
+     * Ручное следование HTTP-редиректам с проверкой каждого `Location` через
+     * [UpdateEndpointConfig.isUrlAllowed] до выполнения следующего запроса.
+     */
+    private suspend fun executeFollowingAllowedRedirects(
+        initialRequest: Request,
+        invalidUrlMessage: String
+    ): Response {
+        var currentRequest = initialRequest
+        var redirects = 0
+        while (true) {
+            if (!endpointConfig.isUrlAllowed(currentRequest.url.toString())) {
+                throw IOException(invalidUrlMessage)
+            }
+            val response = httpClient.newCall(currentRequest).await()
+            if (response.code !in REDIRECT_STATUS_CODES) return response
+            val nextUrl = resolveAllowedRedirect(currentRequest, response, ++redirects, invalidUrlMessage)
+            currentRequest = currentRequest.newBuilder().url(nextUrl).build()
+        }
+    }
+
+    private fun resolveAllowedRedirect(
+        currentRequest: Request,
+        response: Response,
+        redirectCount: Int,
+        invalidUrlMessage: String
+    ): okhttp3.HttpUrl {
+        val nextUrl = response.header("Location")?.let { currentRequest.url.resolve(it) }
+        response.close()
+        val errorMessage = when {
+            nextUrl == null -> "Ответ редиректа без корректного заголовка Location"
+            redirectCount > MAX_REDIRECTS -> "Превышено допустимое количество редиректов"
+            !endpointConfig.isUrlAllowed(nextUrl.toString()) -> invalidUrlMessage
+            else -> null
+        }
+        if (errorMessage != null) throw IOException(errorMessage)
+        return requireNotNull(nextUrl)
+    }
+
+    private fun readMetadataResponse(response: Response): MetadataOutcome {
+        val body = response.body
+        return when {
+            !response.isSuccessful ->
+                MetadataOutcome.Error(IOException("Не удалось загрузить метаданные обновления: ${response.code}"))
+            body == null ->
+                MetadataOutcome.Error(IOException("Пустой ответ метаданных обновления"))
+            else -> {
+                val bytes = body.byteStream().readLimited(maxMetadataBytes)
+                    ?: return MetadataOutcome.Error(IOException("Метаданные обновления превышают допустимый размер"))
+                MetadataOutcome.Success(UpdateMetadata.parse(bytes.toString(Charsets.UTF_8)))
+            }
         }
     }
 

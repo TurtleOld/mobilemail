@@ -1,5 +1,6 @@
 package com.mobilemail.data.update
 
+import com.mobilemail.data.oauth.OAuthHttpClientFactory
 import com.mobilemail.domain.model.UpdateCheckResult
 import com.mobilemail.ui.common.AppError
 import kotlinx.coroutines.test.runTest
@@ -20,7 +21,10 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
         repoOwnerAndName = "turtleold/mobilemail",
         expectedApplicationId = APPLICATION_ID,
         deviceSdkInt = deviceSdkInt,
-        apiBaseUrl = server.url("/").toString().trimEnd('/')
+        endpointConfig = UpdateEndpointConfig(
+            apiBaseUrl = server.url("/").toString().trimEnd('/'),
+            isUrlAllowed = { true }
+        )
     )
 
     private fun releasesBody(
@@ -298,7 +302,7 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
             repoOwnerAndName = "turtleold/mobilemail",
             expectedApplicationId = APPLICATION_ID,
             deviceSdkInt = DEVICE_SDK,
-            apiBaseUrl = baseUrl
+            endpointConfig = UpdateEndpointConfig(apiBaseUrl = baseUrl, isUrlAllowed = { true })
         )
 
         val result = repo.checkForUpdate(currentVersionCode = 1)
@@ -375,7 +379,10 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
                 repoOwnerAndName = "turtleold/mobilemail",
                 expectedApplicationId = APPLICATION_ID,
                 deviceSdkInt = DEVICE_SDK,
-                apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { true }
+                ),
                 overallTimeoutMillis = 50L
             )
 
@@ -404,7 +411,10 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
                 repoOwnerAndName = "turtleold/mobilemail",
                 expectedApplicationId = APPLICATION_ID,
                 deviceSdkInt = DEVICE_SDK,
-                apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { true }
+                ),
                 maxMetadataBytes = 1024
             )
 
@@ -413,6 +423,217 @@ class GithubReleaseUpdateRepositoryIntegrationTest {
             assertTrue(result is UpdateCheckResult.Failed)
         } finally {
             server.shutdown()
+        }
+    }
+
+    @Test
+    fun `default url policy rejects non-github releases api url before making any request`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val repo = GithubReleaseUpdateRepository(
+                httpClient = OkHttpClient(),
+                repoOwnerAndName = "turtleold/mobilemail",
+                expectedApplicationId = APPLICATION_ID,
+                deviceSdkInt = DEVICE_SDK,
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = server.url("/").toString().trimEnd('/')
+                )
+            )
+
+            val result = repo.checkForUpdate(currentVersionCode = 1)
+
+            assertTrue(result is UpdateCheckResult.Failed)
+            assertEquals(0, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `rejects metadata asset url outside allowlist before requesting metadata`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val releasesUrl = server.url("/repos/turtleold/mobilemail/releases").toString()
+            val body = """
+                [
+                  {
+                    "tag_name": "v1.5.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "update-metadata.json", "size": 512, "browser_download_url": "https://evil.example.com/update-metadata.json"},
+                      {"name": "app-release.apk", "size": 12345678, "browser_download_url": "https://github.com/turtleold/mobilemail/releases/download/v1.5.5/app-release.apk"}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+            val repo = GithubReleaseUpdateRepository(
+                httpClient = OkHttpClient(),
+                repoOwnerAndName = "turtleold/mobilemail",
+                expectedApplicationId = APPLICATION_ID,
+                deviceSdkInt = DEVICE_SDK,
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { url -> url == releasesUrl || UpdateUrlPolicy.isAllowedGithubUrl(url) }
+                )
+            )
+
+            val result = repo.checkForUpdate(currentVersionCode = 1)
+
+            assertTrue(result is UpdateCheckResult.Failed)
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `treats apk asset url outside allowlist as release not ready`() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val releasesUrl = server.url("/repos/turtleold/mobilemail/releases").toString()
+            val metadataUrl = server.url("/assets/update-metadata.json").toString()
+            val body = """
+                [
+                  {
+                    "tag_name": "v1.5.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "update-metadata.json", "size": 512, "browser_download_url": "$metadataUrl"},
+                      {"name": "app-release.apk", "size": 12345678, "browser_download_url": "https://evil.example.com/app-release.apk"}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(metadataBody(versionCode = 10505)))
+
+            val repo = GithubReleaseUpdateRepository(
+                httpClient = OkHttpClient(),
+                repoOwnerAndName = "turtleold/mobilemail",
+                expectedApplicationId = APPLICATION_ID,
+                deviceSdkInt = DEVICE_SDK,
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = server.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { url ->
+                        url == releasesUrl || url == metadataUrl || UpdateUrlPolicy.isAllowedGithubUrl(url)
+                    }
+                )
+            )
+
+            val result = repo.checkForUpdate(currentVersionCode = 1)
+
+            assertEquals(UpdateCheckResult.ReleaseNotReady, result)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `rejects redirect to disallowed host without requesting it`() = runTest {
+        val allowedServer = MockWebServer()
+        val disallowedServer = MockWebServer()
+        allowedServer.start()
+        disallowedServer.start()
+        try {
+            val releasesUrl = allowedServer.url("/repos/turtleold/mobilemail/releases").toString()
+            val metadataUrl = allowedServer.url("/assets/update-metadata.json").toString()
+            val disallowedUrl = disallowedServer.url("/evil/update-metadata.json").toString()
+            val body = """
+                [
+                  {
+                    "tag_name": "v1.5.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "update-metadata.json", "size": 512, "browser_download_url": "$metadataUrl"},
+                      {"name": "app-release.apk", "size": 12345678, "browser_download_url": "https://github.com/turtleold/mobilemail/releases/download/v1.5.5/app-release.apk"}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            allowedServer.enqueue(MockResponse().setResponseCode(200).setBody(body))
+            allowedServer.enqueue(MockResponse().setResponseCode(302).addHeader("Location", disallowedUrl))
+
+            val repo = GithubReleaseUpdateRepository(
+                httpClient = OAuthHttpClientFactory.forUpdateCheck(),
+                repoOwnerAndName = "turtleold/mobilemail",
+                expectedApplicationId = APPLICATION_ID,
+                deviceSdkInt = DEVICE_SDK,
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = allowedServer.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { url ->
+                        url == releasesUrl || url == metadataUrl || UpdateUrlPolicy.isAllowedGithubUrl(url)
+                    }
+                )
+            )
+
+            val result = repo.checkForUpdate(currentVersionCode = 1)
+
+            assertTrue(result is UpdateCheckResult.Failed)
+            assertEquals(0, disallowedServer.requestCount)
+        } finally {
+            allowedServer.shutdown()
+            disallowedServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `follows redirect to allowed host`() = runTest {
+        val originServer = MockWebServer()
+        val cdnServer = MockWebServer()
+        originServer.start()
+        cdnServer.start()
+        try {
+            val releasesUrl = originServer.url("/repos/turtleold/mobilemail/releases").toString()
+            val metadataUrl = originServer.url("/assets/update-metadata.json").toString()
+            val cdnMetadataUrl = cdnServer.url("/cdn/update-metadata.json").toString()
+            val body = """
+                [
+                  {
+                    "tag_name": "v1.5.5",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "update-metadata.json", "size": 512, "browser_download_url": "$metadataUrl"},
+                      {"name": "app-release.apk", "size": 12345678, "browser_download_url": "https://github.com/turtleold/mobilemail/releases/download/v1.5.5/app-release.apk"}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            originServer.enqueue(MockResponse().setResponseCode(200).setBody(body))
+            originServer.enqueue(MockResponse().setResponseCode(302).addHeader("Location", cdnMetadataUrl))
+            cdnServer.enqueue(MockResponse().setResponseCode(200).setBody(metadataBody(versionCode = 10505)))
+
+            val repo = GithubReleaseUpdateRepository(
+                httpClient = OAuthHttpClientFactory.forUpdateCheck(),
+                repoOwnerAndName = "turtleold/mobilemail",
+                expectedApplicationId = APPLICATION_ID,
+                deviceSdkInt = DEVICE_SDK,
+                endpointConfig = UpdateEndpointConfig(
+                    apiBaseUrl = originServer.url("/").toString().trimEnd('/'),
+                    isUrlAllowed = { url ->
+                        url == releasesUrl ||
+                            url == metadataUrl ||
+                            url == cdnMetadataUrl ||
+                            UpdateUrlPolicy.isAllowedGithubUrl(url)
+                    }
+                )
+            )
+
+            val result = repo.checkForUpdate(currentVersionCode = 10504)
+
+            assertTrue(result is UpdateCheckResult.UpdateAvailable)
+            assertEquals(1, cdnServer.requestCount)
+        } finally {
+            originServer.shutdown()
+            cdnServer.shutdown()
         }
     }
 }
