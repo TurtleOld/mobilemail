@@ -1,11 +1,15 @@
 package com.mobilemail.data.jmap
 
+import com.mobilemail.data.model.BatchEmailSetResult
 import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapIdentity
 import com.mobilemail.data.model.JmapMailbox
+import com.mobilemail.data.model.JmapQuota
+import com.mobilemail.data.model.JmapSearchSnippet
 import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.JmapThread
+import com.mobilemail.data.model.JmapVacationResponse
 import java.io.File
 
 @Suppress("TooManyFunctions")
@@ -153,10 +157,39 @@ interface JmapApi {
         accountId: String? = null
     ): Boolean
 
+    suspend fun batchUpdateEmailKeywords(
+        emailIds: List<String>,
+        keywords: Map<String, Boolean>,
+        accountId: String? = null
+    ): BatchEmailSetResult {
+        val succeeded = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+        emailIds.distinct().forEach { id ->
+            runCatching { updateEmailKeywords(id, keywords, accountId) }
+                .onSuccess { ok -> if (ok) succeeded += id else failed[id] = "update failed" }
+                .onFailure { e -> failed[id] = e.message ?: "update failed" }
+        }
+        return BatchEmailSetResult(succeeded = succeeded, failed = failed)
+    }
+
     suspend fun deleteEmail(
         emailId: String,
         accountId: String? = null
     ): Boolean
+
+    suspend fun batchDeleteEmails(
+        emailIds: List<String>,
+        accountId: String? = null
+    ): BatchEmailSetResult {
+        val succeeded = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+        emailIds.distinct().forEach { id ->
+            runCatching { deleteEmail(id, accountId) }
+                .onSuccess { ok -> if (ok) succeeded += id else failed[id] = "delete failed" }
+                .onFailure { e -> failed[id] = e.message ?: "delete failed" }
+        }
+        return BatchEmailSetResult(succeeded = succeeded, failed = failed)
+    }
 
     suspend fun moveEmail(
         emailId: String,
@@ -164,6 +197,37 @@ interface JmapApi {
         toMailboxId: String,
         accountId: String? = null
     ): Boolean
+
+    suspend fun batchMoveEmails(
+        emailIds: List<String>,
+        fromMailboxId: String,
+        toMailboxId: String,
+        accountId: String? = null
+    ): BatchEmailSetResult {
+        val succeeded = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+        emailIds.distinct().forEach { id ->
+            runCatching { moveEmail(id, fromMailboxId, toMailboxId, accountId) }
+                .onSuccess { ok -> if (ok) succeeded += id else failed[id] = "move failed" }
+                .onFailure { e -> failed[id] = e.message ?: "move failed" }
+        }
+        return BatchEmailSetResult(succeeded = succeeded, failed = failed)
+    }
+
+    suspend fun getSearchSnippets(
+        emailIds: List<String>,
+        filter: Map<String, Any>,
+        accountId: String? = null
+    ): List<JmapSearchSnippet> = emptyList()
+
+    suspend fun getVacationResponse(accountId: String? = null): JmapVacationResponse? = null
+
+    suspend fun setVacationResponse(
+        vacation: JmapVacationResponse,
+        accountId: String? = null
+    ): Boolean = false
+
+    suspend fun getQuotas(accountId: String? = null): List<JmapQuota> = emptyList()
 
     suspend fun downloadAttachment(
         blobId: String,
@@ -224,7 +288,8 @@ interface JmapApi {
         inReplyTo: List<String> = emptyList(),
         references: List<String> = emptyList(),
         identityId: String? = null,
-        replyTo: List<String> = emptyList()
+        replyTo: List<String> = emptyList(),
+        sendAt: String? = null
     ): JmapSendResult = JmapSendResult(
         submissionId = sendEmail(
             from = from,

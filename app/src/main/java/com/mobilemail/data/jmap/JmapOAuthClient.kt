@@ -2,6 +2,7 @@ package com.mobilemail.data.jmap
 
 import android.util.Log
 import com.mobilemail.data.model.Attachment
+import com.mobilemail.data.model.BatchEmailSetResult
 import com.mobilemail.data.model.BodyPart
 import com.mobilemail.data.model.BodyValue
 import com.mobilemail.data.model.EmailAddress
@@ -13,8 +14,11 @@ import com.mobilemail.data.model.JmapCoreCapabilities
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapIdentity
 import com.mobilemail.data.model.JmapMailbox
+import com.mobilemail.data.model.JmapQuota
+import com.mobilemail.data.model.JmapSearchSnippet
 import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.JmapThread
+import com.mobilemail.data.model.JmapVacationResponse
 import com.mobilemail.data.model.PrimaryAccounts
 import com.mobilemail.data.oauth.OAuthAccessTokenProvider
 import com.mobilemail.data.oauth.OAuthHttpClientFactory
@@ -83,6 +87,19 @@ class JmapOAuthClient(
         private const val CAPABILITY_CORE = "urn:ietf:params:jmap:core"
         private const val CAPABILITY_MAIL = "urn:ietf:params:jmap:mail"
         private const val CAPABILITY_SUBMISSION = "urn:ietf:params:jmap:submission"
+        private const val CAPABILITY_VACATION = "urn:ietf:params:jmap:vacationresponse"
+        private const val CAPABILITY_QUOTA = "urn:ietf:params:jmap:quota"
+        private const val DEFAULT_MAX_OBJECTS_IN_SET = 500
+        private val INTERESTING_HEADER_NAMES = listOf(
+            "List-Unsubscribe",
+            "List-Unsubscribe-Post",
+            "Authentication-Results",
+            "Received-SPF",
+            "DKIM-Signature",
+            "Return-Path",
+            "Reply-To",
+            "List-Id"
+        )
         private val clientCache = mutableMapOf<String, JmapOAuthClient>()
         private val accountTokenMutexes = ConcurrentHashMap<String, Mutex>()
         private val lock = Any()
@@ -1060,8 +1077,32 @@ class JmapOAuthClient(
             },
             attachments = json.optJSONArray("attachments")?.let { array ->
                 List(array.length()) { index -> parseBodyPart(array.getJSONObject(index)) }
-            }
+            },
+            headers = parseEmailHeaders(json)
         )
+    }
+
+    private fun parseEmailHeaders(json: JSONObject): Map<String, String> {
+        val result = linkedMapOf<String, String>()
+        json.optJSONArray("headers")?.let { headersArray ->
+            for (i in 0 until headersArray.length()) {
+                val entry = headersArray.optJSONObject(i)
+                val name = entry?.optStringOrNull("name")
+                val value = entry?.optStringOrNull("value")
+                if (name != null && value != null) {
+                    val existing = result[name]
+                    result[name] = if (existing == null) value else "$existing\n$value"
+                }
+            }
+        }
+        INTERESTING_HEADER_NAMES.forEach { headerName ->
+            val propKey = "header:$headerName:asText"
+            val value = json.optStringOrNull(propKey)?.trim()
+            if (!value.isNullOrBlank() && headerName !in result) {
+                result[headerName] = value
+            }
+        }
+        return result
     }
 
     private fun parseBodyPart(part: JSONObject): JmapBodyPart {
@@ -1210,6 +1251,318 @@ class JmapOAuthClient(
         }
         val updated = setData.optJSONObject("updated")
         return updated != null && updated.has(emailId)
+    }
+
+    private suspend fun resolveMaxObjectsInSet(): Int {
+        val coreLimits = runCatching { getSession().coreLimits }.getOrNull()
+        return coreLimits?.maxObjectsInSet?.takeIf { it > 0 } ?: DEFAULT_MAX_OBJECTS_IN_SET
+    }
+
+    override suspend fun batchUpdateEmailKeywords(
+        emailIds: List<String>,
+        keywords: Map<String, Boolean>,
+        accountId: String?
+    ): BatchEmailSetResult {
+        val uniqueIds = emailIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return BatchEmailSetResult()
+        val targetAccountId = resolveAccountId(accountId)
+        val chunkSize = resolveMaxObjectsInSet()
+        val succeeded = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+
+        uniqueIds.chunked(chunkSize).forEach { chunk ->
+            val updateObject = JSONObject()
+            chunk.forEach { emailId ->
+                val keywordPatch = JSONObject()
+                keywords.forEach { (keyword, value) ->
+                    val path = "keywords/" + escapeJsonPointer(keyword)
+                    keywordPatch.put(path, if (value) true else JSONObject.NULL)
+                }
+                updateObject.put(emailId, keywordPatch)
+            }
+
+            val setParams = JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("update", updateObject)
+            }
+            val methodCallArray = JSONArray().apply {
+                put("Email/set")
+                put(setParams)
+                put("0")
+            }
+
+            val response = makeRequest(getApiUrl(), buildJmapRequest(methodCallArray))
+            val setData = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+            val chunkResult = parseBatchUpdateResponse(chunk, setData)
+            succeeded += chunkResult.succeeded
+            failed += chunkResult.failed
+        }
+        return BatchEmailSetResult(succeeded = succeeded, failed = failed)
+    }
+
+    override suspend fun batchDeleteEmails(
+        emailIds: List<String>,
+        accountId: String?
+    ): BatchEmailSetResult {
+        val uniqueIds = emailIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return BatchEmailSetResult()
+        val targetAccountId = resolveAccountId(accountId)
+        val chunkSize = resolveMaxObjectsInSet()
+        val destroyed = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+
+        uniqueIds.chunked(chunkSize).forEach { chunk ->
+            val destroyArray = JSONArray().apply { chunk.forEach { put(it) } }
+            val methodCallArray = JSONArray().apply {
+                put("Email/set")
+                put(JSONObject().apply {
+                    put("accountId", targetAccountId)
+                    put("destroy", destroyArray)
+                })
+                put("0")
+            }
+
+            val response = makeRequest(getApiUrl(), buildJmapRequest(methodCallArray))
+            val setData = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+            val chunkDestroyed = mutableSetOf<String>()
+            setData.optJSONArray("destroyed")?.let { arr ->
+                for (i in 0 until arr.length()) chunkDestroyed += arr.getString(i)
+            }
+            destroyed += chunkDestroyed
+            setData.optJSONObject("notDestroyed")?.let { notDestroyed ->
+                notDestroyed.keys().forEach { id ->
+                    failed[id] = JmapResponseValidator.extractSetErrorReason(notDestroyed.optJSONObject(id))
+                        ?: "unknown error"
+                }
+            }
+            chunk.forEach { id ->
+                if (id !in chunkDestroyed && id !in failed) failed[id] = "not destroyed"
+            }
+        }
+        return BatchEmailSetResult(succeeded = destroyed, failed = failed)
+    }
+
+    override suspend fun batchMoveEmails(
+        emailIds: List<String>,
+        fromMailboxId: String,
+        toMailboxId: String,
+        accountId: String?
+    ): BatchEmailSetResult {
+        val uniqueIds = emailIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return BatchEmailSetResult()
+        val targetAccountId = resolveAccountId(accountId)
+        val chunkSize = resolveMaxObjectsInSet()
+        val succeeded = mutableSetOf<String>()
+        val failed = mutableMapOf<String, String>()
+
+        uniqueIds.chunked(chunkSize).forEach { chunk ->
+            val updateObject = JSONObject()
+            chunk.forEach { emailId ->
+                updateObject.put(
+                    emailId,
+                    JSONObject().apply {
+                        put("mailboxIds/${escapeJsonPointer(fromMailboxId)}", JSONObject.NULL)
+                        put("mailboxIds/${escapeJsonPointer(toMailboxId)}", true)
+                    }
+                )
+            }
+
+            val setParams = JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("update", updateObject)
+            }
+            val methodCallArray = JSONArray().apply {
+                put("Email/set")
+                put(setParams)
+                put("0")
+            }
+
+            val response = makeRequest(getApiUrl(), buildJmapRequest(methodCallArray))
+            val setData = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+            val chunkResult = parseBatchUpdateResponse(chunk, setData)
+            succeeded += chunkResult.succeeded
+            failed += chunkResult.failed
+        }
+        return BatchEmailSetResult(succeeded = succeeded, failed = failed)
+    }
+
+    private fun parseBatchUpdateResponse(
+        requestedIds: List<String>,
+        setData: JSONObject
+    ): BatchEmailSetResult {
+        val updated = mutableSetOf<String>()
+        setData.optJSONObject("updated")?.let { obj ->
+            obj.keys().forEach { id -> updated += id }
+        }
+        val failed = mutableMapOf<String, String>()
+        setData.optJSONObject("notUpdated")?.let { notUpdated ->
+            notUpdated.keys().forEach { id ->
+                failed[id] = JmapResponseValidator.extractSetErrorReason(notUpdated.optJSONObject(id))
+                    ?: "unknown error"
+            }
+        }
+        requestedIds.forEach { id ->
+            if (id !in updated && id !in failed) failed[id] = "not updated"
+        }
+        return BatchEmailSetResult(succeeded = updated, failed = failed)
+    }
+
+    override suspend fun getSearchSnippets(
+        emailIds: List<String>,
+        filter: Map<String, Any>,
+        accountId: String?
+    ): List<JmapSearchSnippet> {
+        val uniqueIds = emailIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return emptyList()
+        val targetAccountId = resolveAccountId(accountId)
+
+        val methodCall = JSONArray().apply {
+            put("SearchSnippet/get")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("filter", JSONObject(filter))
+                put("emailIds", JSONArray(uniqueIds))
+            })
+            put("0")
+        }
+
+        val response = makeRequest(getApiUrl(), buildJmapRequest(methodCall))
+        val list = response.getJSONArray("methodResponses")
+            .getJSONArray(0)
+            .getJSONObject(1)
+            .optJSONArray("list")
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i)
+                val emailId = item?.optStringOrNull("emailId")
+                if (item != null && emailId != null) {
+                    add(
+                        JmapSearchSnippet(
+                            emailId = emailId,
+                            subject = item.optStringOrNull("subject"),
+                            preview = item.optStringOrNull("preview")
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    override suspend fun getVacationResponse(accountId: String?): JmapVacationResponse? {
+        val targetAccountId = resolveAccountId(accountId)
+        val methodCall = JSONArray().apply {
+            put("VacationResponse/get")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("ids", JSONArray().put("singleton"))
+            })
+            put("0")
+        }
+        val response = makeRequest(
+            getApiUrl(),
+            buildJmapRequest(methodCall, extraCapabilities = listOf(CAPABILITY_VACATION))
+        )
+        val list = response.getJSONArray("methodResponses")
+            .getJSONArray(0)
+            .getJSONObject(1)
+            .optJSONArray("list")
+            ?: return null
+        val item = list.optJSONObject(0) ?: return null
+        return JmapVacationResponse(
+            id = item.optStringOrNull("id") ?: "singleton",
+            isEnabled = item.optBoolean("isEnabled", false),
+            fromDate = item.optStringOrNull("fromDate"),
+            toDate = item.optStringOrNull("toDate"),
+            subject = item.optStringOrNull("subject"),
+            textBody = item.optStringOrNull("textBody"),
+            htmlBody = item.optStringOrNull("htmlBody")
+        )
+    }
+
+    override suspend fun setVacationResponse(
+        vacation: JmapVacationResponse,
+        accountId: String?
+    ): Boolean {
+        val targetAccountId = resolveAccountId(accountId)
+        val patch = JSONObject().apply {
+            put("isEnabled", vacation.isEnabled)
+            put("fromDate", vacation.fromDate?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("toDate", vacation.toDate?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("subject", vacation.subject?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("textBody", vacation.textBody?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+            put("htmlBody", vacation.htmlBody?.takeIf { it.isNotBlank() } ?: JSONObject.NULL)
+        }
+        val methodCall = JSONArray().apply {
+            put("VacationResponse/set")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("update", JSONObject().put(vacation.id, patch))
+            })
+            put("0")
+        }
+        val response = makeRequest(
+            getApiUrl(),
+            buildJmapRequest(methodCall, extraCapabilities = listOf(CAPABILITY_VACATION))
+        )
+        val setData = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val notUpdated = setData.optJSONObject("notUpdated")?.optJSONObject(vacation.id)
+        if (notUpdated != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(notUpdated) ?: "unknown error"
+            error("Не удалось обновить автоответчик: $reason")
+        }
+        val updated = setData.optJSONObject("updated")
+        return updated != null && updated.has(vacation.id)
+    }
+
+    override suspend fun getQuotas(accountId: String?): List<JmapQuota> {
+        val targetAccountId = resolveAccountId(accountId)
+        val methodCall = JSONArray().apply {
+            put("Quota/get")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+            })
+            put("0")
+        }
+        val response = makeRequest(
+            getApiUrl(),
+            buildJmapRequest(methodCall, extraCapabilities = listOf(CAPABILITY_QUOTA))
+        )
+        val list = response.getJSONArray("methodResponses")
+            .getJSONArray(0)
+            .getJSONObject(1)
+            .optJSONArray("list")
+            ?: return emptyList()
+        return buildList {
+            for (i in 0 until list.length()) {
+                val item = list.optJSONObject(i)
+                val id = item?.optStringOrNull("id")
+                if (item != null && id != null) {
+                    val used = item.optLong("used", 0L)
+                    val hardLimit = if (item.has("hardLimit") && !item.isNull("hardLimit")) {
+                        item.optLong("hardLimit")
+                    } else {
+                        null
+                    }
+                    val warnLimit = if (item.has("warnLimit") && !item.isNull("warnLimit")) {
+                        item.optLong("warnLimit")
+                    } else {
+                        null
+                    }
+                    add(
+                        JmapQuota(
+                            id = id,
+                            name = item.optStringOrNull("name") ?: id,
+                            used = used,
+                            hardLimit = hardLimit,
+                            warnLimit = warnLimit,
+                            resourceType = item.optStringOrNull("resourceType") ?: "octets",
+                            scope = item.optStringOrNull("scope") ?: "account"
+                        )
+                    )
+                }
+            }
+        }
     }
 
     override suspend fun deleteEmail(
@@ -1739,7 +2092,8 @@ class JmapOAuthClient(
         from: String,
         recipients: List<String>,
         draftsMailboxId: String?,
-        sentMailboxId: String?
+        sentMailboxId: String?,
+        sendAt: String? = null
     ): JSONObject {
         val onSuccessPatch = JSONObject().apply {
             put("keywords/\$draft", JSONObject.NULL)
@@ -1752,22 +2106,27 @@ class JmapOAuthClient(
             }
         }
 
+        val submitObject = JSONObject().apply {
+            put("emailId", resolvedDraftId)
+            put("identityId", identityId)
+            if (!sendAt.isNullOrBlank()) {
+                put("sendAt", sendAt)
+            }
+            put("envelope", JSONObject().apply {
+                put("mailFrom", JSONObject().apply { put("email", from.trim()) })
+                put("rcptTo", JSONArray().apply {
+                    recipients.map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinctBy { it.lowercase() }
+                        .forEach { address -> put(JSONObject().apply { put("email", address) }) }
+                })
+            })
+        }
+
         val submissionParams = JSONObject().apply {
             put("accountId", targetAccountId)
             put("create", JSONObject().apply {
-                put("submit", JSONObject().apply {
-                    put("emailId", resolvedDraftId)
-                    put("identityId", identityId)
-                    put("envelope", JSONObject().apply {
-                        put("mailFrom", JSONObject().apply { put("email", from.trim()) })
-                        put("rcptTo", JSONArray().apply {
-                            recipients.map { it.trim() }
-                                .filter { it.isNotBlank() }
-                                .distinctBy { it.lowercase() }
-                                .forEach { address -> put(JSONObject().apply { put("email", address) }) }
-                        })
-                    })
-                })
+                put("submit", submitObject)
             })
             put("onSuccessUpdateEmail", JSONObject().apply {
                 put("#submit", onSuccessPatch)
@@ -1833,7 +2192,8 @@ class JmapOAuthClient(
         inReplyTo: List<String>,
         references: List<String>,
         identityId: String?,
-        replyTo: List<String>
+        replyTo: List<String>,
+        sendAt: String?
     ): JmapSendResult {
         Log.d(
             "JmapOAuthClient",
@@ -1870,7 +2230,8 @@ class JmapOAuthClient(
             from = from,
             recipients = to + cc + bcc,
             draftsMailboxId = draftResult.draftsMailboxId,
-            sentMailboxId = draftResult.sentMailboxId
+            sentMailboxId = draftResult.sentMailboxId,
+            sendAt = sendAt
         )
 
         val apiUrl = getApiUrl()

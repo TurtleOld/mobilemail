@@ -38,7 +38,8 @@ interface IComposeRepository {
         inReplyTo: List<String> = emptyList(),
         references: List<String> = emptyList(),
         identityId: String? = null,
-        replyTo: List<String> = emptyList()
+        replyTo: List<String> = emptyList(),
+        sendAt: String? = null
     ): Result<SendMessageResult> = when (
         val result = sendMessage(
             from, to, subject, body, attachments, draftId, onBeforeSubmission,

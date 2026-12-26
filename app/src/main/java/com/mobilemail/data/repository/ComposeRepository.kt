@@ -57,7 +57,8 @@ class ComposeRepository(
         inReplyTo: List<String>,
         references: List<String>,
         identityId: String?,
-        replyTo: List<String>
+        replyTo: List<String>,
+        sendAt: String?
     ): Result<SendMessageResult> = runCatchingSuspend {
         val session = jmapClient.getSession()
         val accountId = session.primaryAccounts?.mail
@@ -80,7 +81,8 @@ class ComposeRepository(
             inReplyTo = inReplyTo,
             references = references,
             identityId = identityId,
-            replyTo = replyTo
+            replyTo = replyTo,
+            sendAt = sendAt
         )
         SendMessageResult(
             submissionId = sendResult.submissionId,

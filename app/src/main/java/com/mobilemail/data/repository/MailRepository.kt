@@ -1261,7 +1261,15 @@ class MailRepository(
             "subject", "receivedAt", "bodyStructure",
             "bodyValues", "textBody", "htmlBody",
             "keywords", "size", "hasAttachment",
-            "messageId", "inReplyTo", "references", "attachments"
+            "messageId", "inReplyTo", "references", "attachments",
+            "header:List-Unsubscribe:asText",
+            "header:List-Unsubscribe-Post:asText",
+            "header:Authentication-Results:asText",
+            "header:Received-SPF:asText",
+            "header:DKIM-Signature:asText",
+            "header:Return-Path:asText",
+            "header:Reply-To:asText",
+            "header:List-Id:asText"
         )
         private val syncMutexes = ConcurrentHashMap<String, Mutex>()
 

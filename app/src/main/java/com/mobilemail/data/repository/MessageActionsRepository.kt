@@ -4,6 +4,7 @@ import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.local.dao.MessageDao
+import com.mobilemail.data.model.BatchEmailSetResult
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.domain.repository.IMessageActionsRepository
 
@@ -90,6 +91,108 @@ class MessageActionsRepository(
         )
         moveCachedMessage(messageId, fromMailboxId, toMailboxId)
         success
+    }
+
+    suspend fun updateKeywordsBatchResult(
+        messageIds: List<String>,
+        keywords: Map<String, Boolean>
+    ): Result<BatchEmailSetResult> = runCatchingSuspend {
+        val uniqueIds = messageIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@runCatchingSuspend BatchEmailSetResult()
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+
+        val result = jmapClient.batchUpdateEmailKeywords(uniqueIds, keywords, accountId)
+        result.succeeded.forEach { messageId -> applyKeywordCache(messageId, keywords) }
+        result
+    }
+
+    override suspend fun updateKeywordsBatch(
+        messageIds: List<String>,
+        keywords: Map<String, Boolean>
+    ): Result<Boolean> = updateKeywordsBatchResult(messageIds, keywords).let { res ->
+        when (res) {
+            is Result.Error -> res
+            is Result.Success -> if (res.data.allSucceeded) {
+                Result.Success(true)
+            } else {
+                Result.Error(
+                    IllegalStateException(
+                        "JMAP batch update failed for ${res.data.failed.keys.joinToString()}: " +
+                            res.data.failed.values.firstOrNull()
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun deleteMessagesBatchResult(messageIds: List<String>): Result<BatchEmailSetResult> = runCatchingSuspend {
+        val uniqueIds = messageIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@runCatchingSuspend BatchEmailSetResult()
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+
+        val result = jmapClient.batchDeleteEmails(uniqueIds, accountId)
+        result.succeeded.forEach { messageId -> deleteCachedMessage(messageId) }
+        result
+    }
+
+    override suspend fun deleteMessagesBatch(messageIds: List<String>): Result<Boolean> =
+        deleteMessagesBatchResult(messageIds).let { res ->
+            when (res) {
+                is Result.Error -> res
+                is Result.Success -> if (res.data.allSucceeded) {
+                    Result.Success(true)
+                } else {
+                    Result.Error(
+                        IllegalStateException(
+                            "JMAP batch delete failed for ${res.data.failed.keys.joinToString()}: " +
+                                res.data.failed.values.firstOrNull()
+                        )
+                    )
+                }
+            }
+        }
+
+    suspend fun moveMessagesBatchResult(
+        messageIds: List<String>,
+        fromMailboxId: String,
+        toMailboxId: String
+    ): Result<BatchEmailSetResult> = runCatchingSuspend {
+        val uniqueIds = messageIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@runCatchingSuspend BatchEmailSetResult()
+        val session = jmapClient.getSession()
+        val accountId = session.primaryAccounts?.mail
+            ?: session.accounts.keys.firstOrNull()
+            ?: error("AccountId не найден")
+
+        val result = jmapClient.batchMoveEmails(uniqueIds, fromMailboxId, toMailboxId, accountId)
+        result.succeeded.forEach { messageId -> moveCachedMessage(messageId, fromMailboxId, toMailboxId) }
+        result
+    }
+
+    override suspend fun moveMessagesBatch(
+        messageIds: List<String>,
+        fromMailboxId: String,
+        toMailboxId: String
+    ): Result<Boolean> = moveMessagesBatchResult(messageIds, fromMailboxId, toMailboxId).let { res ->
+        when (res) {
+            is Result.Error -> res
+            is Result.Success -> if (res.data.allSucceeded) {
+                Result.Success(true)
+            } else {
+                Result.Error(
+                    IllegalStateException(
+                        "JMAP batch move failed for ${res.data.failed.keys.joinToString()}: " +
+                            res.data.failed.values.firstOrNull()
+                    )
+                )
+            }
+        }
     }
 
     private suspend fun applyKeywordCache(messageId: String, keywords: Map<String, Boolean>) {

@@ -1,6 +1,7 @@
 package com.mobilemail.ui.newmessage
 
 import android.content.Context
+import android.net.Uri
 import com.mobilemail.R
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailAddress
@@ -17,7 +18,8 @@ data class ComposePrefill(
     val bcc: String = "",
     val attachments: List<Attachment> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val pendingAttachmentUris: List<Uri> = emptyList()
 )
 
 data class ComposePrefillText(
@@ -104,6 +106,19 @@ object ComposePrefillStore {
                 attachments = forwardableAttachments(message)
             )
         }
+        return token
+    }
+
+    fun createExternalDraft(draft: ExternalComposeDraft): String {
+        val token = "external:${System.currentTimeMillis()}"
+        drafts[token] = ComposePrefill(
+            to = draft.to.joinToString(", "),
+            cc = draft.cc.joinToString(", "),
+            bcc = draft.bcc.joinToString(", "),
+            subject = draft.subject,
+            body = draft.body,
+            pendingAttachmentUris = draft.attachmentUris
+        )
         return token
     }
 

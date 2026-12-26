@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import com.mobilemail.data.preferences.NotificationPrivacyMode
 import com.mobilemail.data.preferences.SwipeAction
+import com.mobilemail.data.preferences.ThemeMode
 import com.mobilemail.domain.model.UpdateCheckResult
 import com.mobilemail.domain.model.UpdateDownloadState
 import com.mobilemail.domain.model.UpdateInstallState
@@ -94,12 +95,18 @@ fun SettingsScreen(
     var collapseThreads by remember { mutableStateOf(true) }
     var swipeRightAction by remember { mutableStateOf(SwipeAction.ARCHIVE) }
     var swipeLeftAction  by remember { mutableStateOf(SwipeAction.DELETE) }
+    var themeMode by remember { mutableStateOf(ThemeMode.SYSTEM) }
+    var dynamicColor by remember { mutableStateOf(true) }
+    var undoSendDelaySeconds by remember { mutableStateOf(PreferencesManager.DEFAULT_UNDO_SEND_DELAY_SECONDS) }
 
     LaunchedEffect(server, email) {
         blockRemoteContent = preferencesManager.isBlockRemoteContentEnabled()
         notificationPrivacyMode = preferencesManager.getNotificationPrivacyMode()
         clearCacheOnLogout = preferencesManager.isClearCacheOnLogoutEnabled()
         collapseThreads = preferencesManager.isCollapseThreadsEnabled()
+        themeMode = preferencesManager.getThemeMode()
+        dynamicColor = preferencesManager.isDynamicColorEnabled()
+        undoSendDelaySeconds = preferencesManager.getUndoSendDelaySeconds()
         preferencesManager.swipeRightAction.collect { swipeRightAction = it }
     }
     LaunchedEffect(server, email) {
@@ -142,6 +149,18 @@ fun SettingsScreen(
                         modifier = Modifier.weight(0.9f),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        AppearanceSection(
+                            themeMode = themeMode,
+                            onThemeModeChange = { mode ->
+                                themeMode = mode
+                                scope.launch { preferencesManager.setThemeMode(mode) }
+                            },
+                            dynamicColor = dynamicColor,
+                            onDynamicColorChange = { enabled ->
+                                dynamicColor = enabled
+                                scope.launch { preferencesManager.setDynamicColor(enabled) }
+                            }
+                        )
                         SecuritySection(onPinSetupClick = onPinSetupClick)
                         PrivacySection(
                             blockRemoteContent = blockRemoteContent,
@@ -165,6 +184,13 @@ fun SettingsScreen(
                             onCollapseThreadsChange = { enabled ->
                                 collapseThreads = enabled
                                 scope.launch { preferencesManager.setCollapseThreads(enabled) }
+                            }
+                        )
+                        UndoSendSection(
+                            delaySeconds = undoSendDelaySeconds,
+                            onDelayChange = { seconds ->
+                                undoSendDelaySeconds = seconds
+                                scope.launch { preferencesManager.setUndoSendDelaySeconds(seconds) }
                             }
                         )
                         PushAndSyncSection(
@@ -206,9 +232,32 @@ fun SettingsScreen(
                                 }
                             }
                         )
+                        VacationResponderSection(
+                            server = server,
+                            email = email,
+                            preferencesManager = preferencesManager,
+                            onShowMessage = { snackbarHostState.showSnackbar(it) }
+                        )
+                        QuotaSection(
+                            server = server,
+                            email = email,
+                            preferencesManager = preferencesManager
+                        )
                     }
                 }
             } else {
+                AppearanceSection(
+                    themeMode = themeMode,
+                    onThemeModeChange = { mode ->
+                        themeMode = mode
+                        scope.launch { preferencesManager.setThemeMode(mode) }
+                    },
+                    dynamicColor = dynamicColor,
+                    onDynamicColorChange = { enabled ->
+                        dynamicColor = enabled
+                        scope.launch { preferencesManager.setDynamicColor(enabled) }
+                    }
+                )
                 SecuritySection(onPinSetupClick = onPinSetupClick)
                 PrivacySection(
                     blockRemoteContent = blockRemoteContent,
@@ -232,6 +281,13 @@ fun SettingsScreen(
                     onCollapseThreadsChange = { enabled ->
                         collapseThreads = enabled
                         scope.launch { preferencesManager.setCollapseThreads(enabled) }
+                    }
+                )
+                UndoSendSection(
+                    delaySeconds = undoSendDelaySeconds,
+                    onDelayChange = { seconds ->
+                        undoSendDelaySeconds = seconds
+                        scope.launch { preferencesManager.setUndoSendDelaySeconds(seconds) }
                     }
                 )
                 PushAndSyncSection(
@@ -267,6 +323,17 @@ fun SettingsScreen(
                             snackbarHostState.showSnackbar(signatureSavedMessage)
                         }
                     }
+                )
+                VacationResponderSection(
+                    server = server,
+                    email = email,
+                    preferencesManager = preferencesManager,
+                    onShowMessage = { snackbarHostState.showSnackbar(it) }
+                )
+                QuotaSection(
+                    server = server,
+                    email = email,
+                    preferencesManager = preferencesManager
                 )
             }
             UpdateSection(updateCheckCoordinator, updateDownloadCoordinator, updateInstallCoordinator)

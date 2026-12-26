@@ -21,7 +21,8 @@ data class JmapEmail(
     val messageId: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
     val references: List<String> = emptyList(),
-    val attachments: List<JmapBodyPart>? = null
+    val attachments: List<JmapBodyPart>? = null,
+    val headers: Map<String, String> = emptyMap()
 )
 
 data class JmapBodyPart(

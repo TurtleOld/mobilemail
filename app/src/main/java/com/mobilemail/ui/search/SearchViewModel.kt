@@ -57,6 +57,9 @@ enum class SearchSmartFilter(
 data class SearchUiState(
     val query: String = "",
     val senderQuery: String = "",
+    val toQuery: String = "",
+    val ccQuery: String = "",
+    val subjectQuery: String = "",
     val selectedFolder: Folder? = null,
     val folders: List<Folder> = emptyList(),
     val unreadOnly: Boolean = false,
@@ -64,6 +67,8 @@ data class SearchUiState(
     val starredOnly: Boolean = false,
     val importantOnly: Boolean = false,
     val dateRange: DateRange = DateRange.ANY,
+    val dateAfterMillis: Long? = null,
+    val dateBeforeMillis: Long? = null,
     val showAdvancedFilters: Boolean = false,
     val hasSearched: Boolean = false,
     val isLoading: Boolean = false,
@@ -73,7 +78,9 @@ data class SearchUiState(
 ) : FeatureScreenUiState {
     val hasActiveFilters: Boolean
         get() = selectedFolder != null || unreadOnly || hasAttachments || starredOnly || importantOnly ||
-            dateRange != DateRange.ANY || senderQuery.isNotBlank()
+            dateRange != DateRange.ANY || senderQuery.isNotBlank() || toQuery.isNotBlank() ||
+            ccQuery.isNotBlank() || subjectQuery.isNotBlank() ||
+            dateAfterMillis != null || dateBeforeMillis != null
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -177,6 +184,35 @@ class SearchViewModel(
 
     fun updateSenderQuery(query: String) {
         _uiState.value = _uiState.value.copy(senderQuery = query)
+        scheduleFilterDebounce()
+    }
+
+    fun updateToQuery(query: String) {
+        _uiState.value = _uiState.value.copy(toQuery = query)
+        scheduleFilterDebounce()
+    }
+
+    fun updateCcQuery(query: String) {
+        _uiState.value = _uiState.value.copy(ccQuery = query)
+        scheduleFilterDebounce()
+    }
+
+    fun updateSubjectQuery(query: String) {
+        _uiState.value = _uiState.value.copy(subjectQuery = query)
+        scheduleFilterDebounce()
+    }
+
+    fun setDateAfterMillis(millis: Long?) {
+        _uiState.value = _uiState.value.copy(dateAfterMillis = millis)
+        refreshIfNeeded()
+    }
+
+    fun setDateBeforeMillis(millis: Long?) {
+        _uiState.value = _uiState.value.copy(dateBeforeMillis = millis)
+        refreshIfNeeded()
+    }
+
+    private fun scheduleFilterDebounce() {
         senderQueryDebounceJob?.cancel()
         senderQueryDebounceJob = viewModelScope.launch {
             delay(SEARCH_SENDER_DEBOUNCE_MILLIS)
@@ -222,12 +258,17 @@ class SearchViewModel(
     fun clearFilters() {
         _uiState.value = _uiState.value.copy(
             senderQuery = "",
+            toQuery = "",
+            ccQuery = "",
+            subjectQuery = "",
             selectedFolder = null,
             unreadOnly = false,
             hasAttachments = false,
             starredOnly = false,
             importantOnly = false,
-            dateRange = DateRange.ANY
+            dateRange = DateRange.ANY,
+            dateAfterMillis = null,
+            dateBeforeMillis = null
         )
         refreshIfNeeded()
     }
@@ -260,12 +301,17 @@ class SearchViewModel(
         activeSearchQuery.value = SearchQuery(
             query = currentQuery,
             senderQuery = _uiState.value.senderQuery,
+            toQuery = _uiState.value.toQuery,
+            ccQuery = _uiState.value.ccQuery,
+            subjectQuery = _uiState.value.subjectQuery,
             folderId = _uiState.value.selectedFolder?.id,
             unreadOnly = _uiState.value.unreadOnly,
             hasAttachments = _uiState.value.hasAttachments,
             starredOnly = _uiState.value.starredOnly,
             importantOnly = _uiState.value.importantOnly,
-            dateRange = _uiState.value.dateRange
+            dateRange = _uiState.value.dateRange,
+            dateAfterMillis = _uiState.value.dateAfterMillis,
+            dateBeforeMillis = _uiState.value.dateBeforeMillis
         )
         _uiState.value = _uiState.value.copy(hasSearched = true, error = null, serverError = null)
     }

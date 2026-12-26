@@ -46,7 +46,11 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         private val NTFY_TOPIC_KEY = stringPreferencesKey("ntfy_topic")
         private val UNIFIED_PUSH_ENDPOINT_KEY = stringPreferencesKey("unified_push_endpoint")
         private val JMAP_PUSH_SUBSCRIPTION_ID_KEY = stringPreferencesKey("jmap_push_subscription_id")
+        private val UNDO_SEND_DELAY_SECONDS_KEY = longPreferencesKey("undo_send_delay_seconds")
+        private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
+        private val DYNAMIC_COLOR_KEY = booleanPreferencesKey("dynamic_color")
         const val DEFAULT_SYNC_INTERVAL_MINUTES = 15L
+        const val DEFAULT_UNDO_SEND_DELAY_SECONDS = 5L
         const val OAUTH_METADATA_TTL_MILLIS = 24 * 60 * 60 * 1000L
     }
 
@@ -400,6 +404,39 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[SWIPE_LEFT_ACTION_KEY] = action.name }
     }
 
+    val undoSendDelaySeconds: Flow<Long> = dataStore.data.map { preferences ->
+        (preferences[UNDO_SEND_DELAY_SECONDS_KEY] ?: DEFAULT_UNDO_SEND_DELAY_SECONDS)
+            .coerceIn(0L, 30L)
+    }
+
+    suspend fun getUndoSendDelaySeconds(): Long = undoSendDelaySeconds.first()
+
+    suspend fun setUndoSendDelaySeconds(seconds: Long) {
+        dataStore.edit { it[UNDO_SEND_DELAY_SECONDS_KEY] = seconds.coerceIn(0L, 30L) }
+    }
+
+    val themeMode: Flow<ThemeMode> = dataStore.data.map { preferences ->
+        preferences[THEME_MODE_KEY]
+            ?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
+            ?: ThemeMode.SYSTEM
+    }
+
+    suspend fun getThemeMode(): ThemeMode = themeMode.first()
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[THEME_MODE_KEY] = mode.name }
+    }
+
+    val dynamicColor: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[DYNAMIC_COLOR_KEY] ?: true
+    }
+
+    suspend fun isDynamicColorEnabled(): Boolean = dynamicColor.first()
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        dataStore.edit { it[DYNAMIC_COLOR_KEY] = enabled }
+    }
+
     fun signature(server: String, email: String): Flow<String?> = dataStore.data.map { preferences ->
         preferences[signatureKey(server, email)]
     }
@@ -639,4 +676,10 @@ enum class PushTransportMode {
     POLLING_ONLY,
     UNIFIED_PUSH,
     NTFY_DIRECT
+}
+
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK
 }

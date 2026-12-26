@@ -66,6 +66,8 @@ data class ComposeUiState(
     val identities: List<Identity> = emptyList(),
     val selectedIdentity: Identity? = null,
     val identitiesLoaded: Boolean = false,
+    val isUndoSendPending: Boolean = false,
+    val undoSendRemainingSeconds: Int = 0,
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
@@ -82,7 +84,8 @@ class ComposeViewModel(
     private val draftKey: String = DEFAULT_COMPOSE_DRAFT_KEY,
     private val onOpenOutbox: () -> Unit = {},
     private val initialDraftId: String? = null,
-    private val sendStatusScope: CoroutineScope = ComposeBackgroundScope.scope
+    private val sendStatusScope: CoroutineScope = ComposeBackgroundScope.scope,
+    private val undoSendDelaySecondsOverride: Long? = null
 ) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(ComposeUiState())
@@ -91,6 +94,7 @@ class ComposeViewModel(
     private var repository: IComposeRepository? = null
     private var pendingPostSendWarning: String? = null
     private var pendingClearedDraftPaths: List<String> = emptyList()
+    private var pendingSendJob: kotlinx.coroutines.Job? = null
 
     private val attachmentStore by lazy {
         attachmentStoreOverride ?: OfflineAttachmentStorage.forContext(getApplication())
@@ -453,9 +457,10 @@ class ComposeViewModel(
         onSuccess: () -> Unit,
         onPostSendWarning: (String) -> Unit = {},
         cc: List<String> = emptyList(),
-        bcc: List<String> = emptyList()
+        bcc: List<String> = emptyList(),
+        sendAt: String? = null
     ) {
-        if (!canEditDraft) return
+        if (!canEditDraft || _uiState.value.isUndoSendPending) return
         val recipients = to.map { it.trim() }.filter { it.isNotBlank() }
         val ccRecipients = cc.map { it.trim() }.filter { it.isNotBlank() }
         val bccRecipients = bcc.map { it.trim() }.filter { it.isNotBlank() }
@@ -466,16 +471,20 @@ class ComposeViewModel(
             "Отправка письма: toCount=${recipients.size}, ccCount=${ccRecipients.size}, " +
                 "bccCount=${bccRecipients.size}, subject=${trimmedSubject.length}ch, " +
                 "body=${trimmedBody.length}ch, attachments=${_uiState.value.attachments.size}, " +
-                "draftId=${draftSync.draftId}"
+                "draftId=${draftSync.draftId}, scheduled=${!sendAt.isNullOrBlank()}"
         )
 
         if (!validateSendInputs(recipients, ccRecipients, bccRecipients, trimmedSubject, trimmedBody)) return
 
         _uiState.value = _uiState.value.copy(isSending = true)
-        viewModelScope.launch {
+        pendingSendJob?.cancel()
+        pendingSendJob = viewModelScope.launch {
+            if (!awaitUndoSendWindowIfNeeded(sendAt)) return@launch
             if (repository == null) {
                 _uiState.value = _uiState.value.copy(
                     isSending = false,
+                    isUndoSendPending = false,
+                    undoSendRemainingSeconds = 0,
                     notification = NotificationState.Snackbar(
                         message = "Клиент ещё не готов, попробуйте снова",
                         duration = SnackbarDuration.Short
@@ -505,11 +514,61 @@ class ComposeViewModel(
                     references = currentDraft.references,
                     from = currentFrom(),
                     identityId = currentIdentityId(),
-                    replyTo = currentReplyTo()
+                    replyTo = currentReplyTo(),
+                    sendAt = sendAt
                 )
                 dispatchSend(snapshot, onSuccess, onPostSendWarning)
             }
         }
+    }
+
+    fun cancelPendingSend() {
+        val job = pendingSendJob ?: return
+        job.cancel()
+        pendingSendJob = null
+        _uiState.value = _uiState.value.copy(
+            isSending = false,
+            isUndoSendPending = false,
+            undoSendRemainingSeconds = 0,
+            notification = NotificationState.Snackbar(
+                message = "Отправка отменена",
+                duration = SnackbarDuration.Short
+            )
+        )
+    }
+
+    private suspend fun awaitUndoSendWindowIfNeeded(sendAt: String?): Boolean {
+        val undoDelaySeconds = if (sendAt.isNullOrBlank()) resolveUndoSendDelaySeconds() else 0L
+        if (undoDelaySeconds <= 0L) return true
+        for (remaining in undoDelaySeconds downTo 1L) {
+            _uiState.value = _uiState.value.copy(
+                isSending = false,
+                isUndoSendPending = true,
+                undoSendRemainingSeconds = remaining.toInt(),
+                notification = NotificationState.Snackbar(
+                    message = "Отправка через $remaining с…",
+                    actionLabel = "Отменить",
+                    onAction = { cancelPendingSend() },
+                    duration = SnackbarDuration.Short
+                )
+            )
+            kotlinx.coroutines.delay(1_000L)
+        }
+        _uiState.value = _uiState.value.copy(
+            isSending = true,
+            isUndoSendPending = false,
+            undoSendRemainingSeconds = 0
+        )
+        return true
+    }
+
+    private suspend fun resolveUndoSendDelaySeconds(): Long {
+        undoSendDelaySecondsOverride?.let { return it.coerceIn(0L, 30L) }
+        if (repositoryOverride != null) return 0L
+        return runCatching {
+            com.mobilemail.data.preferences.PreferencesManager(getApplication<Application>())
+                .getUndoSendDelaySeconds()
+        }.getOrDefault(0L)
     }
 
     private fun validateSendInputs(
@@ -792,6 +851,9 @@ class ComposeViewModel(
     }
 
     private fun readAttachmentFromUri(resolver: ContentResolver, uri: Uri): AttachmentContent {
+        require(ExternalComposeIntentParser.isSafeAttachmentUri(uri, getApplication<Application>().packageName)) {
+            "Небезопасный URI вложения"
+        }
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -1016,7 +1078,8 @@ class ComposeViewModel(
             inReplyTo = snapshot.inReplyTo,
             references = snapshot.references,
             identityId = snapshot.identityId,
-            replyTo = snapshot.replyTo
+            replyTo = snapshot.replyTo,
+            sendAt = snapshot.sendAt
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->

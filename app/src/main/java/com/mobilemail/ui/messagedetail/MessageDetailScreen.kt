@@ -24,6 +24,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.semantics.Role
@@ -70,6 +73,14 @@ fun MessageDetailScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showReplyMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showHeadersDialog by remember { mutableStateOf(false) }
+    var showUnsubscribeDialog by remember { mutableStateOf(false) }
+    var isUnsubscribing by remember { mutableStateOf(false) }
+    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+    val context = LocalContext.current
+    val unsubscribeSuccessText = stringResource(R.string.detail_unsubscribe_success)
+    val unsubscribeErrorText = stringResource(R.string.detail_unsubscribe_error)
     val sourceFolder = uiState.folders.firstOrNull { it.id == uiState.sourceFolderId }
     val isInTrashOrSpam = MessageFolderPolicy.deleteDestinationForView(
         sourceFolderId = uiState.sourceFolderId,
@@ -141,6 +152,78 @@ fun MessageDetailScreen(
                 }
             }
         )
+    }
+
+    if (showHeadersDialog) {
+        val currentMessage = uiState.message
+        if (currentMessage != null) {
+            MessageHeadersDialog(
+                message = currentMessage,
+                onDismiss = { showHeadersDialog = false }
+            )
+        }
+    }
+
+    if (showUnsubscribeDialog) {
+        val currentMessage = uiState.message
+        val unsubscribeInfo = currentMessage?.let { MessageHeadersParser.parseListUnsubscribe(it.headers) }
+        if (unsubscribeInfo != null && unsubscribeInfo.hasAction) {
+            AlertDialog(
+                onDismissRequest = { if (!isUnsubscribing) showUnsubscribeDialog = false },
+                title = { Text(stringResource(R.string.detail_unsubscribe_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            if (unsubscribeInfo.isOneClickPost) {
+                                R.string.detail_unsubscribe_one_click_message
+                            } else {
+                                R.string.detail_unsubscribe_message
+                            }
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !isUnsubscribing,
+                        onClick = {
+                            when {
+                                unsubscribeInfo.isOneClickPost && unsubscribeInfo.httpsUrl != null -> {
+                                    isUnsubscribing = true
+                                    coroutineScope.launch {
+                                        val result = MessageHeadersParser.performOneClickUnsubscribe(
+                                            unsubscribeInfo.httpsUrl
+                                        )
+                                        isUnsubscribing = false
+                                        showUnsubscribeDialog = false
+                                        snackbarHostState.showSnackbar(
+                                            if (result.isSuccess) unsubscribeSuccessText else unsubscribeErrorText
+                                        )
+                                    }
+                                }
+                                unsubscribeInfo.httpsUrl != null -> {
+                                    showUnsubscribeDialog = false
+                                    openExternalUriSafely(context, unsubscribeInfo.httpsUrl.toUri())
+                                }
+                                unsubscribeInfo.mailtoUri != null -> {
+                                    showUnsubscribeDialog = false
+                                    openExternalUriSafely(context, unsubscribeInfo.mailtoUri.toUri())
+                                }
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.detail_unsubscribe))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !isUnsubscribing,
+                        onClick = { showUnsubscribeDialog = false }
+                    ) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                }
+            )
+        }
     }
 
         uiState.attachmentPreview?.let { preview ->
@@ -332,6 +415,42 @@ fun MessageDetailScreen(
                             }
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_delete))
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.detail_more_actions)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showMoreMenu,
+                                onDismissRequest = { showMoreMenu = false }
+                            ) {
+                                val unsubscribeInfo = MessageHeadersParser.parseListUnsubscribe(message.headers)
+                                if (unsubscribeInfo?.hasAction == true) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.detail_unsubscribe)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showUnsubscribeDialog = true
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Unsubscribe, contentDescription = null)
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.detail_view_headers)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showHeadersDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Info, contentDescription = null)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -689,4 +808,127 @@ fun ClickableTextWithLinks(
     }
 
     Text(text = annotatedString, style = style, modifier = modifier)
+}
+
+@Composable
+private fun MessageHeadersDialog(
+    message: MessageDetail,
+    onDismiss: () -> Unit
+) {
+    val authResults = remember(message.headers) { MessageHeadersParser.parseAuthResults(message.headers) }
+    val allHeaders = remember(message) {
+        buildList {
+            if (message.messageId.isNotEmpty()) {
+                add("Message-ID" to message.messageId.joinToString(" "))
+            }
+            if (message.inReplyTo.isNotEmpty()) {
+                add("In-Reply-To" to message.inReplyTo.joinToString(" "))
+            }
+            if (message.references.isNotEmpty()) {
+                add("References" to message.references.joinToString(" "))
+            }
+            message.headers.forEach { (name, value) -> add(name to value) }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.detail_headers_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_auth_results_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AuthStatusChip(
+                        label = stringResource(
+                            R.string.detail_auth_spf,
+                            authResults.spf ?: stringResource(R.string.detail_auth_unknown)
+                        ),
+                        isPass = authResults.spf == "pass"
+                    )
+                    AuthStatusChip(
+                        label = stringResource(
+                            R.string.detail_auth_dkim,
+                            authResults.dkim ?: stringResource(R.string.detail_auth_unknown)
+                        ),
+                        isPass = authResults.dkim == "pass" || authResults.dkim == "present"
+                    )
+                    AuthStatusChip(
+                        label = stringResource(
+                            R.string.detail_auth_dmarc,
+                            authResults.dmarc ?: stringResource(R.string.detail_auth_unknown)
+                        ),
+                        isPass = authResults.dmarc == "pass"
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                if (allHeaders.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.detail_headers_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    allHeaders.forEach { (name, value) ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = value,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_ok))
+            }
+        }
+    )
+}
+
+@Composable
+private fun AuthStatusChip(
+    label: String,
+    isPass: Boolean
+) {
+    Surface(
+        color = if (isPass) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        shape = MaterialTheme.shapes.small
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isPass) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
 }
