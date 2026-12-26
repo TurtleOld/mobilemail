@@ -15,7 +15,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.mobilemail.R
 
 @Composable
 fun AuthExpiredBanner(
@@ -42,14 +44,14 @@ fun AuthExpiredBanner(
                 modifier = Modifier.size(16.dp)
             )
             Text(
-                text = "Сессия истекла",
+                text = stringResource(R.string.auth_expired_banner),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onTertiaryContainer
             )
         }
         TextButton(onClick = onRelogin) {
             Text(
-                text = "Войти снова",
+                text = stringResource(R.string.auth_expired_relogin),
                 color = MaterialTheme.colorScheme.tertiary
             )
         }

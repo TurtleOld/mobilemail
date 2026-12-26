@@ -1,20 +1,30 @@
-.PHONY: docs-build docs-serve docs-clean release-tag
+.PHONY: check lint detekt test assemble-debug assemble-release release-tag
 
-docs-build:
-	@echo "Генерация документации через Dokka..."
-	./gradlew dokkaHtml
+ANDROID_HOME ?= $(HOME)/Android/Sdk
+OAUTH_CLIENT_ID ?= test
+GRADLE_FLAGS ?= --no-daemon --build-cache
 
-docs-serve: docs-build
-	@echo "Документация сгенерирована в docs/api/"
-	@echo "Откройте docs/api/index.html в браузере"
+check:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:lintDebug :app:detekt :app:testDebugUnitTest :app:assembleDebug
 
-docs-clean:
-	@echo "Очистка сгенерированной документации..."
-	rm -rf docs/api
+lint:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:lintDebug
+
+detekt:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:detekt
+
+test:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:testDebugUnitTest
+
+assemble-debug:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:assembleDebug
+
+assemble-release:
+	ANDROID_HOME=$(ANDROID_HOME) OAUTH_CLIENT_ID=$(OAUTH_CLIENT_ID) ./gradlew $(GRADLE_FLAGS) :app:assembleRelease
 
 release-tag:
 	@if [ -z "$(VERSION)" ]; then \
-		echo "Usage: make release-tag VERSION=1.2.3"; \
+		echo "Usage: make release-tag VERSION=1.6.2"; \
 		exit 1; \
 	fi
 	git tag "v$(VERSION)"

@@ -36,9 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobilemail.R
 import com.mobilemail.data.local.entity.PendingOperationEntity
 import com.mobilemail.data.sync.OfflineQueueManager
 import com.mobilemail.ui.common.FeatureScreenEffects
@@ -68,10 +70,10 @@ fun OutboxScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Очередь синхронизации") },
+                title = { Text(stringResource(R.string.outbox_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
                 actions = {
@@ -81,11 +83,11 @@ fun OutboxScreen(
                         } else {
                             if (uiState.stats.failedCount + uiState.stats.permanentFailedCount > 0) {
                                 IconButton(onClick = viewModel::retryFailed) {
-                                    Icon(Icons.Default.Warning, contentDescription = "Повторить неуспешные")
+                                    Icon(Icons.Default.Warning, contentDescription = stringResource(R.string.outbox_retry_failed))
                                 }
                             }
                             IconButton(onClick = viewModel::retryNow) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Повторить")
+                                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.outbox_retry))
                             }
                         }
                     }
@@ -110,9 +112,9 @@ fun OutboxScreen(
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("Очередь пуста", style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.outbox_empty_title), style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.padding(4.dp))
-                        Text("Отложенные отправки и действия появятся здесь")
+                        Text(stringResource(R.string.outbox_empty_message))
                     }
                 }
                 else -> {
@@ -126,17 +128,35 @@ fun OutboxScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            QueueStatChip(label = "В очереди", count = uiState.stats.pendingCount)
-                            QueueStatChip(label = "Сбои", count = uiState.stats.failedCount)
-                            QueueStatChip(label = "Требуют внимания", count = uiState.stats.permanentFailedCount)
+                            QueueStatChip(
+                                label = stringResource(R.string.outbox_stat_pending),
+                                count = uiState.stats.pendingCount
+                            )
+                            QueueStatChip(
+                                label = stringResource(R.string.outbox_stat_failed),
+                                count = uiState.stats.failedCount
+                            )
+                            QueueStatChip(
+                                label = stringResource(R.string.outbox_stat_attention),
+                                count = uiState.stats.permanentFailedCount
+                            )
                             if (uiState.stats.unknownOutcomeCount > 0) {
-                                QueueStatChip(label = "Результат неизвестен", count = uiState.stats.unknownOutcomeCount)
+                                QueueStatChip(
+                                    label = stringResource(R.string.outbox_stat_unknown),
+                                    count = uiState.stats.unknownOutcomeCount
+                                )
                             }
                         }
                         if (uiState.stats.failedCount + uiState.stats.permanentFailedCount > 0) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AssistChip(onClick = viewModel::retryFailed, label = { Text("Повторить неуспешные") })
-                                AssistChip(onClick = viewModel::clearFailed, label = { Text("Очистить неуспешные") })
+                                AssistChip(
+                                    onClick = viewModel::retryFailed,
+                                    label = { Text(stringResource(R.string.outbox_retry_failed)) }
+                                )
+                                AssistChip(
+                                    onClick = viewModel::clearFailed,
+                                    label = { Text(stringResource(R.string.outbox_clear_failed)) }
+                                )
                             }
                         }
                         LazyColumn(
@@ -174,7 +194,7 @@ private fun QueueUnavailableState(message: String) {
         )
         Spacer(modifier = Modifier.padding(8.dp))
         Text(
-            text = "Очередь недоступна",
+            text = stringResource(R.string.outbox_unavailable_title),
             style = MaterialTheme.typography.titleMedium
         )
         Spacer(modifier = Modifier.padding(4.dp))
@@ -204,30 +224,29 @@ private fun PendingOperationCard(
                 Row {
                     if (operation.status == "failed" || operation.status == "permanent_failed") {
                         IconButton(onClick = onRetry) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Повторить операцию")
+                            Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.outbox_retry_operation))
                         }
                     }
                     IconButton(onClick = onRemove) {
-                        Icon(Icons.Default.Delete, contentDescription = "Удалить из очереди")
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.outbox_remove_operation))
                     }
                 }
             }
-            Text("Статус: ${operationStatusLabel(operation.status)}")
+            Text(stringResource(R.string.outbox_status, operationStatusLabel(operation.status)))
             if (operation.type == OfflineQueueManager.TYPE_SEND) {
                 sendSubject(operation.payload)?.let { subject ->
-                    Text("Тема: $subject")
+                    Text(stringResource(R.string.outbox_subject, subject))
                 }
             }
-            Text("Попыток: ${operation.attemptCount}")
-            Text("Создано: ${formatter.format(Date(operation.createdAt))}")
+            Text(stringResource(R.string.outbox_attempts, operation.attemptCount))
+            Text(stringResource(R.string.outbox_created, formatter.format(Date(operation.createdAt))))
             if (operation.status == OfflineQueueManager.STATUS_UNKNOWN_OUTCOME) {
                 HorizontalDivider()
                 Text(
-                    "Сервер мог принять письмо, подтверждение не получено. Автоматического повтора " +
-                        "не будет: проверьте «Отправленные», затем отправьте повторно или удалите задание.",
+                    stringResource(R.string.outbox_unknown_outcome_hint),
                     style = MaterialTheme.typography.bodySmall
                 )
-                AssistChip(onClick = onRetry, label = { Text("Отправить повторно") })
+                AssistChip(onClick = onRetry, label = { Text(stringResource(R.string.outbox_resend)) })
             }
             if (!operation.lastError.isNullOrBlank()) {
                 HorizontalDivider()
@@ -242,7 +261,7 @@ private fun QueueStatChip(label: String, count: Int) {
     AssistChip(
         onClick = {},
         enabled = false,
-        label = { Text("$label: $count") }
+        label = { Text(stringResource(R.string.outbox_stat_chip, label, count)) }
     )
 }
 
@@ -250,22 +269,23 @@ private fun sendSubject(payload: String): String? = runCatching {
     JSONObject(payload).optString("subject").takeIf { it.isNotBlank() }
 }.getOrNull()
 
+@Composable
 private fun operationTypeLabel(type: String): String = when (type) {
-    "send" -> "Отправка письма"
-    "move" -> "Перемещение письма"
-    "delete" -> "Удаление письма"
-    "mark_read" -> "Изменение прочитанности"
-    "toggle_star" -> "Изменение избранного"
+    "send" -> stringResource(R.string.operation_type_send)
+    "move" -> stringResource(R.string.operation_type_move)
+    "delete" -> stringResource(R.string.operation_type_delete)
+    "mark_read" -> stringResource(R.string.operation_type_mark_read)
+    "toggle_star" -> stringResource(R.string.operation_type_toggle_star)
     else -> type
 }
 
+@Composable
 private fun operationStatusLabel(status: String): String = when (status) {
-    "pending" -> "Ожидает"
-    "running" -> "Выполняется"
-    "in_flight" -> "Выполняется"
-    "submitting" -> "Отправляется"
-    "failed" -> "Повтор будет выполнен"
-    "unknown_outcome" -> "Результат неизвестен"
-    "permanent_failed" -> "Требует внимания"
+    "pending" -> stringResource(R.string.operation_status_pending)
+    "running", "in_flight" -> stringResource(R.string.operation_status_running)
+    "submitting" -> stringResource(R.string.operation_status_submitting)
+    "failed" -> stringResource(R.string.operation_status_failed)
+    "unknown_outcome" -> stringResource(R.string.operation_status_unknown_outcome)
+    "permanent_failed" -> stringResource(R.string.operation_status_permanent_failed)
     else -> status
 }

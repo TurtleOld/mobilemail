@@ -41,6 +41,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.mobilemail.R
 import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,6 +74,16 @@ fun PinLockScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isExpandedLayout = isExpandedWindowWidth()
+    val enteredDigitsDescription = stringResource(
+        R.string.pin_lock_entered_digits,
+        uiState.pin.length,
+        PinManager.PIN_LENGTH
+    )
+    val biometricTitle = stringResource(R.string.pin_lock_biometric_title)
+    val biometricSubtitle = stringResource(R.string.pin_lock_biometric_subtitle)
+    val biometricNegative = stringResource(R.string.pin_lock_biometric_negative)
+    val biometricDescription = stringResource(R.string.pin_lock_biometric)
+    val deleteDigitDescription = stringResource(R.string.pin_lock_delete_digit)
 
     // Prevent dismissing the lock screen with the system Back button to avoid exposing mail content.
     BackHandler(enabled = true) { }
@@ -120,10 +132,10 @@ fun PinLockScreen(
             )
 
             val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Вход в MobileMail")
-                .setSubtitle("Используйте биометрию для входа")
+                .setTitle(biometricTitle)
+                .setSubtitle(biometricSubtitle)
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-                .setNegativeButtonText("Использовать PIN")
+                .setNegativeButtonText(biometricNegative)
                 .build()
 
             biometricPrompt.authenticate(promptInfo)
@@ -175,7 +187,7 @@ fun PinLockScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Text(
-                            text = "Введите PIN-код",
+                            text = stringResource(R.string.pin_lock_enter_pin),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -185,7 +197,7 @@ fun PinLockScreen(
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                             modifier = Modifier.semantics {
-                                contentDescription = "Введено цифр PIN: ${uiState.pin.length} из ${PinManager.PIN_LENGTH}"
+                                contentDescription = enteredDigitsDescription
                             }
                         ) {
                             repeat(PinManager.PIN_LENGTH) { index ->
@@ -207,7 +219,7 @@ fun PinLockScreen(
                         if (uiState.isMaxAttemptsExceeded && uiState.hasWipeFailed && !uiState.isWiping) {
                             Spacer(modifier = Modifier.height(16.dp))
                             Button(onClick = { onLogout(true) }) {
-                                Text("Повторить очистку")
+                                Text(stringResource(R.string.pin_lock_retry_wipe))
                             }
                         }
 
@@ -235,7 +247,7 @@ fun PinLockScreen(
                                             "bio" -> {
                                                 KeypadButton(
                                                     onClick = { viewModel.requestBiometric() },
-                                                    contentDescription = "Биометрия"
+                                                    contentDescription = biometricDescription
                                                 ) {
                                                     Icon(
                                                         Icons.Default.Fingerprint,
@@ -247,7 +259,7 @@ fun PinLockScreen(
                                             "del" -> {
                                                 KeypadButton(
                                                     onClick = { viewModel.onPinDigitDeleted() },
-                                                    contentDescription = "Удалить последнюю цифру"
+                                                    contentDescription = deleteDigitDescription
                                                 ) {
                                                     Icon(
                                                         Icons.AutoMirrored.Filled.Backspace,
@@ -262,7 +274,7 @@ fun PinLockScreen(
                                             else -> {
                                                 KeypadButton(
                                                     onClick = { viewModel.onPinDigitEntered(key) },
-                                                    contentDescription = "Цифра $key"
+                                                    contentDescription = stringResource(R.string.pin_lock_digit, key)
                                                 ) {
                                                     Text(
                                                         text = key,
@@ -285,22 +297,18 @@ fun PinLockScreen(
     if (uiState.showResetConfirmation) {
         AlertDialog(
             onDismissRequest = viewModel::dismissResetConfirmation,
-            title = { Text("Сбросить PIN и выйти?") },
+            title = { Text(stringResource(R.string.pin_lock_reset_title)) },
             text = {
-                Text(
-                    "Текущая настройка PIN-кода будет удалена, все сессии будут завершены, " +
-                        "а при стандартной настройке будет очищен локальный кэш почты. " +
-                        "После этого потребуется войти снова."
-                )
+                Text(stringResource(R.string.pin_lock_reset_message))
             },
             confirmButton = {
                 Button(onClick = viewModel::confirmResetAndLogout) {
-                    Text("Сбросить и выйти")
+                    Text(stringResource(R.string.pin_lock_reset_confirm))
                 }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::dismissResetConfirmation) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -325,14 +333,12 @@ private fun PinRecoveryContent(
             tint = MaterialTheme.colorScheme.error
         )
         Text(
-            text = "Не удалось прочитать настройки PIN",
+            text = stringResource(R.string.pin_lock_recovery_title),
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
         Text(
-            text = "Доступ к почте остаётся закрытым, чтобы защитить ваши данные. " +
-                "Сообщения и настройки не были удалены автоматически. " +
-                "Повторите попытку чтения или явно сбросьте PIN и выйдите из аккаунта.",
+            text = stringResource(R.string.pin_lock_recovery_message),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -350,13 +356,13 @@ private fun PinRecoveryContent(
             onClick = onRetry,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Повторить")
+            Text(stringResource(R.string.common_retry))
         }
         TextButton(
             onClick = onResetClick,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Сбросить PIN и выйти")
+            Text(stringResource(R.string.pin_lock_reset_button))
         }
     }
 }

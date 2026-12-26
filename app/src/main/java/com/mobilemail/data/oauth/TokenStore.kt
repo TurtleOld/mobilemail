@@ -3,6 +3,7 @@ package com.mobilemail.data.oauth
 import android.content.Context
 import android.util.Log
 import com.mobilemail.data.security.KeystoreSecureStore
+import com.mobilemail.data.security.SecureKeyValueStore
 import com.mobilemail.util.LogRedactor
 import com.mobilemail.util.normalizeServerUrl
 
@@ -34,11 +35,13 @@ data class StoredToken(
     }
 }
 
-class TokenStore(private val context: Context) {
-    private val secureStore = KeystoreSecureStore(
-        context = context,
-        prefsName = "oauth_tokens_v2",
-        keyAlias = "mobilemail_oauth_tokens_key"
+class TokenStore(private val secureStore: SecureKeyValueStore) {
+    constructor(context: Context) : this(
+        KeystoreSecureStore(
+            context = context,
+            prefsName = "oauth_tokens_v2",
+            keyAlias = "mobilemail_oauth_tokens_key"
+        )
     )
     
     fun saveTokens(server: String, email: String, tokenResponse: TokenResponse) = synchronized(lock) {

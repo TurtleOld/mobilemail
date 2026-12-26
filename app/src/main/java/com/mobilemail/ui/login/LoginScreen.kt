@@ -36,6 +36,7 @@ fun LoginScreen(
     var hasOpenedAuthPage by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val verificationUri = uiState.oauthVerificationUriComplete ?: uiState.oauthVerificationUri
+    val serverDescription = stringResource(R.string.login_server_description)
 
     DisposableEffect(context) {
         onDispose {
@@ -124,13 +125,14 @@ fun LoginScreen(
                         label = { Text(stringResource(R.string.server_hint)) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics { contentDescription = "Адрес почтового сервера" },
+                            .semantics { contentDescription = serverDescription },
                         singleLine = true,
                         placeholder = { Text("https://mail.example.com") }
                     )
 
                     val oauthUserCode = uiState.oauthUserCode
                     if (oauthUserCode != null) {
+                        val codeDescription = stringResource(R.string.login_code_description, oauthUserCode)
                         val cardColor = if (isCodeExpired)
                             MaterialTheme.colorScheme.errorContainer
                         else
@@ -145,12 +147,12 @@ fun LoginScreen(
                             ) {
                                 if (isCodeExpired) {
                                     Text(
-                                        text = "Время ожидания истекло",
+                                        text = stringResource(R.string.login_code_expired_title),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                     Text(
-                                        text = "Код авторизации больше не действителен. Начните процесс заново.",
+                                        text = stringResource(R.string.login_code_expired_message),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer
                                     )
@@ -164,25 +166,25 @@ fun LoginScreen(
                                             containerColor = MaterialTheme.colorScheme.error
                                         )
                                     ) {
-                                        Text("Войти заново")
+                                        Text(stringResource(R.string.login_restart))
                                     }
                                 } else {
                                     Text(
-                                        text = "Код авторизации:",
+                                        text = stringResource(R.string.login_code_label),
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                     Text(
                                         text = oauthUserCode,
                                         style = MaterialTheme.typography.headlineMedium,
                                         modifier = Modifier.semantics {
-                                            contentDescription = "Код авторизации $oauthUserCode"
+                                            contentDescription = codeDescription
                                         }
                                     )
                                     remainingSeconds?.let { secs ->
                                         val mins = secs / 60
                                         val s = secs % 60
                                         Text(
-                                            text = "Действителен ещё %d:%02d".format(mins, s),
+                                            text = stringResource(R.string.login_code_countdown, mins, s),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (secs <= 30)
                                                 MaterialTheme.colorScheme.error
@@ -203,14 +205,14 @@ fun LoginScreen(
                                             },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text("Открыть страницу авторизации")
+                                            Text(stringResource(R.string.login_open_auth_page))
                                         }
                                     }
                                     TextButton(
                                         onClick = { viewModel.cancelOAuthLogin() },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Отменить")
+                                        Text(stringResource(R.string.login_cancel))
                                     }
                                 }
                             }
@@ -230,7 +232,7 @@ fun LoginScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Text("Войти через OAuth")
+                            Text(stringResource(R.string.login_oauth_button))
                         }
                     }
                 }

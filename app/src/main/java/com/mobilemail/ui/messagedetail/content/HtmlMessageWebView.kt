@@ -26,11 +26,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.mobilemail.R
 import java.io.ByteArrayInputStream
 import kotlinx.coroutines.delay
 
@@ -54,6 +56,7 @@ internal fun HtmlMessageWebView(
     val currentOnFinishedLoading by rememberUpdatedState<() -> Unit> {
         isLoading = false
     }
+    val webContentDescription = stringResource(R.string.html_content_description)
 
     LaunchedEffect(contentKey) {
         isLoading = true
@@ -66,7 +69,7 @@ internal fun HtmlMessageWebView(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .semantics { contentDescription = "HTML-содержимое письма" }
+            .semantics { contentDescription = webContentDescription }
     ) {
         AndroidView(
             factory = { ctx ->
@@ -199,7 +202,7 @@ private fun HtmlLoadingPlaceholder(minHeight: Dp) {
             CircularProgressIndicator(modifier = Modifier.size(28.dp))
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Загружаем содержимое письма…",
+                text = stringResource(R.string.html_loading),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

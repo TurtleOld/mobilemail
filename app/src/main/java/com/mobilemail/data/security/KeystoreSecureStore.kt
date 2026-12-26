@@ -35,6 +35,13 @@ interface SecureKeyValueStore {
     fun contains(key: String): Boolean
     fun remove(vararg keys: String)
     fun clear(): Boolean
+    fun getString(key: String): String? = (readString(key) as? SecureReadResult.Value)?.value
+    fun getLong(key: String): Long? = (readLong(key) as? SecureReadResult.Value)?.value
+    fun getBoolean(key: String): Boolean? = (readBoolean(key) as? SecureReadResult.Value)?.value
+    fun putBooleanSync(key: String, value: Boolean?): Boolean {
+        putBoolean(key, value)
+        return true
+    }
 }
 
 interface SecureKeyProvider {
@@ -215,7 +222,7 @@ class KeystoreSecureStore(
     override fun readLong(key: String): SecureReadResult<Long> =
         readString(key).mapValue("Invalid long value") { it.toLongOrNull() }
 
-    fun getLong(key: String): Long? {
+    override fun getLong(key: String): Long? {
         return (readLong(key) as? SecureReadResult.Value)?.value
     }
 
@@ -234,7 +241,7 @@ class KeystoreSecureStore(
         putBooleanSync(key, value)
     }
 
-    fun putBooleanSync(key: String, value: Boolean?): Boolean {
+    override fun putBooleanSync(key: String, value: Boolean?): Boolean {
         val editor = prefs.edit()
         if (value == null) {
             editor.remove(key)
@@ -247,7 +254,7 @@ class KeystoreSecureStore(
     override fun readBoolean(key: String): SecureReadResult<Boolean> =
         readString(key).mapValue("Invalid boolean value") { it.toBooleanStrictOrNull() }
 
-    fun getBoolean(key: String): Boolean? {
+    override fun getBoolean(key: String): Boolean? {
         return (readBoolean(key) as? SecureReadResult.Value)?.value
     }
 

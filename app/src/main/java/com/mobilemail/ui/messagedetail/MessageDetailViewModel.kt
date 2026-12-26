@@ -19,6 +19,7 @@ import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.repository.MessageActionsRepository
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.R
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.data.sync.OfflineQueueManager
@@ -27,7 +28,9 @@ import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.fold
+import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.util.FileManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -39,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -61,7 +65,7 @@ private object MessageActionScope {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 }
 
-@Suppress("LargeClass", "TooManyFunctions")
+@Suppress("LargeClass", "TooManyFunctions", "LongParameterList")
 class MessageDetailViewModel(
     application: Application,
     private val session: SavedSession,
@@ -69,7 +73,9 @@ class MessageDetailViewModel(
     private val database: AppDatabase? = null,
     private val actionScope: CoroutineScope = MessageActionScope.scope,
     private val sourceFolderId: String? = null,
-    private val onOpenOutbox: () -> Unit = {}
+    private val onOpenOutbox: () -> Unit = {},
+    private val repositoryOverride: MailRepository? = null,
+    private val actionsRepositoryOverride: MessageActionsRepository? = null
 ) : AndroidViewModel(application) {
 
     private var repository: MailRepository? = null
@@ -115,34 +121,41 @@ class MessageDetailViewModel(
             }
         }
         viewModelScope.launch {
-            try {
-                val jmapClient = MailClientFactory.create(app, session.server, session.email, session.accountId)
-                val db = database ?: runCatching { AppDatabase.getInstance(app) }.getOrNull()
-                val localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
-                repository = MailRepository(
-                    jmapClient = jmapClient,
-                    messageDao = db?.messageDao(),
-                    folderDao = db?.folderDao(),
-                    pendingOperationDao = db?.pendingOperationDao(),
-                    localAccountId = localAccountId
-                )
-                messageActionsRepository = MessageActionsRepository(
-                    jmapClient = jmapClient,
-                    messageDao = db?.messageDao(),
-                    localAccountId = localAccountId
-                )
-                attachmentRepository = AttachmentRepository(
-                    jmapClient = jmapClient,
-                    cache = IncomingAttachmentStorage.forContext(app),
-                    accountKey = localAccountId
-                )
-            } catch (e: Exception) {
-                Log.e("MessageDetailViewModel", "Ошибка инициализации клиента: ${LogRedactor.redact(e.message)}")
-                _uiState.value = _uiState.value.copy(
-                    isLoading = false,
-                    error = ErrorMapper.mapException(e)
-                )
-                return@launch
+            if (repositoryOverride != null) {
+                repository = repositoryOverride
+                messageActionsRepository = actionsRepositoryOverride
+            } else {
+                try {
+                    val jmapClient = MailClientFactory.create(app, session.server, session.email, session.accountId)
+                    val db = database ?: withContext(Dispatchers.IO) {
+                        runCatching { AppDatabase.getInstance(app) }.getOrNull()
+                    }
+                    val localAccountId = com.mobilemail.data.local.LocalAccountIdentity.of(session.server, session.email)
+                    repository = MailRepository(
+                        jmapClient = jmapClient,
+                        messageDao = db?.messageDao(),
+                        folderDao = db?.folderDao(),
+                        pendingOperationDao = db?.pendingOperationDao(),
+                        localAccountId = localAccountId
+                    )
+                    messageActionsRepository = MessageActionsRepository(
+                        jmapClient = jmapClient,
+                        messageDao = db?.messageDao(),
+                        localAccountId = localAccountId
+                    )
+                    attachmentRepository = AttachmentRepository(
+                        jmapClient = jmapClient,
+                        cache = IncomingAttachmentStorage.forContext(app),
+                        accountKey = localAccountId
+                    )
+                } catch (e: Exception) {
+                    Log.e("MessageDetailViewModel", "Ошибка инициализации клиента: ${LogRedactor.redact(e.message)}")
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = ErrorMapper.mapException(e)
+                    )
+                    return@launch
+                }
             }
             loadFolders()
             loadMessage()
@@ -634,9 +647,9 @@ class MessageDetailViewModel(
         action.commit().fold(
             onError = { e ->
                 if (OfflineQueueManager.shouldQueue(e)) {
-                    val queued = runCatching { action.onQueued() }
-                    if (queued.isFailure) {
-                        deliverActionError(requireNotNull(queued.exceptionOrNull()))
+                    val queued = runCatchingSuspend { action.onQueued() }
+                    if (queued is Result.Error) {
+                        deliverActionError(queued.exception)
                     } else {
                         if (!isCleared) {
                             _uiState.value = _uiState.value.copy(
@@ -715,7 +728,10 @@ class MessageDetailViewModel(
         launchAttachmentTask {
             _uiState.value = _uiState.value.copy(
                 notification = NotificationState.Snackbar(
-                    message = "Открытие вложения: $filename",
+                    message = getApplication<Application>().getString(
+                        R.string.detail_attachment_opening,
+                        filename
+                    ),
                     duration = com.mobilemail.ui.common.SnackbarDuration.Short
                 )
             )
@@ -733,7 +749,10 @@ class MessageDetailViewModel(
                     Log.e("MessageDetailViewModel", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
-                            message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
+                            message = getApplication<Application>().getString(
+                                R.string.detail_attachment_download_failed,
+                                ErrorMapper.mapException(e).getUserMessage()
+                            ),
                             duration = com.mobilemail.ui.common.SnackbarDuration.Long
                         )
                     )
@@ -801,7 +820,10 @@ class MessageDetailViewModel(
                     Log.e("MessageDetailViewModel", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
                         notification = NotificationState.Snackbar(
-                            message = "Не удалось загрузить вложение: ${ErrorMapper.mapException(e).getUserMessage()}",
+                            message = getApplication<Application>().getString(
+                                R.string.detail_attachment_download_failed,
+                                ErrorMapper.mapException(e).getUserMessage()
+                            ),
                             duration = com.mobilemail.ui.common.SnackbarDuration.Long
                         )
                     )
@@ -827,8 +849,14 @@ class MessageDetailViewModel(
                             Log.d("MessageDetailViewModel", "Файл сохранен: $filePath")
                             _uiState.value = _uiState.value.copy(
                                 notification = NotificationState.Snackbar(
-                                    message = "Вложение загружено: $filename (${formatFileSize(file.length())})",
-                                    actionLabel = "Открыть",
+                                    message = getApplication<Application>().getString(
+                                        R.string.detail_attachment_downloaded,
+                                        filename,
+                                        formatFileSize(file.length())
+                                    ),
+                                    actionLabel = getApplication<Application>().getString(
+                                        R.string.detail_attachment_open
+                                    ),
                                     onAction = {
                                         viewModelScope.launch { openFile(uri, file, filename, mimeType) }
                                     },
@@ -918,10 +946,17 @@ class MessageDetailViewModel(
     }
 
     private fun formatFileSize(bytes: Long): String {
+        val application = getApplication<Application>()
         return when {
-            bytes < 1024L -> "$bytes Б"
-            bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
-            else -> "${bytes / (1024L * 1024L)} МБ"
+            bytes < 1024L -> application.getString(R.string.attachment_size_bytes, bytes)
+            bytes < 1024L * 1024L -> application.getString(
+                R.string.attachment_size_kb,
+                bytes / 1024L
+            )
+            else -> application.getString(
+                R.string.attachment_size_mb,
+                bytes / (1024.0 * 1024.0)
+            )
         }
     }
 }

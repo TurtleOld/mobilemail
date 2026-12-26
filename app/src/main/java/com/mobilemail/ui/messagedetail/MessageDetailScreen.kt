@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.mobilemail.R
 import com.mobilemail.domain.model.DeleteDestination
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
@@ -86,8 +88,8 @@ fun MessageDetailScreen(
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Удалить письмо навсегда?") },
-            text = { Text("Письмо будет удалено без возможности восстановления.") },
+            title = { Text(stringResource(R.string.detail_delete_forever_title)) },
+            text = { Text(stringResource(R.string.detail_delete_forever_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -95,12 +97,12 @@ fun MessageDetailScreen(
                         viewModel.deleteMessage(onBack, onMessageDeleted)
                     }
                 ) {
-                    Text("Удалить")
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -110,7 +112,7 @@ fun MessageDetailScreen(
         val currentMailboxIds = uiState.message?.mailboxIds.orEmpty()
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
-            title = { Text("Переместить в папку") },
+            title = { Text(stringResource(R.string.detail_move_title)) },
             text = {
                 LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                     items(
@@ -134,7 +136,7 @@ fun MessageDetailScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showMoveDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -157,7 +159,7 @@ fun MessageDetailScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Ответить")
+                                Text(stringResource(R.string.detail_reply))
                             }
                             OutlinedButton(
                                 onClick = { onForward?.invoke(message) },
@@ -165,7 +167,7 @@ fun MessageDetailScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Переслать")
+                                Text(stringResource(R.string.detail_forward))
                             }
                         }
                     }
@@ -175,14 +177,14 @@ fun MessageDetailScreen(
                 TopAppBar(
                     title = { 
                         Text(
-                            text = uiState.message?.subject ?: "Письмо",
+                            text = uiState.message?.subject ?: stringResource(R.string.detail_fallback_title),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
                 actions = {
@@ -191,7 +193,11 @@ fun MessageDetailScreen(
                         IconButton(onClick = { viewModel.toggleStarred() }) {
                             Icon(
                                 imageVector = Icons.Default.Star,
-                                contentDescription = if (message.flags.starred) "Убрать из избранного" else "Добавить в избранное",
+                                contentDescription = if (message.flags.starred) {
+                                    stringResource(R.string.detail_star_remove)
+                                } else {
+                                    stringResource(R.string.detail_star_add)
+                                },
                                 tint = if (message.flags.starred) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                             )
@@ -204,7 +210,11 @@ fun MessageDetailScreen(
                                 } else {
                                     Icons.Default.MailOutline
                                 },
-                                contentDescription = if (message.flags.unread) "Пометить прочитанным" else "Пометить непрочитанным"
+                                contentDescription = if (message.flags.unread) {
+                                    stringResource(R.string.detail_mark_read)
+                                } else {
+                                    stringResource(R.string.detail_mark_unread)
+                                }
                             )
                         }
                         IconButton(onClick = {
@@ -213,7 +223,7 @@ fun MessageDetailScreen(
                                 onMessageRemoved = onMessageMoved
                             )
                         }) {
-                            Icon(Icons.Default.Archive, contentDescription = "Архивировать")
+                            Icon(Icons.Default.Archive, contentDescription = stringResource(R.string.detail_archive))
                         }
                         if (isInSpam) {
                             IconButton(onClick = {
@@ -222,7 +232,7 @@ fun MessageDetailScreen(
                                     onMessageRemoved = onMessageMoved
                                 )
                             }) {
-                                Icon(Icons.Default.Inbox, contentDescription = "Не спам")
+                                Icon(Icons.Default.Inbox, contentDescription = stringResource(R.string.detail_not_spam))
                             }
                         } else {
                             IconButton(onClick = {
@@ -231,22 +241,22 @@ fun MessageDetailScreen(
                                     onMessageRemoved = onMessageMoved
                                 )
                             }) {
-                                Icon(Icons.Default.Report, contentDescription = "В спам")
+                                Icon(Icons.Default.Report, contentDescription = stringResource(R.string.detail_spam))
                             }
                         }
                         IconButton(onClick = { showMoveDialog = true }) {
-                            Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = "Переместить")
+                            Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = stringResource(R.string.detail_move))
                         }
                         Box {
                             IconButton(onClick = { showReplyMenu = true }) {
-                                Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = "Ответить")
+                                Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = stringResource(R.string.detail_reply))
                             }
                             DropdownMenu(
                                 expanded = showReplyMenu,
                                 onDismissRequest = { showReplyMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Ответить") },
+                                    text = { Text(stringResource(R.string.detail_reply)) },
                                     onClick = {
                                         showReplyMenu = false
                                         onReply?.invoke(message)
@@ -256,7 +266,7 @@ fun MessageDetailScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Ответить всем") },
+                                    text = { Text(stringResource(R.string.detail_reply_all)) },
                                     onClick = {
                                         showReplyMenu = false
                                         onReplyAll?.invoke(message)
@@ -266,7 +276,7 @@ fun MessageDetailScreen(
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Переслать") },
+                                    text = { Text(stringResource(R.string.detail_forward)) },
                                     onClick = {
                                         showReplyMenu = false
                                         onForward?.invoke(message)
@@ -285,7 +295,7 @@ fun MessageDetailScreen(
                                 viewModel.deleteMessage(onBack, onMessageDeleted)
                             }
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Удалить")
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_delete))
                         }
                     }
                 }
@@ -324,7 +334,7 @@ fun MessageDetailScreen(
                         .padding(padding),
                     contentAlignment = androidx.compose.ui.Alignment.Center
                 ) {
-                    Text(uiState.error?.getUserMessage() ?: "Письмо не найдено")
+                    Text(uiState.error?.getUserMessage() ?: stringResource(R.string.detail_not_found))
                 }
             }
         }
@@ -345,13 +355,15 @@ fun MessageContent(
     val dateFormat = remember(locale) { SimpleDateFormat("dd.MM.yyyy HH:mm", locale) }
     val scrollState = rememberScrollState()
     val isExpandedLayout = isExpandedWindowWidth()
+    val noAddressLabel = stringResource(R.string.detail_no_address)
+    val messageContentDescription = stringResource(R.string.detail_content_description)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .semantics { contentDescription = "Содержимое письма" }
+            .semantics { contentDescription = messageContentDescription }
     ) {
         Text(
             text = message.subject,
@@ -367,11 +379,14 @@ fun MessageContent(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = formatEmailAddressForHeader(message.from),
+                    text = formatEmailAddressForHeader(message.from, noAddressLabel),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 val toText = message.to.takeIf { it.isNotEmpty() }?.let { recipients ->
-                    "кому: ${recipients.joinToString(", ") { formatEmailAddressForHeader(it) }}"
+                    stringResource(
+                        R.string.detail_to_prefix,
+                        recipients.joinToString(", ") { formatEmailAddressForHeader(it, noAddressLabel) }
+                    )
                 }
                 Text(
                     text = listOfNotNull(toText, dateFormat.format(message.date)).joinToString(" · "),
@@ -380,14 +395,20 @@ fun MessageContent(
                 )
                 message.cc?.takeIf { it.isNotEmpty() }?.let { ccList ->
                     Text(
-                        text = "CC: ${ccList.joinToString(", ") { formatEmailAddressForHeader(it) }}",
+                        text = stringResource(
+                            R.string.detail_cc_prefix,
+                            ccList.joinToString(", ") { formatEmailAddressForHeader(it, noAddressLabel) }
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 message.bcc?.takeIf { it.isNotEmpty() }?.let { bccList ->
                     Text(
-                        text = "BCC: ${bccList.joinToString(", ") { formatEmailAddressForHeader(it) }}",
+                        text = stringResource(
+                            R.string.detail_bcc_prefix,
+                            bccList.joinToString(", ") { formatEmailAddressForHeader(it, noAddressLabel) }
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -406,14 +427,17 @@ fun MessageContent(
     }
 }
 
-internal fun formatEmailAddressForHeader(address: com.mobilemail.domain.model.EmailAddress): String {
+internal fun formatEmailAddressForHeader(
+    address: com.mobilemail.domain.model.EmailAddress,
+    noAddressLabel: String = ""
+): String {
     val name = address.name?.trim().orEmpty()
     val email = address.email.trim()
     return when {
         name.isNotEmpty() && email.isNotEmpty() && !name.equals(email, ignoreCase = true) -> "$name <$email>"
         email.isNotEmpty() -> email
         name.isNotEmpty() -> name
-        else -> "(без адреса)"
+        else -> noAddressLabel
     }
 }
 
@@ -430,7 +454,7 @@ private fun MessageExpandedContent(
     Column(modifier = modifier.fillMaxWidth()) {
         if (message.attachments.isNotEmpty()) {
             Text(
-                text = "Вложения (${message.attachments.size})",
+                text = stringResource(R.string.detail_attachments_count, message.attachments.size),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 8.dp)
@@ -458,6 +482,18 @@ private fun MessageExpandedContent(
     }
 }
 
+@Composable
+private fun attachmentFileSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> stringResource(R.string.attachment_size_bytes, bytes)
+        bytes < 1024L * 1024L -> stringResource(R.string.attachment_size_kb, bytes / 1024L)
+        else -> stringResource(
+            R.string.attachment_size_mb,
+            bytes / (1024.0 * 1024.0)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttachmentItem(
@@ -466,13 +502,12 @@ fun AttachmentItem(
     onOpen: () -> Unit,
     progress: AttachmentProgress? = null
 ) {
-    fun formatFileSize(bytes: Long): String {
-        return when {
-            bytes < 1024L -> "$bytes Б"
-            bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
-            else -> "${bytes / (1024L * 1024L)} МБ"
-        }
-    }
+    val sizeText = attachmentFileSize(attachment.size)
+    val attachmentDescription = stringResource(
+        R.string.attachment_content_description,
+        attachment.filename,
+        sizeText
+    )
 
     Card(
         modifier = Modifier
@@ -480,7 +515,7 @@ fun AttachmentItem(
             .padding(vertical = 4.dp)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
-                contentDescription = "Вложение ${attachment.filename}, ${formatFileSize(attachment.size)}"
+                contentDescription = attachmentDescription
             },
         onClick = onOpen,
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -507,7 +542,6 @@ fun AttachmentItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val sizeText = formatFileSize(attachment.size)
                 val mimeText = if (attachment.mime == "application/octet-stream") "" else attachment.mime
                 val metaText = if (mimeText.isEmpty()) sizeText else "$sizeText • $mimeText"
                 Text(
@@ -537,10 +571,10 @@ fun AttachmentItem(
             }
             Row {
                 TextButton(onClick = onOpen) {
-                    Text("Открыть", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.detail_attachment_open), style = MaterialTheme.typography.labelSmall)
                 }
                 TextButton(onClick = onDownload) {
-                    Text("Скачать", style = MaterialTheme.typography.labelSmall)
+                    Text(stringResource(R.string.detail_attachment_download), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }

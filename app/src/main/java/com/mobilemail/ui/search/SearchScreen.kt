@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobilemail.R
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.ui.common.mergeMessagePages
 import com.mobilemail.domain.repository.DateRange
@@ -78,14 +80,14 @@ fun SearchScreen(
     if (showFolderDialog) {
         AlertDialog(
             onDismissRequest = { showFolderDialog = false },
-            title = { Text("Выберите папку") },
+            title = { Text(stringResource(R.string.search_select_folder)) },
             text = {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 400.dp)
                 ) {
                     item {
                         ListItem(
-                            headlineContent = { Text("Все папки") },
+                            headlineContent = { Text(stringResource(R.string.search_all_folders)) },
                             modifier = Modifier.clickable {
                                 viewModel.selectFolder(null)
                                 showFolderDialog = false
@@ -123,7 +125,7 @@ fun SearchScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showFolderDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -133,20 +135,20 @@ fun SearchScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Поиск") },
+                title = { Text(stringResource(R.string.search_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
                     }
                 },
                 actions = {
                     if (uiState.hasActiveFilters) {
                         IconButton(onClick = { viewModel.clearFilters() }) {
-                            Icon(Icons.Default.FilterAltOff, contentDescription = "Сбросить фильтры")
+                            Icon(Icons.Default.FilterAltOff, contentDescription = stringResource(R.string.search_reset_filters))
                         }
                     }
                     IconButton(onClick = { viewModel.toggleAdvancedFilters() }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Расширенные фильтры")
+                        Icon(Icons.Default.Tune, contentDescription = stringResource(R.string.search_advanced_filters))
                     }
                     IconButton(
                         onClick = { viewModel.performSearch() },
@@ -158,7 +160,7 @@ fun SearchScreen(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
-                            Icon(Icons.Default.Search, contentDescription = "Поиск")
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search_title))
                         }
                     }
                 }
@@ -191,8 +193,8 @@ fun SearchScreen(
                                 viewModel.performSearch()
                             }
                         },
-                        label = { Text("Поиск писем") },
-                        placeholder = { Text("Введите текст для поиска...") },
+                        label = { Text(stringResource(R.string.search_query_label)) },
+                        placeholder = { Text(stringResource(R.string.search_query_placeholder)) },
                         leadingIcon = {
                             Icon(Icons.Default.Search, contentDescription = null)
                         },
@@ -202,7 +204,7 @@ fun SearchScreen(
                                     viewModel.updateQuery("")
                                     viewModel.performSearch()
                                 }) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Очистить")
+                                    Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.search_clear))
                                 }
                             }
                         },
@@ -236,7 +238,7 @@ fun SearchScreen(
                             FilterChip(
                                 selected = isSelected,
                                 onClick = { viewModel.applySmartFilter(filter) },
-                                label = { Text(filter.label) }
+                                label = { Text(stringResource(filter.labelRes)) }
                             )
                         }
                         FilterChip(
@@ -244,7 +246,7 @@ fun SearchScreen(
                             onClick = { showFolderDialog = true },
                             label = {
                                 Text(
-                                    text = uiState.selectedFolder?.name ?: "Все папки",
+                                    text = uiState.selectedFolder?.name ?: stringResource(R.string.search_all_folders),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -256,8 +258,8 @@ fun SearchScreen(
                         OutlinedTextField(
                             value = uiState.senderQuery,
                             onValueChange = { viewModel.updateSenderQuery(it) },
-                            label = { Text("Отправитель") },
-                            placeholder = { Text("Имя или email") },
+                            label = { Text(stringResource(R.string.search_sender_label)) },
+                            placeholder = { Text(stringResource(R.string.search_sender_placeholder)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -268,22 +270,22 @@ fun SearchScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             DateFilterChip(
-                                label = "Любая дата",
+                                label = stringResource(R.string.search_date_any),
                                 selected = uiState.dateRange == DateRange.ANY,
                                 onClick = { viewModel.setDateRange(DateRange.ANY) }
                             )
                             DateFilterChip(
-                                label = "Сегодня",
+                                label = stringResource(R.string.search_date_today),
                                 selected = uiState.dateRange == DateRange.TODAY,
                                 onClick = { viewModel.setDateRange(DateRange.TODAY) }
                             )
                             DateFilterChip(
-                                label = "30 дней",
+                                label = stringResource(R.string.search_date_30_days),
                                 selected = uiState.dateRange == DateRange.LAST_30_DAYS,
                                 onClick = { viewModel.setDateRange(DateRange.LAST_30_DAYS) }
                             )
                             DateFilterChip(
-                                label = "Год",
+                                label = stringResource(R.string.search_date_year),
                                 selected = uiState.dateRange ==
                                     DateRange.LAST_365_DAYS,
                                 onClick = {
@@ -316,14 +318,14 @@ fun SearchScreen(
                             text = if (serverError is AppError.AuthError) {
                                 serverError.getUserMessage()
                             } else {
-                                "Показаны сохранённые результаты. ${serverError.getUserMessage()}"
+                                stringResource(R.string.search_saved_results, serverError.getUserMessage())
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { pagingItems.refresh() }) {
-                            Text("Повторить")
+                            Text(stringResource(R.string.common_retry))
                         }
                     }
                 }
@@ -356,7 +358,7 @@ fun SearchScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Button(onClick = { pagingItems.retry() }) {
-                        Text("Повторить")
+                        Text(stringResource(R.string.common_retry))
                     }
                 }
             } else if (pagingItems.itemCount == 0 && uiState.hasSearched && refreshState !is LoadState.Loading) {
@@ -367,7 +369,7 @@ fun SearchScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Ничего не найдено",
+                        text = stringResource(R.string.search_empty),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -403,7 +405,7 @@ fun SearchScreen(
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                                 )
                                 TextButton(onClick = { pagingItems.retry() }) {
-                                    Text("Повторить")
+                                    Text(stringResource(R.string.common_retry))
                                 }
                             }
                         }
@@ -450,7 +452,7 @@ fun SearchScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                                 TextButton(onClick = { pagingItems.retry() }) {
-                                    Text("Повторить")
+                                    Text(stringResource(R.string.common_retry))
                                 }
                             }
                         }
@@ -465,7 +467,7 @@ fun SearchScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Введите запрос или выберите фильтры",
+                        text = stringResource(R.string.search_enter_query),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -496,18 +498,24 @@ fun MessageItem(
 ) {
     val locale = LocalConfiguration.current.locales[0]
     val dateFormat = remember(locale) { SimpleDateFormat("dd.MM.yyyy HH:mm", locale) }
+    val unreadState = stringResource(R.string.search_state_unread)
+    val readState = stringResource(R.string.search_state_read)
+    val starredState = stringResource(R.string.search_state_starred)
+    val importantState = stringResource(R.string.search_state_important)
+    val attachmentsState = stringResource(R.string.search_state_attachments)
+    val itemStateDescription = buildString {
+        append(if (message.flags.unread) unreadState else readState)
+        if (message.flags.starred) append(starredState)
+        if (message.flags.important) append(importantState)
+        if (message.flags.hasAttachments) append(attachmentsState)
+    }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .semantics {
                 role = Role.Button
-                stateDescription = buildString {
-                    append(if (message.flags.unread) "Непрочитанное" else "Прочитанное")
-                    if (message.flags.starred) append(", в избранном")
-                    if (message.flags.important) append(", важное")
-                    if (message.flags.hasAttachments) append(", с вложением")
-                }
+                stateDescription = itemStateDescription
             }
             .clickable(onClick = onClick),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
@@ -580,7 +588,7 @@ fun MessageItem(
                     if (message.flags.starred) {
                         Icon(
                             Icons.Default.Star,
-                            contentDescription = "В избранном",
+                            contentDescription = stringResource(R.string.message_starred),
                             tint = com.mobilemail.ui.theme.StarredColor,
                             modifier = Modifier.padding(end = 4.dp).size(14.dp)
                         )
@@ -588,7 +596,7 @@ fun MessageItem(
                     if (message.flags.important) {
                         Icon(
                             Icons.AutoMirrored.Filled.LabelImportant,
-                            contentDescription = "Важное",
+                            contentDescription = stringResource(R.string.message_important),
                             tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(end = 4.dp).size(14.dp)
                         )
@@ -596,7 +604,7 @@ fun MessageItem(
                     if (message.flags.hasAttachments) {
                         Icon(
                             Icons.Default.Attachment,
-                            contentDescription = "Есть вложения",
+                            contentDescription = stringResource(R.string.message_has_attachments),
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )

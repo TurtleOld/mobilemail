@@ -40,6 +40,20 @@ fun optionalProp(name: String): String? =
         ?.trim()
         ?.takeIf { it.isNotBlank() }
 
+fun readDefaultVersionName(): String {
+    val versionName = rootProject.file("version.txt").readText().trim()
+    val parts = versionName.split(".")
+    require(parts.size == 3 && parts.all { it.toIntOrNull() != null }) {
+        "version.txt must contain MAJOR.MINOR.PATCH, got '$versionName'"
+    }
+    return versionName
+}
+
+fun versionCodeFor(versionName: String): Int {
+    val (major, minor, patch) = versionName.split(".").map { it.toInt() }
+    return major * 10000 + minor * 100 + patch
+}
+
 fun optionalSecret(name: String): String? {
     System.getenv(name)
         ?.trim()
@@ -67,6 +81,9 @@ fun optionalSecret(name: String): String? {
     return null
 }
 
+val defaultVersionName = readDefaultVersionName()
+val defaultVersionCode = versionCodeFor(defaultVersionName)
+
 android {
     namespace = "com.mobilemail"
     compileSdk {
@@ -79,8 +96,8 @@ android {
         applicationId = "app.turtleold.mobilemail"
         minSdk = 31
         targetSdk = 37
-        versionCode = optionalProp("VERSION_CODE")?.toIntOrNull() ?: 1
-        versionName = optionalProp("VERSION_NAME") ?: "1.1.2"
+        versionCode = optionalProp("VERSION_CODE")?.toIntOrNull() ?: defaultVersionCode
+        versionName = optionalProp("VERSION_NAME") ?: defaultVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
         buildConfigField("String", "MOBILE_PUSH_PROXY_URL", "\"${optionalSecret("MOBILE_PUSH_PROXY_URL") ?: ""}\"")
@@ -197,7 +214,6 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.coil.compose)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.json)
     implementation(libs.jsoup)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.browser)
@@ -217,6 +233,7 @@ dependencies {
 
     baselineProfile(project(":baseline-profile"))
 
+    testImplementation(libs.json)
     testImplementation(libs.junit4)
     testImplementation("org.mockito:mockito-core:5.14.2")
     testImplementation(libs.okhttp.mockwebserver)

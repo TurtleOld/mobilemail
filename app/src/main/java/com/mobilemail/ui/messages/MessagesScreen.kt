@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -49,6 +50,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobilemail.R
 import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.domain.model.MessageListItem
@@ -116,7 +118,7 @@ fun MessagesScreen(
         val currentFolderId = uiState.selectedFolder?.id
         AlertDialog(
             onDismissRequest = { showMoveDialog = false },
-            title = { Text("Переместить в папку") },
+            title = { Text(stringResource(R.string.messages_move_to_folder)) },
             text = {
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 360.dp)
@@ -130,13 +132,13 @@ fun MessagesScreen(
                             supportingContent = {
                                 Text(
                                     when (folder.role) {
-                                        FolderRole.ARCHIVE -> "Архив"
-                                        FolderRole.SPAM -> "Спам"
-                                        FolderRole.TRASH -> "Корзина"
-                                        FolderRole.SENT -> "Отправленные"
-                                        FolderRole.DRAFTS -> "Черновики"
-                                        FolderRole.INBOX -> "Входящие"
-                                        FolderRole.CUSTOM -> "Папка"
+                                        FolderRole.ARCHIVE -> stringResource(R.string.folder_role_archive)
+                                        FolderRole.SPAM -> stringResource(R.string.folder_role_spam)
+                                        FolderRole.TRASH -> stringResource(R.string.folder_role_trash)
+                                        FolderRole.SENT -> stringResource(R.string.folder_role_sent)
+                                        FolderRole.DRAFTS -> stringResource(R.string.folder_role_drafts)
+                                        FolderRole.INBOX -> stringResource(R.string.folder_role_inbox)
+                                        FolderRole.CUSTOM -> stringResource(R.string.folder_role_custom)
                                     }
                                 )
                             },
@@ -151,7 +153,7 @@ fun MessagesScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { showMoveDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -160,8 +162,8 @@ fun MessagesScreen(
     if (showLogoutDialog) {
         AlertDialog(
             onDismissRequest = { showLogoutDialog = false },
-            title = { Text("Выйти из аккаунта?") },
-            text = { Text("Вы уверены, что хотите выйти из аккаунта?") },
+            title = { Text(stringResource(R.string.messages_logout_title)) },
+            text = { Text(stringResource(R.string.messages_logout_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -169,12 +171,12 @@ fun MessagesScreen(
                         onLogout()
                     }
                 ) {
-                    Text("Выйти")
+                    Text(stringResource(R.string.messages_logout_confirm))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -183,8 +185,8 @@ fun MessagesScreen(
     deleteConfirmationMessageId?.let { messageId ->
         AlertDialog(
             onDismissRequest = { deleteConfirmationMessageId = null },
-            title = { Text("Удалить письмо навсегда?") },
-            text = { Text("Письмо будет удалено без возможности восстановления.") },
+            title = { Text(stringResource(R.string.messages_delete_forever_title)) },
+            text = { Text(stringResource(R.string.messages_delete_forever_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -192,12 +194,12 @@ fun MessagesScreen(
                         viewModel.deleteMessageWithUndo(messageId)
                     }
                 ) {
-                    Text("Удалить")
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deleteConfirmationMessageId = null }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -206,8 +208,8 @@ fun MessagesScreen(
     if (showDeleteSelectedDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteSelectedDialog = false },
-            title = { Text("Удалить выбранные письма навсегда?") },
-            text = { Text("Письма будут удалены без возможности восстановления.") },
+            title = { Text(stringResource(R.string.messages_delete_selected_title)) },
+            text = { Text(stringResource(R.string.messages_delete_selected_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -215,12 +217,12 @@ fun MessagesScreen(
                         viewModel.deleteSelected()
                     }
                 ) {
-                    Text("Удалить")
+                    Text(stringResource(R.string.common_delete))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteSelectedDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -230,8 +232,8 @@ fun MessagesScreen(
         val folderName = uiState.selectedFolder?.name.orEmpty()
         AlertDialog(
             onDismissRequest = { showEmptyFolderDialog = false },
-            title = { Text("Очистить папку «$folderName»?") },
-            text = { Text("Все письма в папке будут удалены навсегда.") },
+            title = { Text(stringResource(R.string.messages_empty_folder_title, folderName)) },
+            text = { Text(stringResource(R.string.messages_empty_folder_message)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -239,12 +241,12 @@ fun MessagesScreen(
                         viewModel.clearCurrentFolder()
                     }
                 ) {
-                    Text("Очистить")
+                    Text(stringResource(R.string.messages_empty_folder_confirm))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showEmptyFolderDialog = false }) {
-                    Text("Отмена")
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         )
@@ -288,7 +290,7 @@ fun MessagesScreen(
                     ExtendedFloatingActionButton(
                         onClick = onComposeClick,
                         icon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                        text = { Text("Написать") },
+                        text = { Text(stringResource(R.string.messages_compose)) },
                     )
                 }
             },
@@ -296,18 +298,18 @@ fun MessagesScreen(
                 if (uiState.selectedMessageIds.isNotEmpty()) {
                     var showSelectionMenu by remember { mutableStateOf(false) }
                     TopAppBar(
-                        title = { Text("${uiState.selectedMessageIds.size} выбрано") },
+                        title = { Text(stringResource(R.string.messages_selected_count, uiState.selectedMessageIds.size)) },
                         navigationIcon = {
                             IconButton(onClick = { viewModel.clearSelection() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Отменить выбор")
+                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.messages_clear_selection))
                             }
                         },
                         actions = {
                             IconButton(onClick = { viewModel.markSelectedReadStatus(isUnread = false) }) {
-                                Icon(Icons.Default.MarkEmailRead, contentDescription = "Прочитано")
+                                Icon(Icons.Default.MarkEmailRead, contentDescription = stringResource(R.string.messages_mark_read))
                             }
                             IconButton(onClick = { viewModel.archiveSelected() }) {
-                                Icon(Icons.Default.Archive, contentDescription = "Архивировать")
+                                Icon(Icons.Default.Archive, contentDescription = stringResource(R.string.messages_archive))
                             }
                             IconButton(onClick = {
                                 if (isInTrashOrSpam) {
@@ -316,18 +318,18 @@ fun MessagesScreen(
                                     viewModel.deleteSelected()
                                 }
                             }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Удалить")
+                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.common_delete))
                             }
                             Box {
                                 IconButton(onClick = { showSelectionMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Ещё")
+                                    Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.messages_more))
                                 }
                                 DropdownMenu(
                                     expanded = showSelectionMenu,
                                     onDismissRequest = { showSelectionMenu = false }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Отметить непрочитанным") },
+                                        text = { Text(stringResource(R.string.messages_mark_unread)) },
                                         leadingIcon = { Icon(Icons.Default.MarkEmailUnread, null) },
                                         onClick = {
                                             showSelectionMenu = false
@@ -335,7 +337,7 @@ fun MessagesScreen(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Переместить") },
+                                        text = { Text(stringResource(R.string.messages_move)) },
                                         leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, null) },
                                         onClick = {
                                             showSelectionMenu = false
@@ -344,7 +346,7 @@ fun MessagesScreen(
                                     )
                                     if (isInSpam) {
                                         DropdownMenuItem(
-                                            text = { Text("Не спам") },
+                                            text = { Text(stringResource(R.string.messages_not_spam)) },
                                             leadingIcon = { Icon(Icons.Default.Email, null) },
                                             onClick = {
                                                 showSelectionMenu = false
@@ -353,7 +355,7 @@ fun MessagesScreen(
                                         )
                                     } else {
                                         DropdownMenuItem(
-                                            text = { Text("В спам") },
+                                            text = { Text(stringResource(R.string.messages_spam)) },
                                             leadingIcon = { Icon(Icons.Default.Report, null) },
                                             onClick = {
                                                 showSelectionMenu = false
@@ -362,7 +364,7 @@ fun MessagesScreen(
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("Выбрать все") },
+                                        text = { Text(stringResource(R.string.messages_select_all)) },
                                         leadingIcon = { Icon(Icons.Default.SelectAll, null) },
                                         onClick = {
                                             showSelectionMenu = false
@@ -378,28 +380,28 @@ fun MessagesScreen(
                     )
                 } else {
                     TopAppBar(
-                        title = { Text(uiState.selectedFolder?.name ?: "Почта") },
+                        title = { Text(uiState.selectedFolder?.name ?: stringResource(R.string.messages_title)) },
                         navigationIcon = {
                             if (!isExpandedLayout) {
                                 IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Default.Menu, contentDescription = "Меню")
+                                    Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.messages_menu))
                                 }
                             }
                         },
                         actions = {
                             IconButton(onClick = onSearchClick) {
-                                Icon(Icons.Default.Search, contentDescription = "Поиск")
+                                Icon(Icons.Default.Search, contentDescription = stringResource(R.string.messages_search))
                             }
                             if (isInTrashOrSpam) {
                                 IconButton(onClick = { showEmptyFolderDialog = true }) {
-                                    Icon(Icons.Default.DeleteSweep, contentDescription = "Очистить папку")
+                                    Icon(Icons.Default.DeleteSweep, contentDescription = stringResource(R.string.messages_empty_folder))
                                 }
                             }
                             IconButton(onClick = { viewModel.refresh() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Обновить")
+                                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.messages_refresh))
                             }
                             IconButton(onClick = { showLogoutDialog = true }) {
-                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Выход")
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = stringResource(R.string.messages_logout))
                             }
                         }
                     )
@@ -567,17 +569,22 @@ fun FolderItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val folderDescription = if (folder.unreadCount > 0) {
+        stringResource(
+            R.string.messages_folder_unread_description,
+            folder.name,
+            folder.unreadCount
+        )
+    } else {
+        folder.name
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
                 role = Role.Tab
                 selected = isSelected
-                contentDescription = if (folder.unreadCount > 0) {
-                    "${folder.name}, непрочитанных ${folder.unreadCount}"
-                } else {
-                    folder.name
-                }
+                contentDescription = folderDescription
             }
             .clickable(onClick = onClick),
         color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
@@ -631,7 +638,7 @@ internal fun MessagesQueueCountersBar(
         if (pendingCount > 0) {
             QueueCounterChip(
                 icon = Icons.Default.Refresh,
-                text = "В очереди: $pendingCount",
+                text = stringResource(R.string.messages_queue_pending, pendingCount),
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 onClick = onQueueClick
@@ -640,7 +647,7 @@ internal fun MessagesQueueCountersBar(
         if (attentionCount > 0) {
             QueueCounterChip(
                 icon = Icons.Default.Report,
-                text = "Требуют внимания: $attentionCount",
+                text = stringResource(R.string.messages_queue_attention, attentionCount),
                 containerColor = MaterialTheme.colorScheme.errorContainer,
                 contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 onClick = onQueueClick
@@ -702,6 +709,8 @@ fun MessagesList(
     val appendState = pagingItems.loadState.append
     val isRefreshing = refreshState is LoadState.Loading && pagingItems.itemCount > 0
     val pullRefreshState = rememberPullToRefreshState()
+    val todayLabel = stringResource(R.string.date_today)
+    val yesterdayLabel = stringResource(R.string.date_yesterday)
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
@@ -715,7 +724,7 @@ fun MessagesList(
         if (refreshState is LoadState.Loading && pagingItems.itemCount == 0) {
             EmailListSkeleton(modifier = Modifier.fillMaxSize())
         } else if (refreshState is LoadState.Error && pagingItems.itemCount == 0) {
-            val message = refreshState.error.message ?: "Не удалось загрузить письма"
+            val message = refreshState.error.message ?: stringResource(R.string.messages_load_error)
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -729,12 +738,12 @@ fun MessagesList(
                     color = MaterialTheme.colorScheme.error
                 )
                 Button(onClick = { pagingItems.retry() }) {
-                    Text("Повторить")
+                    Text(stringResource(R.string.common_retry))
                 }
             }
         } else if (pagingItems.itemCount == 0 && refreshState !is LoadState.Loading) {
             Text(
-                text = "Нет писем",
+                text = stringResource(R.string.messages_empty),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.Center)
@@ -752,7 +761,13 @@ fun MessagesList(
                     if (sectionKey != lastSectionKey) {
                         lastSectionKey = sectionKey
                         item(key = "section_$sectionKey") {
-                            DateSectionHeader(label = dateSectionLabel(message.date))
+                            DateSectionHeader(
+                                label = dateSectionLabel(
+                                    date = message.date,
+                                    todayLabel = todayLabel,
+                                    yesterdayLabel = yesterdayLabel
+                                )
+                            )
                         }
                     }
                     item(key = message.id) {
@@ -812,13 +827,13 @@ fun MessagesList(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = appendState.error.message ?: "Ошибка загрузки дополнительных писем",
+                                    text = appendState.error.message ?: stringResource(R.string.messages_append_error),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { pagingItems.retry() }) {
-                                    Text("Повторить")
+                                    Text(stringResource(R.string.common_retry))
                                 }
                             }
                         }

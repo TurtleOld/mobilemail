@@ -68,12 +68,10 @@ jobs:
           KEYSTORE_PASSWORD: android
           KEY_ALIAS: ci
           KEY_PASSWORD: android
-          NTFY_URL: https://ntfy.sh
-          NTFY_TOKEN: ci
           NTFY_TOPIC_PATTERN: mobilemail/{user}
           OAUTH_CLIENT_ID: ${{ secrets.OAUTH_CLIENT_ID }}
         with:
-          # minSdk for baseline-profile module is 26; use API 34 for stable emulator
+          # minSdk for baseline-profile module is 31; use API 34 for stable emulator
           api-level: 34
           arch: x86_64
           profile: pixel_6

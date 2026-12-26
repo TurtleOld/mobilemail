@@ -27,9 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mobilemail.R
 import com.mobilemail.domain.model.MessageListItem
 import com.mobilemail.ui.common.MonogramAvatar
 import com.mobilemail.ui.theme.StarredColor
@@ -53,7 +55,12 @@ fun formatMessageTime(date: Date): String {
 fun dateSectionKey(date: Date): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(date)
 
-fun dateSectionLabel(date: Date, now: Date = Date()): String {
+fun dateSectionLabel(
+    date: Date,
+    todayLabel: String,
+    yesterdayLabel: String,
+    now: Date = Date()
+): String {
     val today = Calendar.getInstance().apply { time = now }
     val target = Calendar.getInstance().apply { time = date }
     val yesterday = Calendar.getInstance().apply {
@@ -62,9 +69,9 @@ fun dateSectionLabel(date: Date, now: Date = Date()): String {
     }
     return when {
         target.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
-            target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR) -> "Сегодня"
+            target.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR) -> todayLabel
         target.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) &&
-            target.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR) -> "Вчера"
+            target.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR) -> yesterdayLabel
         target.get(Calendar.YEAR) == today.get(Calendar.YEAR) ->
             SimpleDateFormat("d MMMM", Locale.getDefault()).format(date)
         else ->
@@ -110,7 +117,7 @@ fun EmailListItem(
                 if (isSelected) {
                     Icon(
                         Icons.Default.CheckCircle,
-                        contentDescription = "Выбрано",
+                        contentDescription = stringResource(R.string.message_selected),
                         tint = cs.primary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -172,7 +179,7 @@ fun EmailListItem(
                             if (message.flags.starred) {
                                 Icon(
                                     Icons.Default.Star,
-                                    contentDescription = "В избранном",
+                                    contentDescription = stringResource(R.string.message_starred),
                                     tint = StarredColor,
                                     modifier = Modifier.padding(end = 4.dp).size(14.dp),
                                 )
@@ -180,7 +187,7 @@ fun EmailListItem(
                             if (message.flags.important) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.LabelImportant,
-                                    contentDescription = "Важное",
+                                    contentDescription = stringResource(R.string.message_important),
                                     tint = cs.error,
                                     modifier = Modifier.padding(end = 4.dp).size(14.dp),
                                 )
@@ -188,7 +195,7 @@ fun EmailListItem(
                             if (message.flags.hasAttachments) {
                                 Icon(
                                     Icons.Default.Attachment,
-                                    contentDescription = "Есть вложения",
+                                    contentDescription = stringResource(R.string.message_has_attachments),
                                     tint = cs.primary,
                                     modifier = Modifier.size(14.dp),
                                 )

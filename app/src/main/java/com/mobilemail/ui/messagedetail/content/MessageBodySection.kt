@@ -18,10 +18,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mobilemail.R
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.ui.messagedetail.ClickableTextWithLinks
@@ -77,7 +79,7 @@ internal fun MessageBodySection(
                 context = context
             )
         } ?: Text(
-            text = "Письмо не содержит текста",
+            text = stringResource(R.string.detail_body_empty),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -98,12 +100,12 @@ private fun RemoteContentBlockedCard(onAllowRemoteContent: () -> Unit) {
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Text(
-                text = "Удалённый контент заблокирован",
+                text = stringResource(R.string.remote_content_blocked_title),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "Внешние изображения и трекеры отключены для защиты конфиденциальности.",
+                text = stringResource(R.string.remote_content_blocked_message),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -114,7 +116,7 @@ private fun RemoteContentBlockedCard(onAllowRemoteContent: () -> Unit) {
                 modifier = Modifier.align(Alignment.End),
                 contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
-                Text("Показать изображения")
+                Text(stringResource(R.string.remote_content_show_images))
             }
         }
     }

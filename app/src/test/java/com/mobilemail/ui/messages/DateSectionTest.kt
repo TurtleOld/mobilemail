@@ -39,8 +39,8 @@ class DateSectionTest {
         val now = date(2025, Calendar.JANUARY, 1, 10, 0)
         val previousDay = date(2024, Calendar.DECEMBER, 31, 23, 0)
 
-        assertEquals("Сегодня", dateSectionLabel(date(2025, Calendar.JANUARY, 1, 9, 0), now))
-        assertEquals("Вчера", dateSectionLabel(previousDay, now))
+        assertEquals("Сегодня", dateSectionLabel(date(2025, Calendar.JANUARY, 1, 9, 0), "Сегодня", "Вчера", now))
+        assertEquals("Вчера", dateSectionLabel(previousDay, "Сегодня", "Вчера", now))
     }
 
     @Test
@@ -48,7 +48,7 @@ class DateSectionTest {
         val now = date(2025, Calendar.JANUARY, 2, 10, 0)
         val older = date(2024, Calendar.DECEMBER, 31, 23, 0)
 
-        val label = dateSectionLabel(older, now)
+        val label = dateSectionLabel(older, "Сегодня", "Вчера", now)
 
         assertNotEquals("Вчера", label)
         assertTrue(label.contains("2024"))
