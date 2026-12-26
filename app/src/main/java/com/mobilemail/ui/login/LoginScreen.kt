@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mobilemail.R
+import com.mobilemail.data.oauth.OAuthFlow
 import com.mobilemail.ui.common.FeatureScreenEffects
 import com.mobilemail.ui.common.rememberFeatureScreenSnackbarHostState
 import kotlinx.coroutines.delay
@@ -34,6 +35,8 @@ fun LoginScreen(
     val snackbarHostState = rememberFeatureScreenSnackbarHostState()
     val isExpandedLayout = isExpandedWindowWidth()
     var hasOpenedAuthPage by remember { mutableStateOf(false) }
+    var showAdvancedOptions by remember { mutableStateOf(false) }
+    val pendingCallbackUri by OAuthCallbackStore.pendingCallbackUri.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val verificationUri = uiState.oauthVerificationUriComplete ?: uiState.oauthVerificationUri
     val serverDescription = stringResource(R.string.login_server_description)
@@ -78,6 +81,24 @@ fun LoginScreen(
         onNotificationConsumed = viewModel::clearNotification,
         snackbarHostState = snackbarHostState,
     )
+
+    LaunchedEffect(pendingCallbackUri) {
+        if (pendingCallbackUri != null) {
+            val uri = OAuthCallbackStore.consume() ?: return@LaunchedEffect
+            viewModel.handleAuthorizationCallback(uri)
+        }
+    }
+
+    LaunchedEffect(uiState.oauthAuthorizationUrl) {
+        val authUrl = uiState.oauthAuthorizationUrl ?: return@LaunchedEffect
+        val result = openAuthorizationPage(context, authUrl)
+        if (result.opened) {
+            OAuthBrowserSession.markActive()
+            viewModel.clearOAuthAuthorizationUrl()
+        } else {
+            viewModel.onAuthorizationPageOpenFailed(result.errorMessage)
+        }
+    }
 
     LaunchedEffect(verificationUri, uiState.oauthUserCode) {
         if (!verificationUri.isNullOrBlank() && uiState.oauthUserCode != null && !hasOpenedAuthPage) {
@@ -129,6 +150,91 @@ fun LoginScreen(
                         singleLine = true,
                         placeholder = { Text("https://mail.example.com") }
                     )
+
+                    TextButton(
+                        onClick = { showAdvancedOptions = !showAdvancedOptions },
+                        modifier = Modifier.align(Alignment.Start)
+                    ) {
+                        Text(
+                            stringResource(
+                                if (showAdvancedOptions) {
+                                    R.string.login_advanced_options_hide
+                                } else {
+                                    R.string.login_advanced_options_show
+                                }
+                            )
+                        )
+                    }
+
+                    if (showAdvancedOptions) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.customClientId,
+                                onValueChange = viewModel::updateCustomClientId,
+                                label = { Text(stringResource(R.string.login_client_id_label)) },
+                                placeholder = { Text(stringResource(R.string.login_client_id_placeholder)) },
+                                supportingText = { Text(stringResource(R.string.login_client_id_supporting)) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
+                            Text(
+                                text = stringResource(R.string.login_flow_label),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = uiState.selectedOAuthFlow == null,
+                                    onClick = { viewModel.selectOAuthFlow(null) },
+                                    label = { Text(stringResource(R.string.login_flow_auto)) }
+                                )
+                                FilterChip(
+                                    selected = uiState.selectedOAuthFlow == OAuthFlow.AUTHORIZATION_CODE_PKCE,
+                                    onClick = { viewModel.selectOAuthFlow(OAuthFlow.AUTHORIZATION_CODE_PKCE) },
+                                    label = { Text(stringResource(R.string.login_flow_pkce)) }
+                                )
+                                FilterChip(
+                                    selected = uiState.selectedOAuthFlow == OAuthFlow.DEVICE_CODE,
+                                    onClick = { viewModel.selectOAuthFlow(OAuthFlow.DEVICE_CODE) },
+                                    label = { Text(stringResource(R.string.login_flow_device)) }
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.isWaitingForBrowserCallback) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        text = stringResource(R.string.login_waiting_browser),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.cancelOAuthLogin() },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(stringResource(R.string.login_cancel))
+                                }
+                            }
+                        }
+                    }
 
                     val oauthUserCode = uiState.oauthUserCode
                     if (oauthUserCode != null) {
@@ -224,7 +330,7 @@ fun LoginScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(56.dp),
-                        enabled = !uiState.isLoading && (uiState.oauthUserCode == null)
+                        enabled = !uiState.isLoading && !uiState.isWaitingForBrowserCallback && (uiState.oauthUserCode == null)
                     ) {
                         if (uiState.isLoading) {
                             CircularProgressIndicator(

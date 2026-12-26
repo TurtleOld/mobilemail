@@ -42,6 +42,10 @@ interface SecureKeyValueStore {
         putBoolean(key, value)
         return true
     }
+    fun putStringSync(key: String, value: String?): Boolean {
+        putString(key, value)
+        return true
+    }
 }
 
 interface SecureKeyProvider {
@@ -189,6 +193,16 @@ class KeystoreSecureStore(
             return
         }
         prefs.edit { putString(key, encrypt(value)) }
+    }
+
+    override fun putStringSync(key: String, value: String?): Boolean {
+        val editor = prefs.edit()
+        if (value == null) {
+            editor.remove(key)
+        } else {
+            editor.putString(key, encrypt(value))
+        }
+        return editor.commit()
     }
 
     override fun readString(key: String): SecureReadResult<String> {
