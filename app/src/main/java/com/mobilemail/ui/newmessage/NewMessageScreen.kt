@@ -64,7 +64,8 @@ fun NewMessageScreen(
     initialTo: String = "",
     initialSubject: String = "",
     initialBody: String = "",
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onPostSendWarning: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
@@ -133,7 +134,8 @@ fun NewMessageScreen(
                     .filter { it.isNotBlank() },
                 subject = draft.subject,
                 body = draft.body,
-                onSuccess = onBack
+                onSuccess = onBack,
+                onPostSendWarning = onPostSendWarning
             )
         },
         onRemoveAttachment = { attachment ->

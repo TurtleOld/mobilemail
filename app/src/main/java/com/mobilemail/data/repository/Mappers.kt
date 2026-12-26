@@ -107,11 +107,16 @@ object Mappers {
     )
 
     private fun JmapEmail.parseBodyText(): Pair<String?, String?> {
-        var textBody: String? = null
-        var htmlBody: String? = null
-
-        this.textBody?.forEach { part -> bodyValues?.get(part.partId)?.let { textBody = it.value } }
-        this.htmlBody?.forEach { part -> bodyValues?.get(part.partId)?.let { htmlBody = it.value } }
+        var textBody: String? = this.textBody
+            ?.mapNotNull { part -> bodyValues?.get(part.partId)?.value }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n")
+        var htmlBody: String? = this.htmlBody
+            ?.mapNotNull { part -> bodyValues?.get(part.partId)?.value }
+            ?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n")
 
         if (textBody == null && htmlBody == null) {
             bodyValues?.values?.firstOrNull()?.let {
@@ -125,9 +130,10 @@ object Mappers {
         return Pair(textBody, htmlBody)
     }
 
-    fun JmapAccount.toDomainAccount(accountId: String): DomainAccount {
+    fun JmapAccount.toDomainAccount(accountId: String, sessionUsername: String? = null): DomainAccount {
         val resolvedEmail = when {
             !username.isNullOrBlank() -> username
+            !sessionUsername.isNullOrBlank() && sessionUsername.contains("@") -> sessionUsername
             name.isNotBlank() && name.contains("@") -> name
             accountId.isNotBlank() && accountId.contains("@") -> accountId
             accountId.isNotBlank() -> accountId

@@ -603,7 +603,14 @@ fun AppNavGraph(
                 initialTo = prefill?.to.orEmpty(),
                 initialSubject = prefill?.subject.orEmpty(),
                 initialBody = prefill?.body.orEmpty(),
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onPostSendWarning = { warning ->
+                    android.widget.Toast.makeText(
+                        application,
+                        warning,
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
             )
         }
 

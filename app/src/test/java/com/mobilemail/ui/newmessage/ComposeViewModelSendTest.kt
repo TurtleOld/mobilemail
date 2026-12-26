@@ -4,6 +4,7 @@ package com.mobilemail.ui.newmessage
 
 import com.mobilemail.data.security.StoredComposeDraft
 import com.mobilemail.domain.common.Result
+import com.mobilemail.ui.common.NotificationState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -254,6 +255,55 @@ class ComposeViewModelSendTest : ComposeViewModelTestBase() {
         assertTrue(viewModel.uiState.value.isSent)
         assertNull(openDraftStore(storeFile).snapshot())
         assertTrue(viewModel.uiState.value.attachments.isEmpty())
+    }
+
+    @Test
+    fun `delivery polling continues past queued smtpReply until final delivered status`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val storeFile = File(tempDir, "send-poll-queued.json")
+        val statusQueue = ArrayDeque(
+            listOf(
+                com.mobilemail.domain.model.EmailSubmissionStatus(
+                    id = "submission-1",
+                    emailId = "email-1",
+                    delivered = null,
+                    failed = null,
+                    lastStatusText = "250 2.0.0 Queued"
+                ),
+                com.mobilemail.domain.model.EmailSubmissionStatus(
+                    id = "submission-1",
+                    emailId = "email-1",
+                    delivered = true,
+                    failed = false,
+                    lastStatusText = "250 2.0.0 Delivered"
+                )
+            )
+        )
+        var statusCalls = 0
+        val repository = RecordingRepository().apply {
+            sendResult = Result.Success("submission-1")
+            onGetEmailSubmissionStatus = {
+                statusCalls += 1
+                Result.Success(statusQueue.removeFirst())
+            }
+        }
+        val viewModel = createViewModel(repository, draftStore = openDraftStore(storeFile))
+        viewModel.updateTo("recipient@example.com")
+        viewModel.updateSubject("Тема")
+        viewModel.updateBody("Текст")
+
+        viewModel.sendMessage(
+            to = listOf("recipient@example.com"),
+            subject = "Тема",
+            body = "Текст",
+            onSuccess = {}
+        )
+        advanceUntilIdle()
+
+        assertEquals(2, statusCalls)
+        val notification = viewModel.uiState.value.notification as NotificationState.Snackbar
+        assertTrue("Expected final delivered message, got: ${notification.message}", notification.message.contains("доставлено"))
+        assertTrue("Expected SMTP reply detail, got: ${notification.message}", notification.message.contains("250 2.0.0 Delivered"))
     }
 
     private suspend fun ComposeViewModel.awaitSendFinished() {
