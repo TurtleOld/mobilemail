@@ -99,6 +99,33 @@ interface JmapApi {
     ): String
 
     /**
+     * Отправляет письмо и возвращает [JmapSendResult] вместе с необязательным предупреждением,
+     * если сервер принял отправку, но неявный `onSuccessUpdateEmail` не обновил письмо.
+     */
+    @Suppress("LongParameterList")
+    suspend fun sendEmailWithResult(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<com.mobilemail.data.model.Attachment> = emptyList(),
+        draftId: String? = null,
+        accountId: String? = null,
+        onBeforeSubmission: (suspend () -> Unit)? = null
+    ): JmapSendResult = JmapSendResult(
+        submissionId = sendEmail(
+            from = from,
+            to = to,
+            subject = subject,
+            body = body,
+            attachments = attachments,
+            draftId = draftId,
+            accountId = accountId,
+            onBeforeSubmission = onBeforeSubmission
+        )
+    )
+
+    /**
      * Возвращает информацию о доставке для submissionId (если сервер поддерживает EmailSubmission/get).
      */
     suspend fun getEmailSubmission(
@@ -116,3 +143,8 @@ interface JmapApi {
         accountId: String? = null
     ): String
 }
+
+data class JmapSendResult(
+    val submissionId: String,
+    val updateWarning: String? = null
+)

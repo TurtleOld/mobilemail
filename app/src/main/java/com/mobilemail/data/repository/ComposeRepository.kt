@@ -8,6 +8,7 @@ import com.mobilemail.data.model.EmailSubmissionStatus
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.model.toData
 import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.domain.repository.SendMessageResult
 import com.mobilemail.domain.model.Attachment as DomainAttachment
 import com.mobilemail.domain.model.EmailSubmissionStatus as DomainEmailSubmissionStatus
 
@@ -23,7 +24,22 @@ class ComposeRepository(
         attachments: List<DomainAttachment>,
         draftId: String?,
         onBeforeSubmission: (suspend () -> Unit)?
-    ): Result<String> = runCatchingSuspend {
+    ): Result<String> = when (
+        val result = sendMessageWithResult(from, to, subject, body, attachments, draftId, onBeforeSubmission)
+    ) {
+        is Result.Success -> Result.Success(result.data.submissionId)
+        is Result.Error -> result
+    }
+
+    override suspend fun sendMessageWithResult(
+        from: String,
+        to: List<String>,
+        subject: String,
+        body: String,
+        attachments: List<DomainAttachment>,
+        draftId: String?,
+        onBeforeSubmission: (suspend () -> Unit)?
+    ): Result<SendMessageResult> = runCatchingSuspend {
         val session = jmapClient.getSession()
         val accountId = session.primaryAccounts?.mail
             ?: session.accounts.keys.firstOrNull()
@@ -31,7 +47,7 @@ class ComposeRepository(
 
         require(to.isNotEmpty()) { "Не указан получатель" }
 
-        jmapClient.sendEmail(
+        val sendResult = jmapClient.sendEmailWithResult(
             from = from,
             to = to,
             subject = subject,
@@ -40,6 +56,10 @@ class ComposeRepository(
             draftId = draftId,
             accountId = accountId,
             onBeforeSubmission = onBeforeSubmission
+        )
+        SendMessageResult(
+            submissionId = sendResult.submissionId,
+            updateWarning = sendResult.updateWarning
         )
     }
 

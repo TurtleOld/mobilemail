@@ -7,6 +7,7 @@ import com.mobilemail.testing.TestTls
 import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -14,7 +15,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 /**
- * Проверяет, что замена версии черновика не теряет его при частичном успехе Email/set.
+ * Проверяет безопасную двухшаговую замену черновика: по RFC 8620 §5.3 create и destroy
+ * в одном Email/set независимы, поэтому старый черновик удаляется только после создания нового.
  */
 class JmapOAuthClientDraftReplacementTest {
 
@@ -50,7 +52,9 @@ class JmapOAuthClientDraftReplacementTest {
                 )
                 fail("Expected rejected creation to fail")
             } catch (expected: Exception) {
-                assertTrue(expected.message.orEmpty().contains("quota exceeded"))
+                val message = expected.message.orEmpty()
+                assertTrue("Expected type in error message: $message", message.contains("overQuota"))
+                assertTrue("Expected description in error message: $message", message.contains("quota exceeded"))
             }
 
             val requestBodies = requestBodies(server)
@@ -178,6 +182,39 @@ class JmapOAuthClientDraftReplacementTest {
         }
     }
 
+    @Test
+    fun `saveDraft omits destroy when creating a brand new draft`() = runTest {
+        val server = TestTls.httpsServer()
+        server.start()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(sessionResponse(server)))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(draftsMailboxResponse))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"methodResponses":[["Email/set", {"created":{"draft":{"id":"newDraft"}}}, "d1"]]}"""
+            )
+        )
+        try {
+            val client = jmapClient(server)
+
+            val savedId = client.saveDraft(
+                from = "user@example.com",
+                to = listOf("rcpt@example.com"),
+                subject = "Subject",
+                body = "Body",
+                attachments = emptyList(),
+                draftId = null,
+                accountId = "acc1"
+            )
+
+            assertEquals("newDraft", savedId)
+            val setJson = JSONObject(requestBodies(server).last())
+            val setParams = setJson.getJSONArray("methodCalls").getJSONArray(0).getJSONObject(1)
+            assertFalse("New draft must not send destroy", setParams.has("destroy"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     private fun requestBodies(server: MockWebServer): List<String> =
         (0 until server.requestCount).map { server.takeRequest().body.readUtf8() }
 
@@ -214,7 +251,7 @@ class JmapOAuthClientDraftReplacementTest {
                 }
               },
               "primaryAccounts": {
-                "mail": "acc1"
+                "urn:ietf:params:jmap:mail": "acc1"
               }
             }
         """.trimIndent()

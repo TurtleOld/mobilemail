@@ -101,6 +101,7 @@ internal class RecordingRepository : IComposeRepository {
     var saveFailure: Throwable? = null
     var savedDraftId: String? = null
     var sendResult: Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
+    var onGetEmailSubmissionStatus: (suspend (String) -> Result<EmailSubmissionStatus>)? = null
 
     override suspend fun saveDraft(
         from: String,
@@ -164,7 +165,8 @@ internal class RecordingRepository : IComposeRepository {
     }
 
     override suspend fun getEmailSubmissionStatus(submissionId: String): Result<EmailSubmissionStatus> =
-        Result.Error(IllegalStateException("статус не ожидался"))
+        onGetEmailSubmissionStatus?.invoke(submissionId)
+            ?: Result.Error(IllegalStateException("статус не ожидался"))
 }
 
 internal data class SavedDraft(

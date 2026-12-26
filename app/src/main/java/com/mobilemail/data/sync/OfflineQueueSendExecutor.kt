@@ -1,11 +1,13 @@
 package com.mobilemail.data.sync
 
+import android.util.Log
 import com.mobilemail.data.local.dao.PendingOperationDao
 import com.mobilemail.data.model.Attachment
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.common.fold
 import com.mobilemail.domain.model.toDomain
 import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.util.LogRedactor
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -55,7 +57,7 @@ internal object OfflineQueueSendExecutor {
                 uploaded
             }
         }
-        return repository.sendMessage(
+        return repository.sendMessageWithResult(
             from = fromEmail,
             to = to,
             subject = json.optString("subject"),
@@ -65,7 +67,14 @@ internal object OfflineQueueSendExecutor {
             onBeforeSubmission = onBeforeSubmission
         ).fold(
             onError = { Result.Error(it) },
-            onSuccess = {
+            onSuccess = { sendResult ->
+                if (!sendResult.updateWarning.isNullOrBlank()) {
+                    Log.w(
+                        "OfflineQueueSendExecutor",
+                        "Письмо отправлено, но обновление черновика не выполнено: " +
+                            LogRedactor.redact("submissionId=${sendResult.submissionId}, warning=${sendResult.updateWarning}")
+                    )
+                }
                 Result.Success(Unit)
             }
         )

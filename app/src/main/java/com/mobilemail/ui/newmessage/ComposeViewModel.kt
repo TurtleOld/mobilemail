@@ -23,6 +23,7 @@ import com.mobilemail.ui.common.ErrorMapper
 import com.mobilemail.ui.common.FeatureScreenUiState
 import com.mobilemail.ui.common.NotificationState
 import com.mobilemail.ui.common.SnackbarDuration
+import com.mobilemail.util.LogRedactor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collect
@@ -66,6 +67,7 @@ class ComposeViewModel(
     val uiState: StateFlow<ComposeUiState> = _uiState
 
     private var repository: IComposeRepository? = null
+    private var pendingPostSendWarning: String? = null
 
     private val attachmentStore by lazy {
         attachmentStoreOverride ?: OfflineAttachmentStorage.forContext(getApplication())
@@ -241,7 +243,8 @@ class ComposeViewModel(
         to: List<String>,
         subject: String,
         body: String,
-        onSuccess: () -> Unit
+        onSuccess: () -> Unit,
+        onPostSendWarning: (String) -> Unit = {}
     ) {
         if (_uiState.value.isSending || _uiState.value.isSent || _uiState.value.isDiscarded) return
         val recipients = to.map { it.trim() }.filter { it.isNotBlank() }
@@ -284,7 +287,7 @@ class ComposeViewModel(
                     body = trimmedBody,
                     attachments = resolvedAttachments
                 )
-                dispatchSend(snapshot, onSuccess)
+                dispatchSend(snapshot, onSuccess, onPostSendWarning)
             }
         }
     }
@@ -311,13 +314,21 @@ class ComposeViewModel(
         return true
     }
 
-    private suspend fun dispatchSend(snapshot: DraftSnapshot, onSuccess: () -> Unit) {
+    private suspend fun dispatchSend(
+        snapshot: DraftSnapshot,
+        onSuccess: () -> Unit,
+        onPostSendWarning: (String) -> Unit
+    ) {
+        pendingPostSendWarning = null
         draftSync.send(snapshot).fold(
             onError = { e ->
+                pendingPostSendWarning = null
                 Log.e("ComposeViewModel", "Ошибка отправки письма", e)
                 handleSendError(e, snapshot, onSuccess)
             },
             onSuccess = { submissionId ->
+                val warning = pendingPostSendWarning
+                pendingPostSendWarning = null
                 Log.d("ComposeViewModel", "EmailSubmission создан, submissionId=$submissionId")
                 _uiState.value = _uiState.value.copy(isSent = true)
                 // Подтверждённая отправка — единственный момент, когда копии точно больше не нужны.
@@ -325,15 +336,23 @@ class ComposeViewModel(
                     getApplication(),
                     snapshot.attachments.mapNotNull { it.localFilePath }
                 )
+                val notification = if (warning != null) {
+                    NotificationState.Snackbar(message = warning, duration = SnackbarDuration.Long)
+                } else {
+                    NotificationState.Snackbar(
+                        message = "Письмо отправлено (submissionId=$submissionId). Проверяем доставку...",
+                        duration = SnackbarDuration.Short
+                    )
+                }
                 _uiState.value = _uiState.value.copy(
                     isSent = true,
                     attachments = emptyList(),
                     missingAttachmentIds = emptySet(),
-                    notification = NotificationState.Snackbar(
-                        message = "Письмо отправлено (submissionId=$submissionId). Проверяем доставку...",
-                        duration = SnackbarDuration.Short
-                    )
+                    notification = notification
                 )
+                if (warning != null) {
+                    onPostSendWarning(warning)
+                }
                 onSuccess()
                 viewModelScope.launch { pollSubmissionStatus(submissionId) }
             }
@@ -664,13 +683,26 @@ class ComposeViewModel(
 
     private suspend fun sendRemotely(snapshot: DraftSnapshot, draftId: String?): Result<String> {
         val repo = repository ?: return Result.Error(IllegalStateException("Клиент ещё не готов"))
-        return repo.sendMessage(
+        return repo.sendMessageWithResult(
             from = email,
             to = snapshot.to,
             subject = snapshot.subject,
             body = snapshot.body,
             attachments = snapshot.attachments,
             draftId = draftId
+        ).fold(
+            onError = { Result.Error(it) },
+            onSuccess = { sendResult ->
+                if (!sendResult.updateWarning.isNullOrBlank()) {
+                    Log.w(
+                        "ComposeViewModel",
+                        "Письмо отправлено, но обновление черновика не выполнено: " +
+                            LogRedactor.redact("submissionId=${sendResult.submissionId}, warning=${sendResult.updateWarning}")
+                    )
+                    pendingPostSendWarning = "Письмо отправлено, но не удалось переместить из черновиков"
+                }
+                Result.Success(sendResult.submissionId)
+            }
         )
     }
 
@@ -702,17 +734,18 @@ class ComposeViewModel(
     }
 
     private fun resolveSubmissionNotification(status: com.mobilemail.domain.model.EmailSubmissionStatus): NotificationState.Snackbar? {
-        val text = status.lastStatusText
-        if (!text.isNullOrBlank()) {
-            return NotificationState.Snackbar(message = "Статус доставки: $text", duration = SnackbarDuration.Long)
+        val text = status.lastStatusText?.takeIf { it.isNotBlank() }
+        return when {
+            status.failed == true -> NotificationState.Snackbar(
+                message = if (text != null) "Доставка письма не удалась: $text" else "Доставка письма не удалась",
+                duration = SnackbarDuration.Long
+            )
+            status.delivered == true -> NotificationState.Snackbar(
+                message = if (text != null) "Письмо доставлено: $text" else "Письмо доставлено",
+                duration = SnackbarDuration.Short
+            )
+            else -> null
         }
-        if (status.failed == true) {
-            return NotificationState.Snackbar(message = "Доставка письма не удалась", duration = SnackbarDuration.Long)
-        }
-        if (status.delivered == true) {
-            return NotificationState.Snackbar(message = "Письмо доставлено", duration = SnackbarDuration.Short)
-        }
-        return null
     }
 
     private suspend fun resolveAttachmentsForSend(attachments: List<Attachment>): List<Attachment>? {

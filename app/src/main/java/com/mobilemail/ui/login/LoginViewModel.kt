@@ -373,7 +373,7 @@ class LoginViewModel(
     private suspend fun requestDeviceCode(): com.mobilemail.data.oauth.DeviceCodeResponse {
         Log.d("LoginViewModel", "Requesting device code via DeviceFlowClient")
         val deviceCode = deviceFlowClient!!.requestDeviceCode(
-            scopes = listOf("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "offline_access")
+            scopes = DeviceFlowClient.DEFAULT_SCOPES
         )
         Log.d(
             "LoginViewModel",
