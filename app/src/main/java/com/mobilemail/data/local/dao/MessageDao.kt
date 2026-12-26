@@ -86,7 +86,8 @@ interface MessageDao {
                     messageIdHeaders = detailSource.messageIdHeaders,
                     inReplyToHeaders = detailSource.inReplyToHeaders,
                     referenceHeaders = detailSource.referenceHeaders,
-                    contentLoaded = detailSource.contentLoaded
+                    contentLoaded = detailSource.contentLoaded,
+                    inlineResources = detailSource.inlineResources
                 )
             }
             insertMessage(merged)

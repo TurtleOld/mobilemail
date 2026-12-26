@@ -36,6 +36,7 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         private val CLEAR_CACHE_ON_LOGOUT_KEY = booleanPreferencesKey("clear_cache_on_logout")
         private val SWIPE_RIGHT_ACTION_KEY = stringPreferencesKey("swipe_right_action")
         private val SWIPE_LEFT_ACTION_KEY  = stringPreferencesKey("swipe_left_action")
+        private val COLLAPSE_THREADS_KEY = booleanPreferencesKey("collapse_threads")
         const val OAUTH_METADATA_TTL_MILLIS = 24 * 60 * 60 * 1000L
     }
 
@@ -244,6 +245,20 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
     suspend fun setClearCacheOnLogout(enabled: Boolean) {
         dataStore.edit { preferences ->
             preferences[CLEAR_CACHE_ON_LOGOUT_KEY] = enabled
+        }
+    }
+
+    val collapseThreads: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[COLLAPSE_THREADS_KEY] ?: true
+    }
+
+    suspend fun isCollapseThreadsEnabled(): Boolean {
+        return dataStore.data.first()[COLLAPSE_THREADS_KEY] ?: true
+    }
+
+    suspend fun setCollapseThreads(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[COLLAPSE_THREADS_KEY] = enabled
         }
     }
 

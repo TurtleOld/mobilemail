@@ -4,8 +4,10 @@ import com.mobilemail.data.model.EmailQueryResult
 import com.mobilemail.data.model.JmapEmail
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
+import com.mobilemail.data.model.JmapThread
 import java.io.File
 
+@Suppress("TooManyFunctions")
 interface JmapApi {
     suspend fun getSession(): JmapSession
 
@@ -51,6 +53,16 @@ interface JmapApi {
     ): List<JmapEmail>
 
     /**
+     * Загружает тред через JMAP `Thread/get`.
+     * Возвращает null, если сервер не вернул тред (или реализация не поддерживает метод).
+     */
+    suspend fun getThread(threadId: String, accountId: String? = null): JmapThread? = null
+
+    /** Загружает несколько тредов одним запросом `Thread/get`. */
+    suspend fun getThreads(ids: List<String>, accountId: String? = null): List<JmapThread> =
+        ids.mapNotNull { getThread(it, accountId) }
+
+    /**
      * Email/query + Email/get в одном batch-запросе с back-reference #ids.
      * Эквивалентен паре queryEmails + getEmails, но делает один round-trip.
      */
@@ -88,6 +100,30 @@ interface JmapApi {
         )
         return JmapEmailBatchResult(queryResult = queryResult, emails = emails, emailState = null)
     }
+
+    /**
+     * Вариант [queryAndGetEmailsWithState] с флагом JMAP `collapseThreads`.
+     * Реализации без поддержки группировки работают как обычно.
+     */
+    @Suppress("LongParameterList")
+    suspend fun queryAndGetEmailsWithState(
+        mailboxId: String?,
+        accountId: String?,
+        position: Int,
+        limit: Int,
+        filter: Map<String, Any>?,
+        searchText: String?,
+        properties: List<String>?,
+        collapseThreads: Boolean
+    ): JmapEmailBatchResult = queryAndGetEmailsWithState(
+        mailboxId = mailboxId,
+        accountId = accountId,
+        position = position,
+        limit = limit,
+        filter = filter,
+        searchText = searchText,
+        properties = properties
+    )
 
     /**
      * Sets keywords whose value is true and removes those whose value is false,

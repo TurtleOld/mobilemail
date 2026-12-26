@@ -35,6 +35,26 @@ object Mappers {
     )
 
     fun JmapEmail.toMessageListItem(parseAttachments: (Any?) -> List<Attachment>): MessageListItem {
+        val hasRealAttachments = if (bodyStructure != null) {
+            runCatching { parseAttachments(bodyStructure).isNotEmpty() }.getOrDefault(hasAttachment == true)
+        } else {
+            hasAttachment == true
+        }
+        return toMessageListItemWithAttachments(hasRealAttachments)
+    }
+
+    fun JmapEmail.toMessageListItem(): MessageListItem {
+        val hasRealAttachments = when {
+            attachments != null -> AttachmentParser.parseAttachments(this).isNotEmpty()
+            bodyStructure != null -> runCatching {
+                AttachmentParser.parseAttachments(bodyStructure).isNotEmpty()
+            }.getOrDefault(hasAttachment == true)
+            else -> hasAttachment == true
+        }
+        return toMessageListItemWithAttachments(hasRealAttachments)
+    }
+
+    private fun JmapEmail.toMessageListItemWithAttachments(hasRealAttachments: Boolean): MessageListItem {
         val from = from?.firstOrNull() ?: EmailAddress(email = "unknown")
         val cleanFrom = EmailAddress(
             name = from.name?.takeIf { it.isNotBlank() && it != "null" },
@@ -43,11 +63,6 @@ object Mappers {
         val isUnread = keywords?.get("\$seen") != true
         val isStarred = keywords?.get("\$flagged") == true
         val isImportant = keywords?.get("\$important") == true
-        val hasRealAttachments = if (bodyStructure != null) {
-            runCatching { parseAttachments(bodyStructure).isNotEmpty() }.getOrDefault(hasAttachment == true)
-        } else {
-            hasAttachment == true
-        }
         return MessageListItem(
             id = id,
             threadId = threadId,
@@ -65,19 +80,36 @@ object Mappers {
         )
     }
 
-    fun toMessageDetailWithAttachments(email: JmapEmail): MessageDetail =
-        email.toMessageDetail(AttachmentParser::parseAttachments)
+    fun toMessageDetailWithAttachments(email: JmapEmail): MessageDetail = email.toMessageDetail()
+
+    fun JmapEmail.toMessageDetail(): MessageDetail = buildMessageDetail(
+        attachments = AttachmentParser.parseAttachments(this),
+        inlineResources = AttachmentParser.parseInlineResources(this),
+        pendingUnread = null
+    )
 
     fun JmapEmail.toMessageDetail(
         parseAttachments: (Any?) -> List<Attachment>,
         pendingUnread: Boolean? = null
     ): MessageDetail {
-        val cleanFrom = cleanAddress(from?.firstOrNull())
         val attachments = if (bodyStructure != null) {
             runCatching { parseAttachments(bodyStructure) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
+        return buildMessageDetail(
+            attachments = attachments,
+            inlineResources = AttachmentParser.parseInlineResources(this),
+            pendingUnread = pendingUnread
+        )
+    }
+
+    private fun JmapEmail.buildMessageDetail(
+        attachments: List<Attachment>,
+        inlineResources: List<com.mobilemail.data.model.InlineResource>,
+        pendingUnread: Boolean?
+    ): MessageDetail {
+        val cleanFrom = cleanAddress(from?.firstOrNull())
         val (textBody, htmlBody) = parseBodyText()
         val isUnreadFromServer = keywords?.get("\$seen") != true
         val isStarred = keywords?.get("\$flagged") == true
@@ -103,7 +135,8 @@ object Mappers {
             ),
             messageId = messageId,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            inlineResources = inlineResources
         )
     }
 
@@ -192,7 +225,8 @@ object Mappers {
                 important = this.isImportant,
                 hasAttachments = this.hasAttachments
             ),
-            size = this.size
+            size = this.size,
+            threadCount = this.threadCount
         )
     }
 
@@ -221,7 +255,8 @@ object Mappers {
             ),
             messageId = MessageDetailCodec.decodeStringList(this.messageIdHeaders),
             inReplyTo = MessageDetailCodec.decodeStringList(this.inReplyToHeaders),
-            references = MessageDetailCodec.decodeStringList(this.referenceHeaders)
+            references = MessageDetailCodec.decodeStringList(this.referenceHeaders),
+            inlineResources = MessageDetailCodec.decodeInlineResources(this.inlineResources)
         )
     }
 
@@ -247,7 +282,8 @@ object Mappers {
             hasAttachments = this.flags.hasAttachments,
             size = this.size,
             textBody = null,
-            htmlBody = null
+            htmlBody = null,
+            threadCount = this.threadCount
         )
     }
 
@@ -282,7 +318,8 @@ object Mappers {
             messageIdHeaders = MessageDetailCodec.encodeStringList(this.messageId),
             inReplyToHeaders = MessageDetailCodec.encodeStringList(this.inReplyTo),
             referenceHeaders = MessageDetailCodec.encodeStringList(this.references),
-            contentLoaded = true
+            contentLoaded = true,
+            inlineResources = MessageDetailCodec.encodeInlineResources(this.inlineResources)
         )
     }
 
@@ -306,6 +343,7 @@ object Mappers {
         messageIdHeaders = MessageDetailCodec.encodeStringList(detail.messageId),
         inReplyToHeaders = MessageDetailCodec.encodeStringList(detail.inReplyTo),
         referenceHeaders = MessageDetailCodec.encodeStringList(detail.references),
-        contentLoaded = true
+        contentLoaded = true,
+        inlineResources = MessageDetailCodec.encodeInlineResources(detail.inlineResources)
     )
 }

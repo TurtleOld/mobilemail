@@ -1,6 +1,8 @@
 package com.mobilemail.data.repository
 
 import com.mobilemail.data.model.Attachment
+import com.mobilemail.data.model.InlineResource
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,5 +29,25 @@ class MessageDetailCodecAttachmentTest {
 
         assertTrue(decoded[0].isBlobId)
         assertFalse(decoded[1].isBlobId)
+    }
+
+    @Test
+    fun `inline resources survive cache round trip`() {
+        val resources = listOf(
+            InlineResource(
+                contentId = "logo@cid",
+                blobId = "blob-inline",
+                mime = "image/png",
+                size = 12,
+                filename = "logo.png"
+            )
+        )
+
+        val decoded = MessageDetailCodec.decodeInlineResources(
+            MessageDetailCodec.encodeInlineResources(resources)
+        )
+
+        assertEquals(resources, decoded)
+        assertTrue(MessageDetailCodec.decodeInlineResources(null).isEmpty())
     }
 }

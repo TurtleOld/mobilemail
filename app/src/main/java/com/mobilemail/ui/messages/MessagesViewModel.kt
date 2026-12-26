@@ -59,6 +59,7 @@ data class MessagesUiState(
     val queueAttentionCount: Int = 0,
     val hiddenMessageIds: Set<String> = emptySet(),
     val readStatusOverrides: Map<String, Boolean> = emptyMap(),
+    val collapseThreads: Boolean = true,
     override val error: AppError? = null,
     val selectedMessageIds: Set<String> = emptySet(),
     override val notification: NotificationState = NotificationState.None
@@ -90,8 +91,17 @@ class MessagesViewModel(
         Application,
         String,
         String
-    ) -> Flow<List<PendingOperationEntity>> = OfflineQueueManager::observeForAccount
+    ) -> Flow<List<PendingOperationEntity>> = OfflineQueueManager::observeForAccount,
+    collapseThreadsFlowOverride: Flow<Boolean>? = null
 ) : ViewModel() {
+
+    private val collapseThreadsFlow: Flow<Boolean> = collapseThreadsFlowOverride ?: run {
+        if (repositoryOverride == null) {
+            com.mobilemail.data.preferences.PreferencesManager(app).collapseThreads
+        } else {
+            kotlinx.coroutines.flow.flowOf(false)
+        }
+    }
 
     private var repository: MailRepository? = null
     private var messageActionsRepository: MessageActionsRepository? = null
@@ -112,9 +122,10 @@ class MessagesViewModel(
 
     val pagedMessages: Flow<PagingData<MessageListItem>> = combine(
         _uiState.map { it.selectedFolder?.id }.distinctUntilChanged(),
-        pagingRefreshTrigger
-    ) { folderId, refreshVersion -> folderId to refreshVersion }
-        .flatMapLatest { (folderId, _) ->
+        pagingRefreshTrigger,
+        collapseThreadsFlow
+    ) { folderId, refreshVersion, collapseThreads -> Triple(folderId, refreshVersion, collapseThreads) }
+        .flatMapLatest { (folderId, _, collapseThreads) ->
             val repo = repository
             if (folderId == null || repo == null) {
                 kotlinx.coroutines.flow.flowOf(PagingData.empty())
@@ -126,7 +137,7 @@ class MessagesViewModel(
                         prefetchDistance = 10,
                         enablePlaceholders = false
                     ),
-                    pagingSourceFactory = { MailPagingSource(repo, folderId) }
+                    pagingSourceFactory = { MailPagingSource(repo, folderId, collapseThreads) }
                 ).flow
             }
         }
@@ -134,6 +145,7 @@ class MessagesViewModel(
 
     init {
         observeQueueStats()
+        observeCollapseThreads()
         viewModelScope.launch {
             if (repositoryOverride != null) {
                 repository = repositoryOverride
@@ -814,6 +826,18 @@ class MessagesViewModel(
                     )
                 }
             )
+        }
+    }
+
+    private fun observeCollapseThreads() {
+        viewModelScope.launch {
+            collapseThreadsFlow.collect { enabled ->
+                val changed = _uiState.value.collapseThreads != enabled
+                _uiState.value = _uiState.value.copy(collapseThreads = enabled)
+                if (changed && repository != null) {
+                    pagingRefreshTrigger.value += 1
+                }
+            }
         }
     }
 

@@ -34,6 +34,7 @@ internal fun MessageBodySection(
     message: MessageDetail,
     isExpandedLayout: Boolean,
     modifier: Modifier = Modifier,
+    inlineFiles: Map<String, String> = emptyMap(),
 ) {
     val context = LocalContext.current
     val preferencesManager = remember(context) { PreferencesManager(context) }
@@ -53,7 +54,10 @@ internal fun MessageBodySection(
                     blockRemoteLoads = blockRemoteLoads
                 )
             }
-            val contentKey = "${message.id}:$blockRemoteLoads:${adaptedHtml.hashCode()}"
+            val inlineSources = remember(message.inlineResources, inlineFiles) {
+                HtmlInlineImageResolver.buildSources(message.inlineResources, inlineFiles)
+            }
+            val contentKey = "${message.id}:$blockRemoteLoads:${adaptedHtml.hashCode()}:${inlineSources.hashCode()}"
 
             if (blockRemoteLoads && hasRemoteContent) {
                 RemoteContentBlockedCard(
@@ -70,6 +74,7 @@ internal fun MessageBodySection(
                 isExpandedLayout = isExpandedLayout,
                 blockRemoteLoads = blockRemoteLoads,
                 isDarkTheme = isSystemInDarkTheme(),
+                inlineImages = inlineSources,
             )
         } ?: message.body.text?.let { text ->
             ClickableTextWithLinks(

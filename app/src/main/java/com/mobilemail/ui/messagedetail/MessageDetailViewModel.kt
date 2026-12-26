@@ -14,9 +14,12 @@ import com.mobilemail.domain.model.FolderRole
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.model.MessageFolderPolicy
 import com.mobilemail.data.repository.AttachmentRepository
+import com.mobilemail.data.repository.ComposeRepository
 import com.mobilemail.data.repository.IncomingAttachmentStorage
 import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.data.repository.MessageActionsRepository
+import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.ui.messagedetail.content.HtmlInlineImageResolver
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.R
@@ -51,12 +54,25 @@ data class AttachmentProgress(
     val totalBytes: Long?
 )
 
+data class AttachmentPreview(
+    val attachmentId: String,
+    val filename: String,
+    val mimeType: String,
+    val filePath: String,
+    val kind: AttachmentPreviewKind
+)
+
 data class MessageDetailUiState(
     val message: MessageDetail? = null,
+    val threadMessages: List<MessageDetail> = emptyList(),
     val folders: List<Folder> = emptyList(),
     val sourceFolderId: String? = null,
     val isLoading: Boolean = false,
     val attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
+    val inlineFiles: Map<String, String> = emptyMap(),
+    val quickReplyText: String = "",
+    val isSendingQuickReply: Boolean = false,
+    val attachmentPreview: AttachmentPreview? = null,
     override val error: AppError? = null,
     override val notification: NotificationState = NotificationState.None
 ) : FeatureScreenUiState
@@ -75,12 +91,16 @@ class MessageDetailViewModel(
     private val sourceFolderId: String? = null,
     private val onOpenOutbox: () -> Unit = {},
     private val repositoryOverride: MailRepository? = null,
-    private val actionsRepositoryOverride: MessageActionsRepository? = null
+    private val actionsRepositoryOverride: MessageActionsRepository? = null,
+    private val composeRepositoryOverride: IComposeRepository? = null,
+    private val attachmentRepositoryOverride: AttachmentRepository? = null,
+    private val canUseAttachmentsOverride: (suspend () -> Boolean)? = null
 ) : AndroidViewModel(application) {
 
     private var repository: MailRepository? = null
     private var messageActionsRepository: MessageActionsRepository? = null
     private var attachmentRepository: AttachmentRepository? = null
+    private var composeRepository: IComposeRepository? = null
     private data class PendingReadStatusUpdate(
         val messageId: String,
         val isUnread: Boolean
@@ -116,7 +136,13 @@ class MessageDetailViewModel(
             PinLockState.isLocked.collect { locked ->
                 if (locked) {
                     attachmentJobs.forEach { it.cancel() }
-                    _uiState.update { it.copy(attachmentProgress = emptyMap()) }
+                    _uiState.update {
+                        it.copy(
+                            attachmentProgress = emptyMap(),
+                            inlineFiles = emptyMap(),
+                            attachmentPreview = null
+                        )
+                    }
                 }
             }
         }
@@ -124,6 +150,8 @@ class MessageDetailViewModel(
             if (repositoryOverride != null) {
                 repository = repositoryOverride
                 messageActionsRepository = actionsRepositoryOverride
+                composeRepository = composeRepositoryOverride
+                attachmentRepository = attachmentRepositoryOverride
             } else {
                 try {
                     val jmapClient = MailClientFactory.create(app, session.server, session.email, session.accountId)
@@ -149,6 +177,7 @@ class MessageDetailViewModel(
                         cache = IncomingAttachmentStorage.forContext(app),
                         accountKey = localAccountId
                     )
+                    composeRepository = ComposeRepository(jmapClient)
                 } catch (e: Exception) {
                     Log.e("MessageDetailViewModel", "Ошибка инициализации клиента: ${LogRedactor.redact(e.message)}")
                     _uiState.value = _uiState.value.copy(
@@ -223,19 +252,179 @@ class MessageDetailViewModel(
                     }
 
                     // Обновляем UI с правильным статусом
+                    val displayedMessage = if (shouldMarkRead) {
+                        // Если было непрочитанным, сразу обновляем статус в UI
+                        message.copy(flags = message.flags.copy(unread = false))
+                    } else {
+                        message
+                    }
                     _uiState.value = _uiState.value.copy(
-                        message = if (shouldMarkRead) {
-                            // Если было непрочитанным, сразу обновляем статус в UI
-                            message.copy(flags = message.flags.copy(unread = false))
-                        } else {
-                            message
-                        },
+                        message = displayedMessage,
+                        threadMessages = listOf(displayedMessage),
                         isLoading = false
                     )
+                    loadThreadMessages(mailRepository, displayedMessage)
+                    preloadInlineImages(listOf(displayedMessage))
                 }
             )
         }
     }
+
+    private fun loadThreadMessages(mailRepository: MailRepository, primary: MessageDetail) {
+        if (primary.threadId.isBlank()) return
+        viewModelScope.launch {
+            mailRepository.getThreadMessages(primary.threadId).fold(
+                onError = { e ->
+                    Log.d("MessageDetailViewModel", "Тред не загружен: ${LogRedactor.redact(e.message)}")
+                },
+                onSuccess = { thread ->
+                    if (thread.isEmpty()) return@fold
+                    val currentPrimary = _uiState.value.message?.takeIf { it.id == primary.id }
+                    val merged = thread.map { item ->
+                        if (currentPrimary != null && item.id == currentPrimary.id) {
+                            item.copy(flags = item.flags.copy(
+                                unread = currentPrimary.flags.unread,
+                                starred = currentPrimary.flags.starred
+                            ))
+                        } else {
+                            item
+                        }
+                    }.sortedBy { it.date.time }
+                    _uiState.update { it.copy(threadMessages = merged) }
+                    preloadInlineImages(merged)
+                }
+            )
+        }
+    }
+
+    private fun preloadInlineImages(messages: List<MessageDetail>) {
+        val repo = attachmentRepository ?: return
+        val resources = messages.flatMap { it.inlineResources }
+            .filter { it.blobId.isNotBlank() && HtmlInlineImageResolver.isAllowedMimeType(it.mime) }
+            .distinctBy { it.blobId }
+        if (resources.isEmpty()) return
+        launchAttachmentTask {
+            val downloaded = mutableMapOf<String, String>()
+            resources.forEach { resource ->
+                val filename = resource.filename ?: "inline_${resource.blobId.take(16)}"
+                val result = try {
+                    repo.downloadAttachment(resource.blobId, filename) { _, _ -> }
+                } catch (e: Exception) {
+                    Log.w("MessageDetailViewModel", "Ошибка загрузки встроенного изображения: ${LogRedactor.redact(e.message)}")
+                    return@forEach
+                }
+                result.fold(
+                    onError = { e ->
+                        Log.w("MessageDetailViewModel", "Встроенное изображение не загружено: ${LogRedactor.redact(e.message)}")
+                    },
+                    onSuccess = { file -> downloaded[resource.blobId] = file.absolutePath }
+                )
+            }
+            if (downloaded.isEmpty() || isCleared) return@launchAttachmentTask
+            if (!canUseAttachments()) return@launchAttachmentTask
+            _uiState.update { state ->
+                state.copy(inlineFiles = state.inlineFiles + downloaded)
+            }
+        }
+    }
+
+    fun updateQuickReply(text: String) {
+        if (_uiState.value.isSendingQuickReply) return
+        _uiState.update { it.copy(quickReplyText = text) }
+    }
+
+    @Suppress("ReturnCount")
+    fun sendQuickReply() {
+        val state = _uiState.value
+        if (state.isSendingQuickReply) return
+        val text = state.quickReplyText.trim()
+        if (text.isEmpty()) {
+            showSnackbar(getStringSafe(R.string.detail_quick_reply_empty))
+            return
+        }
+        val threadMessages = state.threadMessages.ifEmpty { listOfNotNull(state.message) }
+        val lastMessage = threadMessages.lastOrNull() ?: return
+        val recipients = resolveQuickReplyRecipients(lastMessage, threadMessages)
+        if (recipients.isEmpty()) return
+        val compose = composeRepository ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingQuickReply = true) }
+            val ownIds = lastMessage.messageId.map { it.trim() }.filter { it.isNotBlank() }
+            val inherited = lastMessage.references.map { it.trim() }.filter { it.isNotBlank() }
+                .ifEmpty { lastMessage.inReplyTo.map { it.trim() }.filter { it.isNotBlank() } }
+            val references = (inherited + ownIds).distinct()
+            val subject = if (lastMessage.subject.startsWith(REPLY_SUBJECT_PREFIX, ignoreCase = true)) {
+                lastMessage.subject
+            } else {
+                "$REPLY_SUBJECT_PREFIX ${lastMessage.subject}"
+            }
+            val result = try {
+                compose.sendMessage(
+                    from = session.email,
+                    to = recipients,
+                    subject = subject,
+                    body = text,
+                    inReplyTo = ownIds,
+                    references = references
+                )
+            } catch (e: Exception) {
+                Result.Error(e)
+            }
+            if (isCleared) return@launch
+            _uiState.update { it.copy(isSendingQuickReply = false) }
+            result.fold(
+                onError = { e ->
+                    Log.e("MessageDetailViewModel", "Ошибка быстрого ответа: ${LogRedactor.redact(e.message)}")
+                    showSnackbar(
+                        getStringSafe(
+                            R.string.detail_quick_reply_failed,
+                            ErrorMapper.mapException(e).getUserMessage()
+                        )
+                    )
+                },
+                onSuccess = {
+                    _uiState.update { it.copy(quickReplyText = "") }
+                    showSnackbar(getStringSafe(R.string.detail_quick_reply_sent))
+                    val repo = repository
+                    if (repo != null) loadThreadMessages(repo, _uiState.value.message ?: lastMessage)
+                }
+            )
+        }
+    }
+
+    private fun resolveQuickReplyRecipients(
+        lastMessage: MessageDetail,
+        threadMessages: List<MessageDetail>
+    ): List<String> {
+        val ownEmail = session.email
+        val lastFrom = lastMessage.from.email.trim()
+        if (!lastFrom.equals(ownEmail, ignoreCase = true)) {
+            return listOf(lastFrom).filter { it.isNotBlank() }
+        }
+        val nonSelfRecipients = lastMessage.to
+            .map { it.email.trim() }
+            .filter { it.isNotBlank() && !it.equals(ownEmail, ignoreCase = true) }
+            .distinct()
+        if (nonSelfRecipients.isNotEmpty()) return nonSelfRecipients
+        val previousSender = threadMessages
+            .dropLast(1)
+            .lastOrNull { !it.from.email.trim().equals(ownEmail, ignoreCase = true) && it.from.email.isNotBlank() }
+            ?.from?.email?.trim()
+        return listOfNotNull(previousSender?.takeIf { it.isNotBlank() })
+    }
+
+    private fun showSnackbar(message: String) {
+        if (isCleared || message.isBlank()) return
+        _uiState.update {
+            it.copy(notification = NotificationState.Snackbar(
+                message = message,
+                duration = com.mobilemail.ui.common.SnackbarDuration.Short
+            ))
+        }
+    }
+
+    private fun getStringSafe(resId: Int, vararg args: Any): String =
+        runCatching { app.getString(resId, *args) }.getOrNull().orEmpty()
     
     private fun markAsReadSilently(initialMessage: com.mobilemail.domain.model.MessageDetail) {
         if (PinLockState.isLocked.value) return
@@ -586,6 +775,158 @@ class MessageDetailViewModel(
         _uiState.value = _uiState.value.copy(notification = NotificationState.None)
     }
 
+    fun dismissAttachmentPreview() {
+        _uiState.update { it.copy(attachmentPreview = null) }
+    }
+
+    @Suppress("ReturnCount")
+    fun previewAttachment(
+        attachmentId: String,
+        filename: String,
+        mimeType: String = "application/octet-stream",
+        isBlobId: Boolean = true
+    ) {
+        if (AttachmentSecurityPolicy.isInstallablePackage(filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
+        val kind = AttachmentPreviewPolicy.previewKind(filename, mimeType)
+        if (kind == AttachmentPreviewKind.EXTERNAL) {
+            openAttachment(attachmentId, filename, mimeType, isBlobId)
+            return
+        }
+        if (!isBlobId) {
+            showUnavailableAttachment()
+            return
+        }
+        launchAttachmentTask {
+            val repo = attachmentRepository ?: return@launchAttachmentTask
+            showSnackbar(getStringSafe(R.string.detail_attachment_opening, filename))
+            val result = try {
+                repo.downloadAttachment(attachmentId, filename) { downloaded, total ->
+                    updateAttachmentProgress(attachmentId, downloaded, total)
+                }
+            } finally {
+                clearAttachmentProgress(attachmentId)
+            }
+            result.fold(
+                onError = { e ->
+                    Log.e("MessageDetailViewModel", "Ошибка предпросмотра вложения: ${LogRedactor.redact(e.message)}")
+                    showSnackbar(
+                        getStringSafe(
+                            R.string.detail_attachment_download_failed,
+                            ErrorMapper.mapException(e).getUserMessage()
+                        )
+                    )
+                },
+                onSuccess = { file ->
+                    if (!canUseAttachments()) {
+                        _uiState.update { it.copy(notification = NotificationState.None) }
+                        return@fold
+                    }
+                    if (AttachmentSecurityPolicy.isBlockedStoredFile(file, filename, mimeType)) {
+                        showBlockedInstallableAttachment()
+                        return@fold
+                    }
+                    if (isCleared) return@fold
+                    _uiState.update {
+                        it.copy(
+                            attachmentPreview = AttachmentPreview(
+                                attachmentId = attachmentId,
+                                filename = filename,
+                                mimeType = mimeType,
+                                filePath = file.absolutePath,
+                                kind = kind
+                            ),
+                            notification = NotificationState.None
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    @Suppress("ReturnCount")
+    fun shareAttachment(
+        attachmentId: String,
+        filename: String,
+        mimeType: String = "application/octet-stream",
+        isBlobId: Boolean = true
+    ) {
+        if (AttachmentSecurityPolicy.isInstallablePackage(filename, mimeType)) {
+            showBlockedInstallableAttachment()
+            return
+        }
+        if (!isBlobId) {
+            showUnavailableAttachment()
+            return
+        }
+        launchAttachmentTask {
+            val repo = attachmentRepository ?: return@launchAttachmentTask
+            val result = try {
+                repo.downloadAttachment(attachmentId, filename) { downloaded, total ->
+                    updateAttachmentProgress(attachmentId, downloaded, total)
+                }
+            } finally {
+                clearAttachmentProgress(attachmentId)
+            }
+            result.fold(
+                onError = { e ->
+                    Log.e("MessageDetailViewModel", "Ошибка загрузки вложения: ${LogRedactor.redact(e.message)}")
+                    showSnackbar(
+                        getStringSafe(
+                            R.string.detail_attachment_download_failed,
+                            ErrorMapper.mapException(e).getUserMessage()
+                        )
+                    )
+                },
+                onSuccess = { file ->
+                    if (!canUseAttachments()) {
+                        _uiState.update { it.copy(notification = NotificationState.None) }
+                        return@fold
+                    }
+                    if (AttachmentSecurityPolicy.isBlockedStoredFile(file, filename, mimeType)) {
+                        showBlockedInstallableAttachment()
+                        return@fold
+                    }
+                    FileManager.getCacheUri(app, file).fold(
+                        onError = { e ->
+                            Log.e("MessageDetailViewModel", "Ошибка URI вложения: ${LogRedactor.redact(e.message)}")
+                            showSnackbar(getStringSafe(R.string.detail_attachment_share_failed))
+                        },
+                        onSuccess = { uri -> shareFile(uri, filename, mimeType) }
+                    )
+                }
+            )
+        }
+    }
+
+    private fun shareFile(uri: Uri, filename: String, mimeType: String) {
+        runCatching {
+            val mime = mimeType.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, filename)
+                clipData = android.content.ClipData.newRawUri(filename, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(
+                sendIntent,
+                getStringSafe(R.string.detail_attachment_share_chooser)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            app.startActivity(chooser)
+            if (!isCleared) {
+                _uiState.update { it.copy(notification = NotificationState.None) }
+            }
+        }.onFailure { error ->
+            Log.e("MessageDetailViewModel", "Ошибка отправки вложения: ${LogRedactor.redact(error.message)}")
+            showSnackbar(getStringSafe(R.string.detail_attachment_share_failed))
+        }
+    }
+
     fun clearError() {
         _uiState.value = _uiState.value.copy(error = null)
     }
@@ -879,6 +1220,7 @@ class MessageDetailViewModel(
     }
 
     private suspend fun canUseAttachments(): Boolean {
+        canUseAttachmentsOverride?.let { return it() }
         if (PinLockState.isLocked.value) return false
         val activeSession = preferencesManager.getSavedSession()
         val sessionMatches = activeSession != null &&
@@ -959,5 +1301,9 @@ class MessageDetailViewModel(
                 bytes / (1024.0 * 1024.0)
             )
         }
+    }
+
+    private companion object {
+        const val REPLY_SUBJECT_PREFIX = "Re:"
     }
 }

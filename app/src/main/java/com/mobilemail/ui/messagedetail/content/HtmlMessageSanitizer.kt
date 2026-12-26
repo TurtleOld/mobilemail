@@ -16,6 +16,11 @@ private val allowedImageDataUriRegex = Regex(
     option = RegexOption.IGNORE_CASE
 )
 
+private val allowedCidImageUriRegex = Regex(
+    pattern = "^cid:[A-Za-z0-9._%+@=~!*()-]{1,512}$",
+    option = RegexOption.IGNORE_CASE
+)
+
 private val htmlAllowlist: Safelist = Safelist.none()
     .addTags(
         "a", "b", "blockquote", "br", "caption", "cite", "code", "col", "colgroup",
@@ -39,7 +44,7 @@ private val htmlAllowlist: Safelist = Safelist.none()
     .addProtocols("a", "href", "http", "https", "mailto")
     .addProtocols("blockquote", "cite", "http", "https")
     .addProtocols("q", "cite", "http", "https")
-    .addProtocols("img", "src", "http", "https", "data")
+    .addProtocols("img", "src", "http", "https", "data", "cid")
     .preserveRelativeLinks(false)
 
 /**
@@ -62,10 +67,13 @@ internal fun sanitizeHtmlForWebView(rawHtml: String): String {
     val cleaned = Cleaner(htmlAllowlist).clean(parsed)
     cleaned.outputSettings(outputSettings)
 
-    // Restrict data: URIs on <img> to raster image types only.
+    // Restrict data: URIs on <img> to raster image types only, and keep only well-formed cid: refs.
     cleaned.select("img[src]").forEach { img ->
         val src = img.attr("src").trim()
         if (src.startsWith("data:", ignoreCase = true) && !allowedImageDataUriRegex.matches(src)) {
+            img.removeAttr("src")
+        }
+        if (src.startsWith("cid:", ignoreCase = true) && !allowedCidImageUriRegex.matches(src)) {
             img.removeAttr("src")
         }
     }

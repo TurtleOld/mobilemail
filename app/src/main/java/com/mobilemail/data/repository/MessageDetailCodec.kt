@@ -3,6 +3,7 @@ package com.mobilemail.data.repository
 import com.mobilemail.data.local.dao.MessageDao
 import com.mobilemail.data.model.Attachment
 import com.mobilemail.data.model.EmailAddress
+import com.mobilemail.data.model.InlineResource
 import com.mobilemail.data.model.MessageDetail
 import com.mobilemail.data.repository.Mappers.toMessageEntity
 import com.mobilemail.data.repository.Mappers.withMessageDetail
@@ -72,6 +73,46 @@ internal object MessageDetailCodec {
                                 .takeIf { it.isNotBlank() && it != "null" },
                             isUploaded = item.optBoolean("isUploaded", true),
                             isBlobId = item.optBoolean("isBlobId", false)
+                        )
+                    )
+                }
+            }
+        }.getOrNull() ?: emptyList()
+    }
+
+    fun encodeInlineResources(resources: List<InlineResource>): String? {
+        if (resources.isEmpty()) return null
+        val array = JSONArray()
+        resources.forEach { resource ->
+            val item = JSONObject()
+                .put("contentId", resource.contentId)
+                .put("blobId", resource.blobId)
+                .put("mime", resource.mime)
+                .put("size", resource.size)
+            resource.filename?.let { item.put("filename", it) }
+            array.put(item)
+        }
+        return array.toString()
+    }
+
+    fun decodeInlineResources(encoded: String?): List<InlineResource> {
+        if (encoded == null) return emptyList()
+        return runCatching {
+            val array = JSONArray(encoded)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val item = array.getJSONObject(index)
+                    val contentId = item.optString("contentId")
+                    val blobId = item.optString("blobId")
+                    if (contentId.isBlank() || blobId.isBlank()) continue
+                    add(
+                        InlineResource(
+                            contentId = contentId,
+                            blobId = blobId,
+                            mime = item.optString("mime"),
+                            size = item.optLong("size", 0),
+                            filename = item.optString("filename")
+                                .takeIf { it.isNotBlank() && it != "null" }
                         )
                     )
                 }

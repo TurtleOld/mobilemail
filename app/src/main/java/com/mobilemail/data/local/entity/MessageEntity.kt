@@ -49,5 +49,8 @@ data class MessageEntity(
     val inReplyToHeaders: String? = null,
     val referenceHeaders: String? = null,
     @ColumnInfo(defaultValue = "0")
-    val contentLoaded: Boolean = false
+    val contentLoaded: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val threadCount: Int = 1,
+    val inlineResources: String? = null
 )
