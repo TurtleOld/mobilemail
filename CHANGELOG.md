@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.3](https://github.com/TurtleOld/mobilemail/compare/v1.6.2...v1.6.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **jmap:** разрешить same-origin редиректы для JMAP-сессии ([#233](https://github.com/TurtleOld/mobilemail/issues/233)) ([98e4a96](https://github.com/TurtleOld/mobilemail/commit/98e4a96ad99ef786bb6c9dc416414754f7adaa68))
+
+
+### Performance Improvements
+
+* update baseline profile ([#230](https://github.com/TurtleOld/mobilemail/issues/230)) ([a629fba](https://github.com/TurtleOld/mobilemail/commit/a629fbae533af19034cc78d2c516bc1fd4217906))
+
 ## [1.6.2](https://github.com/TurtleOld/mobilemail/compare/v1.6.1...v1.6.2) (2026-12-26)
 
 
