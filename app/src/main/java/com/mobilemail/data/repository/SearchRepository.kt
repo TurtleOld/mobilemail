@@ -125,6 +125,13 @@ class SearchRepository(
         return runCatchingSuspend {
             val pendingActions = pendingLocalActions()
             val matchQuery = searchQuery.query.toFtsMatchQuery()
+            if (searchQuery.query.isNotBlank() && matchQuery == null) {
+                return@runCatchingSuspend SearchPage(
+                    items = emptyList(),
+                    nextPosition = null,
+                    hasMore = false
+                )
+            }
             val senderLike = searchQuery.senderQuery
                 .trim()
                 .lowercase()

@@ -105,6 +105,21 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE localAccountId = :localAccountId AND folderId = :folderId AND id IN (:messageIds)")
     suspend fun deleteMessagesByIdsChunk(messageIds: List<String>, folderId: String, localAccountId: String)
 
+    @Query("DELETE FROM messages WHERE localAccountId = :localAccountId AND id IN (:messageIds)")
+    suspend fun deleteMessagesByIdsAcrossFoldersChunk(messageIds: List<String>, localAccountId: String)
+
+    @Transaction
+    suspend fun deleteMessagesByIdsAcrossFolders(messageIds: List<String>, localAccountId: String) {
+        messageIds.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->
+            if (chunk.isNotEmpty()) {
+                deleteMessagesByIdsAcrossFoldersChunk(chunk, localAccountId)
+            }
+        }
+    }
+
+    @Query("DELETE FROM messages WHERE localAccountId = :localAccountId AND id = :messageId AND folderId NOT IN (:folderIds)")
+    suspend fun deleteMessageOutsideFolders(messageId: String, folderIds: List<String>, localAccountId: String)
+
     @Transaction
     suspend fun deleteMessagesByIds(messageIds: List<String>, folderId: String, localAccountId: String) {
         messageIds.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->

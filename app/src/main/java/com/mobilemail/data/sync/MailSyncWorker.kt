@@ -3,6 +3,7 @@ package com.mobilemail.data.sync
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -13,7 +14,6 @@ import com.mobilemail.data.local.database.AppDatabase
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.repository.MailRepository
-import com.mobilemail.domain.model.FolderRole
 
 data class MailSyncSummary(
     val syncedCount: Int,
@@ -55,19 +55,11 @@ class MailSyncWorker(
                 messageDao = database.messageDao(),
                 folderDao = database.folderDao(),
                 pendingOperationDao = database.pendingOperationDao(),
-                localAccountId = LocalAccountIdentity.of(session.server, session.email)
+                localAccountId = LocalAccountIdentity.of(session.server, session.email),
+                syncStateDao = database.syncStateDao(),
+                runInTransaction = { block -> database.withTransaction(block) }
             )
-            val inbox = repository.getFolders()
-                .getOrThrow()
-                .firstOrNull { it.role == FolderRole.INBOX }
-                ?: return MailSyncSummary(syncedCount = 0, failedCount = 0, skippedCount = 1)
-
-            repository.getMessagesPage(
-                folderId = inbox.id,
-                position = 0,
-                limit = MailSyncWorkPolicy.PAGE_SIZE,
-                forceRefresh = true
-            ).getOrThrow()
+            repository.syncChanges().getOrThrow()
             MailSyncSummary(syncedCount = 1, failedCount = 0, skippedCount = 0)
         } catch (error: OAuthTokenExpiredException) {
             Log.w("MailSyncWorker", "Skipping mail sync for expired session")
