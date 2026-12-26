@@ -11,6 +11,7 @@ import com.mobilemail.data.model.JmapAccount
 import com.mobilemail.data.model.JmapBodyPart
 import com.mobilemail.data.model.JmapCoreCapabilities
 import com.mobilemail.data.model.JmapEmail
+import com.mobilemail.data.model.JmapIdentity
 import com.mobilemail.data.model.JmapMailbox
 import com.mobilemail.data.model.JmapSession
 import com.mobilemail.data.model.JmapThread
@@ -536,6 +537,122 @@ class JmapOAuthClient(
         }
 
         return JmapMailboxListResult(mailboxes = mailboxes, state = state)
+    }
+
+    override suspend fun createMailbox(
+        name: String,
+        parentId: String?,
+        accountId: String?
+    ): String {
+        val targetAccountId = resolveAccountId(accountId)
+        val createObject = JSONObject().apply {
+            put("name", name.trim())
+            if (!parentId.isNullOrBlank()) put("parentId", parentId)
+        }
+        val methodCall = JSONArray().apply {
+            put("Mailbox/set")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("create", JSONObject().apply { put("new1", createObject) })
+            })
+            put("0")
+        }
+        val response = makeRequest(getApiUrl(), buildJmapRequest(methodCall))
+        val data = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val rejection = data.optJSONObject("notCreated")?.optJSONObject("new1")
+        if (rejection != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(rejection) ?: "unknown error"
+            error("Не удалось создать папку: $reason")
+        }
+        val created = data.optJSONObject("created")?.optJSONObject("new1")
+        return created?.optStringOrNull("id") ?: error("Сервер не вернул id созданной папки")
+    }
+
+    override suspend fun updateMailbox(
+        mailboxId: String,
+        name: String,
+        accountId: String?
+    ): Boolean {
+        val targetAccountId = resolveAccountId(accountId)
+        val methodCall = JSONArray().apply {
+            put("Mailbox/set")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("update", JSONObject().apply {
+                    put(mailboxId, JSONObject().apply { put("name", name.trim()) })
+                })
+            })
+            put("0")
+        }
+        val response = makeRequest(getApiUrl(), buildJmapRequest(methodCall))
+        val data = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val rejection = data.optJSONObject("notUpdated")?.optJSONObject(mailboxId)
+        if (rejection != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(rejection) ?: "unknown error"
+            error("Не удалось переименовать папку: $reason")
+        }
+        val updated = data.optJSONObject("updated")
+        if (updated == null || !updated.has(mailboxId)) {
+            error("Сервер не подтвердил переименование папки")
+        }
+        return true
+    }
+
+    override suspend fun deleteMailbox(mailboxId: String, accountId: String?): Boolean {
+        val targetAccountId = resolveAccountId(accountId)
+        val methodCall = JSONArray().apply {
+            put("Mailbox/set")
+            put(JSONObject().apply {
+                put("accountId", targetAccountId)
+                put("destroy", JSONArray().apply { put(mailboxId) })
+            })
+            put("0")
+        }
+        val response = makeRequest(getApiUrl(), buildJmapRequest(methodCall))
+        val data = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val rejection = data.optJSONObject("notDestroyed")?.optJSONObject(mailboxId)
+        if (rejection != null) {
+            val reason = JmapResponseValidator.extractSetErrorReason(rejection) ?: "unknown error"
+            error("Не удалось удалить папку: $reason")
+        }
+        val destroyed = data.optJSONArray("destroyed")
+        if (destroyed == null || (0 until destroyed.length()).none { destroyed.optString(it) == mailboxId }) {
+            error("Сервер не подтвердил удаление папки")
+        }
+        return true
+    }
+
+    override suspend fun getIdentities(accountId: String?): List<JmapIdentity> {
+        val targetAccountId = resolveAccountId(accountId)
+        val methodCall = JSONArray().apply {
+            put("Identity/get")
+            put(JSONObject().apply { put("accountId", targetAccountId) })
+            put("i1")
+        }
+        val response = makeRequest(
+            getApiUrl(),
+            buildJmapRequest(methodCall, extraCapabilities = listOf(CAPABILITY_SUBMISSION))
+        )
+        val data = response.getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1)
+        val list = data.optJSONArray("list") ?: return emptyList()
+        return List(list.length()) { index -> parseIdentity(list.getJSONObject(index)) }
+    }
+
+    private fun parseIdentity(json: JSONObject): JmapIdentity {
+        val replyToArray = json.optJSONArray("replyTo")
+        val replyTo = if (replyToArray == null) {
+            emptyList()
+        } else {
+            List(replyToArray.length()) { index ->
+                replyToArray.getJSONObject(index).optStringOrNull("email") ?: ""
+            }.filter { it.isNotBlank() }
+        }
+        return JmapIdentity(
+            id = json.optString("id"),
+            name = json.optStringOrNull("name"),
+            email = json.optStringOrNull("email") ?: "",
+            replyTo = replyTo
+        )
     }
 
     override suspend fun getMailboxChanges(
@@ -1399,7 +1516,8 @@ class JmapOAuthClient(
         cc: List<String> = emptyList(),
         bcc: List<String> = emptyList(),
         inReplyTo: List<String> = emptyList(),
-        references: List<String> = emptyList()
+        references: List<String> = emptyList(),
+        replyTo: List<String> = emptyList()
     ): JSONObject {
         val toArray = emailAddressArray(to)
         val ccArray = emailAddressArray(cc)
@@ -1438,6 +1556,9 @@ class JmapOAuthClient(
             }
             if (references.isNotEmpty()) {
                 put("references", JSONArray().apply { references.forEach { put(it) } })
+            }
+            if (replyTo.isNotEmpty()) {
+                put("replyTo", emailAddressArray(replyTo))
             }
             put("bodyStructure", bodyStructure)
             put("bodyValues", bodyValues)
@@ -1506,7 +1627,8 @@ class JmapOAuthClient(
         cc: List<String> = emptyList(),
         bcc: List<String> = emptyList(),
         inReplyTo: List<String> = emptyList(),
-        references: List<String> = emptyList()
+        references: List<String> = emptyList(),
+        replyTo: List<String> = emptyList()
     ): DraftSaveResult {
         Log.d(
             "JmapOAuthClient",
@@ -1530,7 +1652,8 @@ class JmapOAuthClient(
             cc = cc,
             bcc = bcc,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            replyTo = replyTo
         )
 
         val setParams = JSONObject().apply {
@@ -1708,7 +1831,9 @@ class JmapOAuthClient(
         cc: List<String>,
         bcc: List<String>,
         inReplyTo: List<String>,
-        references: List<String>
+        references: List<String>,
+        identityId: String?,
+        replyTo: List<String>
     ): JmapSendResult {
         Log.d(
             "JmapOAuthClient",
@@ -1728,18 +1853,20 @@ class JmapOAuthClient(
             cc = cc,
             bcc = bcc,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            replyTo = replyTo
         )
         val resolvedDraftId = draftResult.draftId
 
-        val identityId = getIdentityId(targetAccountId, from)
-        if (identityId.isBlank()) error("Не удалось определить identityId для отправки")
+        val resolvedIdentityId = identityId?.takeIf { it.isNotBlank() }
+            ?: getIdentityId(targetAccountId, from)
+        if (resolvedIdentityId.isBlank()) error("Не удалось определить identityId для отправки")
         if (resolvedDraftId.isBlank()) error("Не удалось определить emailId для отправки")
 
         val requestJson = buildSubmissionRequest(
             targetAccountId = targetAccountId,
             resolvedDraftId = resolvedDraftId,
-            identityId = identityId,
+            identityId = resolvedIdentityId,
             from = from,
             recipients = to + cc + bcc,
             draftsMailboxId = draftResult.draftsMailboxId,
@@ -1955,38 +2082,11 @@ class JmapOAuthClient(
     }
 
     private suspend fun getIdentityId(accountId: String, from: String): String {
-        val methodCallArray = JSONArray().apply {
-            put("Identity/get")
-            put(JSONObject().apply { put("accountId", accountId) })
-            put("i1")
-        }
-
-        val requestJson = buildJmapRequest(
-            methodCallArray,
-            extraCapabilities = listOf(CAPABILITY_SUBMISSION)
-        )
-
-        val apiUrl = getApiUrl()
-        val response = makeRequest(apiUrl, requestJson)
-        val methodResponses = response.getJSONArray("methodResponses")
-        val identityResponse = methodResponses.getJSONArray(0).getJSONObject(1)
-        val list = identityResponse.optJSONArray("list") ?: JSONArray()
-        if (list.length() == 0) return ""
-
+        val identities = getIdentities(accountId)
+        if (identities.isEmpty()) return ""
         val normalizedFrom = from.trim().lowercase()
-        var fallbackId = ""
-        for (i in 0 until list.length()) {
-            val identity = list.getJSONObject(i)
-            val id = identity.optString("id")
-            if (fallbackId.isBlank()) {
-                fallbackId = id
-            }
-            val email = identity.optString("email", "").trim().lowercase()
-            if (email == normalizedFrom) {
-                return id
-            }
-        }
-        return fallbackId
+        return identities.firstOrNull { it.email.trim().lowercase() == normalizedFrom }?.id
+            ?: identities.first().id
     }
 
     /**

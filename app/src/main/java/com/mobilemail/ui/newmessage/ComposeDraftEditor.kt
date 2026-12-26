@@ -123,17 +123,29 @@ class ComposeDraftEditor(
         if (signature.isBlank()) return
         val currentBody = _draft.value.body
         val signatureBlock = "\n\n$signature"
-        if (currentBody.isBlank()) {
-            _draft.value = _draft.value.copy(body = signatureBlock, autoSignatureBody = signatureBlock)
+        val body = when {
+            currentBody.isBlank() -> signatureBlock
+            // Ответ и пересылка уже содержат цитату: подпись должна стоять над ней.
+            currentBody.startsWith("\n") -> signatureBlock + currentBody
+            else -> "$signatureBlock\n\n$currentBody"
+        }
+        _draft.value = _draft.value.copy(body = body, autoSignatureBody = signatureBlock)
+    }
+
+    /** Replaces the auto signature when switching identities until the user edits the body. */
+    fun applyIdentitySignature(signature: String) {
+        if (!signatureApplied) {
+            appendSignatureIfEmpty(signature)
             return
         }
-        // Ответ и пересылка уже содержат цитату: подпись должна стоять над ней.
-        val body = if (currentBody.startsWith("\n")) {
-            signatureBlock + currentBody
-        } else {
-            "$signatureBlock\n\n$currentBody"
-        }
-        _draft.value = _draft.value.copy(body = body)
+        val current = _draft.value
+        val previousBlock = current.autoSignatureBody ?: return
+        if (!current.body.startsWith(previousBlock)) return
+        val newBlock = if (signature.isBlank()) "" else "\n\n$signature"
+        _draft.value = current.copy(
+            body = newBlock + current.body.removePrefix(previousBlock),
+            autoSignatureBody = newBlock.takeIf { it.isNotBlank() }
+        )
     }
 
     /** Загружает подтверждённый сервером черновик целиком, не помечая его как изменённый. */

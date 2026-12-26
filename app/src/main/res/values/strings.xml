@@ -108,6 +108,17 @@
     <string name="drawer_outbox">Очередь синхронизации</string>
     <string name="drawer_settings">Настройки</string>
     <string name="drawer_folders">Папки</string>
+    <string name="drawer_folder_new">Новая папка</string>
+    <string name="drawer_folder_new_title">Новая папка</string>
+    <string name="drawer_folder_new_subfolder">Создать подпапку</string>
+    <string name="drawer_folder_rename">Переименовать</string>
+    <string name="drawer_folder_rename_title">Переименовать папку</string>
+    <string name="drawer_folder_delete">Удалить папку</string>
+    <string name="drawer_folder_delete_title">Удалить папку «%1$s»?</string>
+    <string name="drawer_folder_delete_message">Папка будет удалена на сервере.</string>
+    <string name="drawer_folder_name">Название папки</string>
+    <string name="drawer_folder_actions">Действия с папкой</string>
+    <string name="common_create">Создать</string>
 
     <string name="detail_delete_forever_title">Удалить письмо навсегда?</string>
     <string name="detail_delete_forever_message">Письмо будет удалено без возможности восстановления.</string>
@@ -173,6 +184,7 @@
     <string name="compose_exit_without_saving">Выйти без сохранения</string>
     <string name="compose_stay">Остаться</string>
     <string name="compose_from">От: %1$s</string>
+    <string name="compose_identity_select">Выбрать отправителя</string>
     <string name="compose_unknown_sender">неизвестно</string>
     <string name="compose_to">Кому</string>
     <string name="compose_cc">Копия</string>
@@ -337,6 +349,8 @@
     <string name="settings_swipe_right">Свайп вправо →</string>
     <string name="settings_swipe_left">← Свайп влево</string>
     <string name="settings_signature">Подпись</string>
+    <string name="settings_signature_identity">Подпись для</string>
+    <string name="settings_signature_account_default">Аккаунт по умолчанию</string>
     <string name="settings_signature_label">Текст подписи</string>
     <string name="settings_signature_placeholder">С уважением, ...</string>
     <string name="settings_privacy_show_details">Показывать детали</string>

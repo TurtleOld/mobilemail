@@ -122,6 +122,32 @@ class PreferencesManagerTest {
     }
 
     @Test
+    fun `identity signature overrides account default and inherits it otherwise`() = runTest {
+        manager = createManager("identity-signature")
+        manager.saveSignature("https://a.example.com", "a@example.com", "Account signature")
+
+        assertEquals(
+            "Account signature",
+            manager.getSignature("https://a.example.com", "a@example.com", "identity-1")
+        )
+
+        manager.saveSignature("https://a.example.com", "a@example.com", "Alias signature", "identity-1")
+
+        assertEquals(
+            "Alias signature",
+            manager.getSignature("https://a.example.com", "a@example.com", "identity-1")
+        )
+        assertEquals(
+            "Account signature",
+            manager.getSignature("https://a.example.com", "a@example.com", "identity-2")
+        )
+        assertEquals(
+            "Account signature",
+            manager.getSignature("https://a.example.com", "a@example.com")
+        )
+    }
+
+    @Test
     fun `oauth metadata is cleared only when token endpoint matches expectation`() = runTest {
         manager = createManager("metadata")
         val server = "https://mail.example.com"

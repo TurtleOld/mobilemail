@@ -4,7 +4,8 @@ data class Folder(
     val id: String,
     val name: String,
     val role: FolderRole,
-    val unreadCount: Int = 0
+    val unreadCount: Int = 0,
+    val parentId: String? = null
 )
 
 enum class FolderRole {

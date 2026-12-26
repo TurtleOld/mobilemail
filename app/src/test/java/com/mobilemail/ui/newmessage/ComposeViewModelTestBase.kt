@@ -14,6 +14,7 @@ import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailAddress
 import com.mobilemail.domain.model.EmailSubmissionStatus
+import com.mobilemail.domain.model.Identity
 import com.mobilemail.domain.model.MessageBody
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.model.MessageFlags
@@ -158,6 +159,9 @@ internal class RecordingRepository : IComposeRepository {
     var sendResult: Result<String> = Result.Error(IllegalStateException("отправка не ожидалась"))
     var onGetEmailSubmissionStatus: (suspend (String) -> Result<EmailSubmissionStatus>)? = null
     var draftToLoad: Result<MessageDetail> = Result.Error(IllegalStateException("черновик не ожидался"))
+    var identitiesResult: Result<List<Identity>> = Result.Success(emptyList())
+
+    override suspend fun getIdentities(): Result<List<Identity>> = identitiesResult
 
     override suspend fun saveDraft(
         from: String,
@@ -172,6 +176,7 @@ internal class RecordingRepository : IComposeRepository {
         references: List<String>
     ): Result<String> {
         saveCalls += SavedDraft(
+            from = from,
             to = to,
             cc = cc,
             bcc = bcc,
@@ -226,9 +231,12 @@ internal class RecordingRepository : IComposeRepository {
         cc: List<String>,
         bcc: List<String>,
         inReplyTo: List<String>,
-        references: List<String>
+        references: List<String>,
+        identityId: String?,
+        replyTo: List<String>
     ): Result<String> {
         sendCalls += SavedDraft(
+            from = from,
             to = to,
             cc = cc,
             bcc = bcc,
@@ -237,7 +245,9 @@ internal class RecordingRepository : IComposeRepository {
             attachments = attachments,
             draftId = draftId,
             inReplyTo = inReplyTo,
-            references = references
+            references = references,
+            identityId = identityId,
+            replyTo = replyTo
         )
         onSend?.invoke()
         return sendResult
@@ -264,5 +274,8 @@ internal data class SavedDraft(
     val cc: List<String> = emptyList(),
     val bcc: List<String> = emptyList(),
     val inReplyTo: List<String> = emptyList(),
-    val references: List<String> = emptyList()
+    val references: List<String> = emptyList(),
+    val from: String = "",
+    val identityId: String? = null,
+    val replyTo: List<String> = emptyList()
 )

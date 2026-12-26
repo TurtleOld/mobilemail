@@ -20,5 +20,6 @@ data class FolderEntity(
     val role: FolderRole,
     val unreadCount: Int = 0,
     val queryState: String? = null,
-    val syncedAt: Long = System.currentTimeMillis()
+    val syncedAt: Long = System.currentTimeMillis(),
+    val parentId: String? = null
 )

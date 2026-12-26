@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import com.mobilemail.R
@@ -58,7 +59,12 @@ import com.mobilemail.ui.common.isExpandedWindowWidth
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mobilemail.BuildConfig
+import com.mobilemail.data.jmap.MailClientFactory
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.domain.model.Identity
+import com.mobilemail.domain.model.displayLabel
+import com.mobilemail.domain.model.toDomain
+import com.mobilemail.util.normalizeServerUrl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -78,7 +84,10 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val isExpandedLayout = isExpandedWindowWidth()
     val signatureSavedMessage = stringResource(R.string.settings_signature_saved)
+    val context = LocalContext.current
     var signature by remember { mutableStateOf("") }
+    var signatureIdentityId by remember { mutableStateOf<String?>(null) }
+    var identities by remember { mutableStateOf(emptyList<Identity>()) }
     var blockRemoteContent by remember { mutableStateOf(true) }
     var notificationPrivacyMode by remember { mutableStateOf(NotificationPrivacyMode.SHOW_DETAILS) }
     var clearCacheOnLogout by remember { mutableStateOf(true) }
@@ -87,12 +96,17 @@ fun SettingsScreen(
     var swipeLeftAction  by remember { mutableStateOf(SwipeAction.DELETE) }
 
     LaunchedEffect(server, email) {
-        signature = preferencesManager.getSignature(server, email).orEmpty()
         blockRemoteContent = preferencesManager.isBlockRemoteContentEnabled()
         notificationPrivacyMode = preferencesManager.getNotificationPrivacyMode()
         clearCacheOnLogout = preferencesManager.isClearCacheOnLogoutEnabled()
         collapseThreads = preferencesManager.isCollapseThreadsEnabled()
         preferencesManager.swipeRightAction.collect { swipeRightAction = it }
+    }
+    LaunchedEffect(server, email) {
+        identities = loadIdentities(context.applicationContext, server, email, preferencesManager)
+    }
+    LaunchedEffect(server, email, signatureIdentityId) {
+        signature = preferencesManager.getSignature(server, email, signatureIdentityId).orEmpty()
     }
     LaunchedEffect(Unit) {
         preferencesManager.swipeLeftAction.collect { swipeLeftAction = it }
@@ -177,9 +191,17 @@ fun SettingsScreen(
                         SignatureSection(
                             signature = signature,
                             onSignatureChange = { signature = it },
+                            identities = identities,
+                            selectedIdentityId = signatureIdentityId,
+                            onIdentitySelected = { signatureIdentityId = it },
                             onSave = {
                                 scope.launch {
-                                    preferencesManager.saveSignature(server, email, signature)
+                                    preferencesManager.saveSignature(
+                                        server,
+                                        email,
+                                        signature,
+                                        signatureIdentityId
+                                    )
                                     snackbarHostState.showSnackbar(signatureSavedMessage)
                                 }
                             }
@@ -231,9 +253,17 @@ fun SettingsScreen(
                 SignatureSection(
                     signature = signature,
                     onSignatureChange = { signature = it },
+                    identities = identities,
+                    selectedIdentityId = signatureIdentityId,
+                    onIdentitySelected = { signatureIdentityId = it },
                     onSave = {
                         scope.launch {
-                            preferencesManager.saveSignature(server, email, signature)
+                            preferencesManager.saveSignature(
+                                server,
+                                email,
+                                signature,
+                                signatureIdentityId
+                            )
                             snackbarHostState.showSnackbar(signatureSavedMessage)
                         }
                     }
@@ -804,17 +834,88 @@ private fun SwipeActionPickerRow(
     }
 }
 
+private suspend fun loadIdentities(
+    context: android.content.Context,
+    server: String,
+    email: String,
+    preferencesManager: PreferencesManager
+): List<Identity> {
+    val session = preferencesManager.getSavedSession()
+        ?.takeIf { it.email.equals(email, ignoreCase = true) && it.server == server.normalizeServerUrl() }
+        ?: return emptyList()
+    return runCatching {
+        MailClientFactory.create(context, server, email, session.accountId)
+            .getIdentities(session.accountId)
+            .map { it.toDomain() }
+    }.getOrDefault(emptyList())
+}
+
 @Composable
 private fun SignatureSection(
     signature: String,
     onSignatureChange: (String) -> Unit,
-    onSave: () -> Unit
+    onSave: () -> Unit,
+    identities: List<Identity> = emptyList(),
+    selectedIdentityId: String? = null,
+    onIdentitySelected: (String?) -> Unit = {},
 ) {
     Text(
         text = stringResource(R.string.settings_signature),
         style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.Medium
     )
+    if (identities.isNotEmpty()) {
+        var expanded by remember { mutableStateOf(false) }
+        val accountLabel = stringResource(R.string.settings_signature_account_default)
+        val selectedLabel = identities.firstOrNull { it.id == selectedIdentityId }?.displayLabel()
+            ?: accountLabel
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = true }
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.settings_signature_identity),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = selectedLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Icon(
+                    Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(accountLabel) },
+                    onClick = {
+                        onIdentitySelected(null)
+                        expanded = false
+                    },
+                )
+                identities.forEach { identity ->
+                    DropdownMenuItem(
+                        text = { Text(identity.displayLabel()) },
+                        onClick = {
+                            onIdentitySelected(identity.id)
+                            expanded = false
+                        },
+                    )
+                }
+            }
+        }
+    }
     OutlinedTextField(
         value = signature,
         onValueChange = onSignatureChange,

@@ -234,7 +234,9 @@ class OfflineQueueSendExecutorTest {
             cc: List<String>,
             bcc: List<String>,
             inReplyTo: List<String>,
-            references: List<String>
+            references: List<String>,
+            identityId: String?,
+            replyTo: List<String>
         ): Result<String> {
             onBeforeSubmission?.invoke()
             sentAttachments += attachments

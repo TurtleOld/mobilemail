@@ -1,6 +1,8 @@
 package com.mobilemail.ui.newmessage
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -25,6 +28,8 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TextButton
@@ -49,6 +54,7 @@ import com.mobilemail.R
 import com.mobilemail.domain.common.getOrElse
 import com.mobilemail.domain.common.runCatchingSuspend
 import com.mobilemail.domain.model.Attachment
+import com.mobilemail.domain.model.displayLabel
 import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.ui.common.FeatureScreenEffects
 import com.mobilemail.ui.common.rememberFeatureScreenSnackbarHostState
@@ -123,8 +129,14 @@ fun NewMessageScreen(
             inReplyTo = initialInReplyTo,
             references = initialReferences
         )
-        val signature = preferencesManager.getSignature(server, email).orEmpty()
-        viewModel.appendSignatureIfEmpty(signature)
+    }
+
+    LaunchedEffect(uiState.identitiesLoaded, uiState.selectedIdentity?.id) {
+        if (!uiState.identitiesLoaded) return@LaunchedEffect
+        val signature = preferencesManager
+            .getSignature(server, email, uiState.selectedIdentity?.id)
+            .orEmpty()
+        viewModel.applyIdentitySignature(signature)
     }
 
     FeatureScreenEffects(
@@ -232,6 +244,7 @@ fun NewMessageScreen(
         snackbarHostState = snackbarHostState,
         onBack = requestExit,
         onPickAttachments = { if (!exiting) attachmentPicker.launch(arrayOf("*/*")) },
+        onIdentitySelected = viewModel::selectIdentity,
         onSend = {
             val current = viewModel.draft.value
             viewModel.sendMessage(
@@ -279,6 +292,7 @@ internal fun NewMessageScreenContent(
     onSend: () -> Unit,
     onRemoveAttachment: (Attachment) -> Unit,
     onDiscard: () -> Unit = {},
+    onIdentitySelected: (String) -> Unit = {},
     cc: String = "",
     onCcChange: (String) -> Unit = {},
     bcc: String = "",
@@ -349,7 +363,8 @@ internal fun NewMessageScreenContent(
             onBccChange = onBccChange,
             toController = toController,
             ccController = ccController,
-            bccController = bccController
+            bccController = bccController,
+            onIdentitySelected = onIdentitySelected
         )
     }
 }
@@ -367,6 +382,7 @@ internal fun NewMessageFormContent(
     uiState: ComposeUiState,
     onRemoveAttachment: (Attachment) -> Unit,
     modifier: Modifier = Modifier,
+    onIdentitySelected: (String) -> Unit = {},
     cc: String = "",
     onCcChange: (String) -> Unit = {},
     bcc: String = "",
@@ -400,12 +416,50 @@ internal fun NewMessageFormContent(
             if (bcc.isNotBlank()) showBcc = true
         }
         val unknownSender = stringResource(R.string.compose_unknown_sender)
-        Text(
-            text = stringResource(R.string.compose_from, email.ifBlank { unknownSender }),
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+        val selectedIdentity = uiState.selectedIdentity
+        val fromLabel = selectedIdentity?.displayLabel() ?: email.ifBlank { unknownSender }
+        if (uiState.identities.size > 1) {
+            var identityMenuExpanded by remember { mutableStateOf(false) }
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clickable(enabled = editable) { identityMenuExpanded = true }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.compose_from, fromLabel),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = stringResource(R.string.compose_identity_select),
+                    )
+                }
+                DropdownMenu(
+                    expanded = identityMenuExpanded,
+                    onDismissRequest = { identityMenuExpanded = false },
+                ) {
+                    uiState.identities.forEach { identity ->
+                        DropdownMenuItem(
+                            text = { Text(identity.displayLabel()) },
+                            onClick = {
+                                onIdentitySelected(identity.id)
+                                identityMenuExpanded = false
+                            },
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.compose_from, fromLabel),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         RecipientField(
             label = stringResource(R.string.compose_to),
