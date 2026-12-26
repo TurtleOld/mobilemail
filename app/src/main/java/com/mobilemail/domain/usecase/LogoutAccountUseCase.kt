@@ -12,6 +12,7 @@ class LogoutAccountUseCase {
         removeSavedAccount: suspend (String, String) -> SavedSession?,
         clearPushState: suspend (SavedSession) -> Unit = {},
         clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
+        clearRemoteContentAllowances: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
         shouldClearLocalCache: suspend () -> Boolean = { false },
         clearDraft: suspend (SavedSession) -> Unit = {}
@@ -25,6 +26,7 @@ class LogoutAccountUseCase {
         clearTokens(session.server, session.email)
         clearDraft(session)
         clearIncomingAttachmentCache(session)
+        clearRemoteContentAllowances(session)
         if (shouldClearLocalCache()) {
             clearLocalCache(session)
         }

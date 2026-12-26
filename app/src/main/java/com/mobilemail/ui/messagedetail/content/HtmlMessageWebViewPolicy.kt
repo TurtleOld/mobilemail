@@ -1,6 +1,7 @@
 package com.mobilemail.ui.messagedetail.content
 
 import android.graphics.Color
+import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.webkit.WebSettingsCompat
@@ -17,7 +18,11 @@ internal object HtmlMessageWebViewPolicy {
     ) {
         webView.settings.apply {
             javaScriptEnabled = false
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
             domStorageEnabled = false
+            cacheMode = WebSettings.LOAD_NO_CACHE
+            mediaPlaybackRequiresUserGesture = true
             useWideViewPort = true
             loadWithOverviewMode = true
             builtInZoomControls = true
@@ -32,6 +37,10 @@ internal object HtmlMessageWebViewPolicy {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             safeBrowsingEnabled = true
         }
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(false)
+        cookieManager.setAcceptThirdPartyCookies(webView, false)
+        webView.clearCache(true)
         webView.isHorizontalScrollBarEnabled = false
         webView.isVerticalScrollBarEnabled = false
         webView.overScrollMode = WebView.OVER_SCROLL_NEVER

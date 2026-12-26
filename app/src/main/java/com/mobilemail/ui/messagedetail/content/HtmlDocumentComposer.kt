@@ -25,28 +25,55 @@ internal object HtmlDocumentComposer {
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\">"
 
     private val existingViewportRegex = Regex("(?i)<meta[^>]*name\\s*=\\s*['\"]viewport['\"]")
+    private val existingCspRegex = Regex("(?is)<meta[^>]*http-equiv\\s*=\\s*['\"]?content-security-policy['\"]?[^>]*>")
+    private val headOpenTagRegex = Regex("(?i)<head(\\s[^>]*)?>")
+    private val htmlOpenTagRegex = Regex("(?i)<html(\\s[^>]*)?>")
 
     private val fixedPixelWidthRegex = Regex("(?i)width\\s*[:=]\\s*[\"']?\\s*(\\d{2,4})\\s*(?:px)?\\b")
 
     private const val WIDE_LAYOUT_THRESHOLD_PX = 480
     private const val MAX_VIEWPORT_WIDTH_PX = 1280
 
-    fun composeResponsiveDocument(sourceHtml: String): String {
+    fun contentSecurityPolicy(blockRemoteLoads: Boolean): String {
+        val imgSrc = if (blockRemoteLoads) "data:" else "https: http: data:"
+        return listOf(
+            "default-src 'none'",
+            "script-src 'none'",
+            "object-src 'none'",
+            "frame-src 'none'",
+            "child-src 'none'",
+            "form-action 'none'",
+            "base-uri 'none'",
+            "connect-src 'none'",
+            "font-src 'none'",
+            "media-src 'none'",
+            "worker-src 'none'",
+            "manifest-src 'none'",
+            "style-src 'unsafe-inline'",
+            "img-src $imgSrc"
+        ).joinToString("; ")
+    }
+
+    fun composeResponsiveDocument(
+        sourceHtml: String,
+        blockRemoteLoads: Boolean = true,
+    ): String {
+        val cleanedSource = existingCspRegex.replace(sourceHtml, "")
+        val cspMeta = "<meta http-equiv=\"Content-Security-Policy\" content=\"${contentSecurityPolicy(blockRemoteLoads)}\">"
         val headInjection = buildString {
-            append(viewportMetaFor(sourceHtml))
+            append(cspMeta)
+            append(viewportMetaFor(cleanedSource))
             append(responsiveStyleBlock)
         }
-        return when {
-            sourceHtml.contains("<head>", ignoreCase = true) -> {
-                sourceHtml.replace("<head>", "<head>$headInjection", ignoreCase = true)
-            }
-            sourceHtml.contains("<html>", ignoreCase = true) -> {
-                sourceHtml.replace("<html>", "<html><head>$headInjection</head>", ignoreCase = true)
-            }
-            else -> {
-                "<html><head>$headInjection</head><body>$sourceHtml</body></html>"
-            }
+        val headMatch = headOpenTagRegex.find(cleanedSource)
+        if (headMatch != null) {
+            return cleanedSource.replaceRange(headMatch.range, "${headMatch.value}$headInjection")
         }
+        val htmlMatch = htmlOpenTagRegex.find(cleanedSource)
+        if (htmlMatch != null) {
+            return cleanedSource.replaceRange(htmlMatch.range, "${htmlMatch.value}<head>$headInjection</head>")
+        }
+        return "<!DOCTYPE html><html><head>$headInjection</head><body>$cleanedSource</body></html>"
     }
 
     private fun viewportMetaFor(sourceHtml: String): String {

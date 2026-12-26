@@ -139,4 +139,31 @@ class IncomingAttachmentCacheTest {
         assertTrue(foreignFile.exists())
         assertFalse(incomingRoot.exists())
     }
+
+    @Test
+    fun `begin download neutralizes path traversal and control characters in filename`() {
+        val pending = cache.beginDownload("account-a", "blob-trav", "../../etc/passwd\u0000.pdf")
+
+        assertTrue(pending.target.canonicalPath.startsWith(root.canonicalPath + File.separator))
+        assertFalse(pending.target.name.contains(".."))
+        assertFalse(pending.target.name.contains('/'))
+        assertFalse(pending.target.name.contains('\\'))
+        assertFalse(pending.target.name.contains('\u0000'))
+    }
+
+    @Test
+    fun `commit rejects target outside cache root including sibling prefix directory`() {
+        val pending = cache.beginDownload("account-a", "blob-1", "a.pdf")
+        pending.temporary.writeBytes(byteArrayOf(1))
+        val siblingDir = temporaryFolder.newFolder("incoming_evil")
+        val evilTarget = File(siblingDir, "escaped.bin")
+
+        val result = runCatching {
+            cache.commit(IncomingAttachmentCache.PendingDownload(target = evilTarget, temporary = pending.temporary))
+        }
+
+        assertTrue(result.isFailure)
+        assertFalse(evilTarget.exists())
+        assertTrue(pending.temporary.exists())
+    }
 }
