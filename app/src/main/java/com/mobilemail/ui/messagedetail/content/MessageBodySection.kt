@@ -22,12 +22,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.data.preferences.PreferencesManager
+import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.ui.messagedetail.ClickableTextWithLinks
 
 @Composable
 internal fun MessageBodySection(
+    accountKey: String,
     message: MessageDetail,
     isExpandedLayout: Boolean,
     modifier: Modifier = Modifier,
@@ -35,22 +36,28 @@ internal fun MessageBodySection(
     val context = LocalContext.current
     val preferencesManager = remember(context) { PreferencesManager(context) }
     val blockRemoteContent by preferencesManager.blockRemoteContent.collectAsStateWithLifecycle(initialValue = true)
-    var allowRemoteContentForMessage by remember(message.id) {
-        mutableStateOf(RemoteContentAllowanceStore.isAllowed(message.id))
+    var allowRemoteContentForMessage by remember(accountKey, message.id) {
+        mutableStateOf(RemoteContentAllowanceStore.isAllowed(accountKey, message.id))
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
         message.body.html?.let { html ->
-            val sanitizedHtml = sanitizeHtmlForWebView(html)
-            val adaptedHtml = HtmlDocumentComposer.composeResponsiveDocument(sanitizedHtml)
-            val contentKey = "${message.id}:${adaptedHtml.hashCode()}"
+            val sanitizedHtml = remember(message.id, html) { sanitizeHtmlForWebView(html) }
+            val hasRemoteContent = remember(sanitizedHtml) { hasExternalRemoteContent(sanitizedHtml) }
             val blockRemoteLoads = blockRemoteContent && !allowRemoteContentForMessage
+            val adaptedHtml = remember(sanitizedHtml, blockRemoteLoads) {
+                HtmlDocumentComposer.composeResponsiveDocument(
+                    sourceHtml = sanitizedHtml,
+                    blockRemoteLoads = blockRemoteLoads
+                )
+            }
+            val contentKey = "${message.id}:$blockRemoteLoads:${adaptedHtml.hashCode()}"
 
-            if (blockRemoteLoads) {
+            if (blockRemoteLoads && hasRemoteContent) {
                 RemoteContentBlockedCard(
                     onAllowRemoteContent = {
                         allowRemoteContentForMessage = true
-                        RemoteContentAllowanceStore.allow(message.id)
+                        RemoteContentAllowanceStore.allow(accountKey, message.id)
                     }
                 )
             }

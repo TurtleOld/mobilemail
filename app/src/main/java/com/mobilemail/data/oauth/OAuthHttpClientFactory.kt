@@ -2,12 +2,14 @@ package com.mobilemail.data.oauth
 
 import okhttp3.Authenticator
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 interface OAuthAccessTokenProvider {
@@ -24,6 +26,8 @@ object OAuthHttpClientFactory {
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectionPool(connectionPool)
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .build()
@@ -33,12 +37,16 @@ object OAuthHttpClientFactory {
         connectTimeoutSeconds: Long,
         readTimeoutSeconds: Long,
         writeTimeoutSeconds: Long,
-        retryOnConnectionFailure: Boolean
-    ): OkHttpClient = sharedClient.newBuilder()
+        retryOnConnectionFailure: Boolean,
+        baseClient: OkHttpClient = sharedClient,
+        followRedirects: Boolean = false
+    ): OkHttpClient = baseClient.newBuilder()
         .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
         .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
         .retryOnConnectionFailure(retryOnConnectionFailure)
+        .followRedirects(followRedirects)
+        .followSslRedirects(followRedirects)
         .build()
 
     /**
@@ -52,37 +60,54 @@ object OAuthHttpClientFactory {
         connectTimeoutSeconds = 15,
         readTimeoutSeconds = 15,
         writeTimeoutSeconds = 15,
-        retryOnConnectionFailure = true
+        retryOnConnectionFailure = true,
+        followRedirects = true
     )
 
     /** Обновление access token: сервер авторизации может отвечать медленнее GitHub API. */
-    fun forTokenRefresh(): OkHttpClient = sharedClient(
+    fun forTokenRefresh(baseClient: OkHttpClient = sharedClient): OkHttpClient = sharedClient(
         connectTimeoutSeconds = 30,
         readTimeoutSeconds = 30,
         writeTimeoutSeconds = 30,
-        retryOnConnectionFailure = true
+        retryOnConnectionFailure = true,
+        baseClient = baseClient,
+        followRedirects = false
     )
 
     /** Отзыв токена при выходе — best-effort, не должен надолго блокировать logout. */
-    fun forRevocation(): OkHttpClient = sharedClient(
+    fun forRevocation(baseClient: OkHttpClient = sharedClient): OkHttpClient = sharedClient(
         connectTimeoutSeconds = 10,
         readTimeoutSeconds = 10,
         writeTimeoutSeconds = 10,
-        retryOnConnectionFailure = false
+        retryOnConnectionFailure = false,
+        baseClient = baseClient,
+        followRedirects = false
     )
 
-    fun authorizedClient(tokenProvider: OAuthAccessTokenProvider): OkHttpClient =
-        sharedClient.newBuilder()
-            .addInterceptor(OAuthAuthorizationInterceptor(tokenProvider))
-            .authenticator(OAuthRefreshAuthenticator(tokenProvider))
-            .build()
+    fun authorizedClient(
+        tokenProvider: OAuthAccessTokenProvider,
+        trustedOrigin: HttpUrl,
+        baseClient: OkHttpClient = sharedClient
+    ): OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(OAuthAuthorizationInterceptor(tokenProvider, trustedOrigin))
+        .authenticator(OAuthRefreshAuthenticator(tokenProvider, trustedOrigin))
+        .build()
 }
 
 class OAuthAuthorizationInterceptor(
-    private val tokenProvider: OAuthAccessTokenProvider
+    private val tokenProvider: OAuthAccessTokenProvider,
+    private val trustedOrigin: HttpUrl
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        if (!OAuthOriginValidator.isSameOriginHttps(request.url, trustedOrigin)) {
+            throw IOException(
+                "Refusing to attach Authorization header to untrusted origin: " +
+                    "${request.url.scheme}://${request.url.host}:${request.url.port}"
+            )
+        }
         if (request.header(AUTHORIZATION) != null) {
             return chain.proceed(request)
         }
@@ -96,10 +121,14 @@ class OAuthAuthorizationInterceptor(
 }
 
 class OAuthRefreshAuthenticator(
-    private val tokenProvider: OAuthAccessTokenProvider
+    private val tokenProvider: OAuthAccessTokenProvider,
+    private val trustedOrigin: HttpUrl
 ) : Authenticator {
     override fun authenticate(route: Route?, response: Response): Request? {
         if (responseCount(response) >= MAX_AUTH_ATTEMPTS) return null
+        if (!OAuthOriginValidator.isSameOriginHttps(response.request.url, trustedOrigin)) {
+            return null
+        }
 
         val staleToken = response.request.header(AUTHORIZATION)
             ?.removePrefix(BEARER_PREFIX)

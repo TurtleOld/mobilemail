@@ -19,7 +19,7 @@ internal data class AuthorizationPageLaunchResult(
 
 internal fun openAuthorizationPage(context: Context, uri: String): AuthorizationPageLaunchResult {
     val parsed = uri.toUri()
-    if (!parsed.isHttpUrl()) {
+    if (!parsed.isHttpsUrl()) {
         return AuthorizationPageLaunchResult(
             opened = false,
             errorMessage = "Некорректная ссылка авторизации"
@@ -82,10 +82,8 @@ private fun AuthorizationPageLaunchResult.recoverWith(
     return if (opened) this else fallback()
 }
 
-private fun Uri.isHttpUrl(): Boolean {
-    val normalizedScheme = scheme?.lowercase()
-    return normalizedScheme == "https" || normalizedScheme == "http"
-}
+private fun Uri.isHttpsUrl(): Boolean =
+    scheme?.lowercase() == "https" && !host.isNullOrBlank()
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

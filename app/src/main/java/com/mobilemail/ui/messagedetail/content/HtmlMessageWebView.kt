@@ -1,9 +1,10 @@
 package com.mobilemail.ui.messagedetail.content
 
-import android.content.Context
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -21,15 +22,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.delay
 
 @Composable
@@ -44,6 +46,14 @@ internal fun HtmlMessageWebView(
     val (minHeight, defaultHeight) = rememberHtmlWebViewHeightDefaults()
     var webViewHeight by remember(contentKey) { mutableStateOf(defaultHeight) }
     var isLoading by remember(contentKey) { mutableStateOf(true) }
+    val currentBlockRemoteLoads by rememberUpdatedState(blockRemoteLoads)
+    val currentContentKey by rememberUpdatedState(contentKey)
+    val currentOnMeasuredHeight by rememberUpdatedState<(Dp) -> Unit> { measured ->
+        webViewHeight = measured
+    }
+    val currentOnFinishedLoading by rememberUpdatedState<() -> Unit> {
+        isLoading = false
+    }
 
     LaunchedEffect(contentKey) {
         isLoading = true
@@ -65,10 +75,32 @@ internal fun HtmlMessageWebView(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             val webView = view ?: return
+                            val loadKey = currentContentKey
+                            if (webView.tag != loadKey) return
                             HtmlWebViewHeightMeasurer.scheduleHeightMeasurement(webView) { measured ->
-                                webViewHeight = measured
+                                if (webView.tag == loadKey) {
+                                    currentOnMeasuredHeight(measured)
+                                }
                             }
-                            isLoading = false
+                            currentOnFinishedLoading()
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val req = request ?: return blockedWebResourceResponse()
+                            return if (
+                                HtmlMessageRemoteContentPolicy.shouldAllowRequest(
+                                    uri = req.url,
+                                    isForMainFrame = req.isForMainFrame,
+                                    blockRemoteLoads = currentBlockRemoteLoads
+                                )
+                            ) {
+                                null
+                            } else {
+                                blockedWebResourceResponse()
+                            }
                         }
 
                         override fun shouldOverrideUrlLoading(
@@ -84,7 +116,7 @@ internal fun HtmlMessageWebView(
                     HtmlMessageWebViewPolicy.applySettings(
                         webView = this,
                         isExpandedLayout = isExpandedLayout,
-                        blockRemoteLoads = blockRemoteLoads,
+                        blockRemoteLoads = currentBlockRemoteLoads,
                         isDarkTheme = isDarkTheme
                     )
                     tag = contentKey
@@ -95,7 +127,7 @@ internal fun HtmlMessageWebView(
                 HtmlMessageWebViewPolicy.updateRemoteContentBlocking(
                     webView = webView,
                     blockRemoteLoads = blockRemoteLoads,
-                    reloadIfUnblocked = true
+                    reloadIfUnblocked = false
                 )
                 HtmlMessageWebViewPolicy.applyDarkContentSupport(webView, isDarkTheme)
                 if (webView.tag != contentKey) {
@@ -104,6 +136,9 @@ internal fun HtmlMessageWebView(
                     webViewHeight = defaultHeight
                     HtmlMessageWebViewLoader.load(webView, htmlDocument)
                 }
+            },
+            onRelease = { webView ->
+                disposeMessageWebView(webView)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -115,6 +150,25 @@ internal fun HtmlMessageWebView(
             HtmlLoadingPlaceholder(minHeight = minHeight)
         }
     }
+}
+
+private fun blockedWebResourceResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain",
+    "UTF-8",
+    403,
+    "Blocked",
+    emptyMap(),
+    ByteArrayInputStream(ByteArray(0))
+)
+
+private fun disposeMessageWebView(webView: WebView) {
+    webView.stopLoading()
+    webView.clearHistory()
+    webView.clearCache(true)
+    webView.loadUrl("about:blank")
+    webView.removeAllViews()
+    webView.webViewClient = WebViewClient()
+    webView.destroy()
 }
 
 /**
@@ -140,7 +194,7 @@ private fun HtmlLoadingPlaceholder(minHeight: Dp) {
                 .fillMaxWidth()
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+            verticalArrangement = Arrangement.Center
         ) {
             CircularProgressIndicator(modifier = Modifier.size(28.dp))
             Spacer(modifier = Modifier.height(12.dp))

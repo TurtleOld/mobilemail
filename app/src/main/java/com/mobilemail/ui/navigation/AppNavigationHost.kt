@@ -14,6 +14,7 @@ import androidx.navigation.compose.rememberNavController
 import com.mobilemail.data.security.PinLockPolicy
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.notifications.PushNavigationStore
+import com.mobilemail.util.LogRedactor
 
 private const val TAG = "AppNavigationHost"
 
@@ -36,6 +37,7 @@ fun AppNavigationHost(
         pendingPushTarget = pendingPushTarget,
         preferencesManager = dependencies.preferencesManager,
         resolvePushNavigationUseCase = dependencies.resolvePushNavigationUseCase,
+        isPinLocked = isPinLocked,
     )
 
     PinLockNavigationEffect(
@@ -92,14 +94,14 @@ private fun IncomingDeepLinkEffect(
     val data = intent?.data ?: return
     val request = NavDeepLinkRequest.Builder.fromUri(data).build()
     if (!navController.graph.hasDeepLink(request)) {
-        Log.w(TAG, "Deep link not in graph, ignoring: $data")
+        Log.w(TAG, "Deep link not in graph, ignoring: ${LogRedactor.redact(data.toString())}")
         return
     }
     LaunchedEffect(data, intent) {
         try {
             navController.handleDeepLink(intent)
         } catch (e: IllegalArgumentException) {
-            Log.w(TAG, "Deep link not matched, ignoring: $data", e)
+            Log.w(TAG, "Deep link not matched, ignoring: ${LogRedactor.redact(data.toString())}", e)
         }
     }
 }

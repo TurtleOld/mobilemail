@@ -61,6 +61,7 @@ import com.mobilemail.ui.login.LoginViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailScreen
 import com.mobilemail.ui.messagedetail.MessageDetailViewModel
 import com.mobilemail.ui.messagedetail.MessageDetailViewModelFactory
+import com.mobilemail.ui.messagedetail.content.RemoteContentAllowanceStore
 import com.mobilemail.ui.messages.MessagesScreen
 import com.mobilemail.ui.messages.MessagesViewModel
 import com.mobilemail.ui.messages.MessagesViewModelFactory
@@ -179,9 +180,9 @@ fun AppNavGraph(
                                     val endpoint = preferencesManager.getOAuthMetadata(session.server)
                                         ?.revocationEndpoint
                                         ?: return@readOrDefault null
-                                    TokenRevocationSnapshot(
+                                    buildTokenRevocationSnapshot(
+                                        server = session.server,
                                         endpoint = endpoint,
-                                        clientId = session.server,
                                         accessToken = stored.accessToken,
                                         refreshToken = stored.refreshToken,
                                     )
@@ -218,6 +219,9 @@ fun AppNavGraph(
                                         withContext(Dispatchers.IO) {
                                             IncomingAttachmentStorage.forContext(application).clearAll()
                                         }
+                                    },
+                                    clearRemoteContentAllowances = {
+                                        RemoteContentAllowanceStore.clearAll()
                                     },
                                     clearPin = {
                                         withContext(Dispatchers.IO) { PinManager(application).clearPin() }
@@ -364,26 +368,20 @@ fun AppNavGraph(
                 factory = MessagesViewModelFactory(application, server, email, accountId, database)
             )
 
-            LaunchedEffect(pendingPushTarget, currentSession) {
+            LaunchedEffect(pendingPushTarget, currentSession, isPinLocked) {
                 val target = pendingPushTarget ?: return@LaunchedEffect
-                when (
-                    val action = resolvePushNavigationUseCase.resolveInMessages(
-                        ResolvePushNavigationUseCase.MessagesInput(
-                            target = target,
-                            currentSession = currentSession
-                        )
-                    )
-                ) {
-                    ResolvePushNavigationUseCase.MessagesAction.DiscardTarget -> {
-                        PushNavigationStore.clear(target)
-                    }
-                    is ResolvePushNavigationUseCase.MessagesAction.OpenMessage -> {
-                        PushNavigationStore.clear(target)
-                        navController.navigate(AppRoutes.message(currentSession, action.messageId)) {
+                executeMessagesPushNavigation(
+                    target = target,
+                    currentSession = currentSession,
+                    isPinLocked = { isPinLocked || com.mobilemail.data.security.PinLockState.isLocked.value },
+                    resolvePushNavigationUseCase = resolvePushNavigationUseCase,
+                    navigateToMessage = { session, messageId ->
+                        navController.navigate(AppRoutes.message(session, messageId)) {
                             launchSingleTop = true
                         }
-                    }
-                }
+                    },
+                    clearTarget = PushNavigationStore::clear,
+                )
             }
 
             MessagesScreen(
@@ -517,6 +515,13 @@ fun AppNavGraph(
                                     IncomingAttachmentStorage.forContext(application).clearAccount(localAccountId)
                                 }
                             },
+                            clearRemoteContentAllowances = { loggedOutSession ->
+                                val localAccountId = LocalAccountIdentity.of(
+                                    loggedOutSession.server,
+                                    loggedOutSession.email
+                                )
+                                RemoteContentAllowanceStore.clearAccount(localAccountId)
+                            },
                             clearLocalCache = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     val localAccountId = LocalAccountIdentity.of(
@@ -538,6 +543,7 @@ fun AppNavGraph(
                             shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
                         )
                         if (preferencesManager.isClearCacheOnLogoutEnabled()) {
+                            RemoteContentAllowanceStore.clearAll()
                             withContext(Dispatchers.IO) {
                                 database.clearAllTables()
                                 OfflineAttachmentStorage.forContext(application).clearAll()
@@ -754,18 +760,37 @@ private fun launchPostWipeNetworkCleanup(
     }
 }
 
-private data class TokenRevocationSnapshot(
+internal data class TokenRevocationSnapshot(
+    val server: String,
     val endpoint: String,
     val clientId: String,
     val accessToken: String,
     val refreshToken: String?,
 )
 
-private suspend fun revokeSnapshotBestEffort(snapshot: TokenRevocationSnapshot) {
+internal fun buildTokenRevocationSnapshot(
+    server: String,
+    endpoint: String,
+    accessToken: String,
+    refreshToken: String?,
+    clientId: String = BuildConfig.OAUTH_CLIENT_ID,
+): TokenRevocationSnapshot = TokenRevocationSnapshot(
+    server = server,
+    endpoint = endpoint,
+    clientId = clientId,
+    accessToken = accessToken,
+    refreshToken = refreshToken,
+)
+
+internal suspend fun revokeSnapshotBestEffort(
+    snapshot: TokenRevocationSnapshot,
+    client: okhttp3.OkHttpClient = OAuthTokenRevocation.createClient(),
+) {
     val revocation = OAuthTokenRevocation(
         revocationEndpoint = snapshot.endpoint,
         clientId = snapshot.clientId,
-        client = OAuthTokenRevocation.createClient()
+        client = client,
+        expectedServerUrl = snapshot.server,
     )
     snapshot.refreshToken?.let { revocation.revokeToken(it, "refresh_token") }
     revocation.revokeToken(snapshot.accessToken, "access_token")
@@ -782,9 +807,9 @@ private suspend fun revokeTokensBestEffort(
     val endpoint = metadata.revocationEndpoint ?: return
 
     revokeSnapshotBestEffort(
-        TokenRevocationSnapshot(
+        buildTokenRevocationSnapshot(
+            server = server,
             endpoint = endpoint,
-            clientId = server,
             accessToken = stored.accessToken,
             refreshToken = stored.refreshToken,
         )

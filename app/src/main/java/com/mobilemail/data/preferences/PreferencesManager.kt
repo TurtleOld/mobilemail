@@ -6,9 +6,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthServerMetadata
+import com.mobilemail.data.security.PinLockState
 import com.mobilemail.util.normalizeServerUrl
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -65,6 +68,29 @@ class PreferencesManager(private val context: Context) {
             preferences[SESSION_SAVED_KEY] = true
             preferences.remove(SAVED_ACCOUNTS_KEY)
         }
+    }
+
+    suspend fun setActiveSessionIfUnlocked(
+        session: SavedSession?,
+        isPinLocked: () -> Boolean,
+    ): Boolean {
+        var updated = false
+        context.dataStore.edit { preferences ->
+            if (isPinLocked()) return@edit
+            if (session == null) {
+                preferences.remove(SAVED_EMAIL_KEY)
+                preferences.remove(SAVED_ACCOUNT_ID_KEY)
+                preferences.remove(SERVER_URL_KEY)
+                preferences[SESSION_SAVED_KEY] = false
+            } else {
+                preferences[SERVER_URL_KEY] = session.server
+                preferences[SAVED_EMAIL_KEY] = session.email
+                preferences[SAVED_ACCOUNT_ID_KEY] = session.accountId
+                preferences[SESSION_SAVED_KEY] = true
+            }
+            updated = true
+        }
+        return updated
     }
 
     suspend fun getSavedSession(): SavedSession? {
@@ -145,16 +171,21 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    val notificationPrivacy: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[NOTIFICATION_PRIVACY_KEY] ?: false
+    val notificationPrivacyMode: Flow<NotificationPrivacyMode> = combine(
+        context.dataStore.data,
+        PinLockState.isPinEnabled
+    ) { preferences, isPinEnabled ->
+        notificationPrivacyMode(preferences, isPinEnabled)
     }
 
-    val notificationPrivacyMode: Flow<NotificationPrivacyMode> = context.dataStore.data.map { preferences ->
-        notificationPrivacyMode(preferences)
+    val notificationPrivacy: Flow<Boolean> = notificationPrivacyMode.map { mode ->
+        mode == NotificationPrivacyMode.PRIVATE_CONTENT
     }
 
-    suspend fun isNotificationPrivacyEnabled(): Boolean {
-        return getNotificationPrivacyMode() == NotificationPrivacyMode.PRIVATE_CONTENT
+    suspend fun isNotificationPrivacyEnabled(
+        isPinEnabled: Boolean = PinLockState.isPinEnabled.value
+    ): Boolean {
+        return getNotificationPrivacyMode(isPinEnabled) == NotificationPrivacyMode.PRIVATE_CONTENT
     }
 
     suspend fun setNotificationPrivacy(enabled: Boolean) {
@@ -168,8 +199,17 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    suspend fun getNotificationPrivacyMode(): NotificationPrivacyMode {
-        return notificationPrivacyMode(context.dataStore.data.first())
+    suspend fun getNotificationPrivacyMode(
+        isPinEnabled: Boolean = PinLockState.isPinEnabled.value
+    ): NotificationPrivacyMode {
+        return notificationPrivacyMode(context.dataStore.data.first(), isPinEnabled)
+    }
+
+    suspend fun getNotificationPrivacyMode(
+        isPinEnabledProvider: () -> Boolean,
+    ): NotificationPrivacyMode {
+        val preferences = context.dataStore.data.first()
+        return notificationPrivacyMode(preferences, isPinEnabledProvider())
     }
 
     suspend fun setNotificationPrivacyMode(mode: NotificationPrivacyMode) {
@@ -179,16 +219,15 @@ class PreferencesManager(private val context: Context) {
         }
     }
 
-    private fun notificationPrivacyMode(preferences: Preferences): NotificationPrivacyMode {
-        val storedMode = preferences[NOTIFICATION_PRIVACY_MODE_KEY]
-            ?.let { runCatching { NotificationPrivacyMode.valueOf(it) }.getOrNull() }
-        if (storedMode != null) return storedMode
-
-        return if (preferences[NOTIFICATION_PRIVACY_KEY] == true) {
-            NotificationPrivacyMode.PRIVATE_CONTENT
-        } else {
-            NotificationPrivacyMode.SHOW_DETAILS
-        }
+    private fun notificationPrivacyMode(
+        preferences: Preferences,
+        isPinEnabled: Boolean,
+    ): NotificationPrivacyMode {
+        return defaultNotificationPrivacyMode(
+            storedModeName = preferences[NOTIFICATION_PRIVACY_MODE_KEY],
+            legacyPrivacyEnabled = preferences[NOTIFICATION_PRIVACY_KEY],
+            isPinEnabled = isPinEnabled,
+        )
     }
 
     val clearCacheOnLogout: Flow<Boolean> = context.dataStore.data.map { preferences ->
@@ -281,7 +320,7 @@ class PreferencesManager(private val context: Context) {
             if (deviceAuthorizationEndpoint.isBlank() || tokenEndpoint.isBlank()) {
                 return null
             }
-            OAuthServerMetadata(
+            val metadata = OAuthServerMetadata(
                 issuer = issuer,
                 deviceAuthorizationEndpoint = deviceAuthorizationEndpoint,
                 tokenEndpoint = tokenEndpoint,
@@ -293,6 +332,10 @@ class PreferencesManager(private val context: Context) {
                 responseTypesSupported = responseTypesSupported,
                 scopesSupported = scopesSupported
             )
+            if (!OAuthOriginValidator.isMetadataValid(metadata, server)) {
+                return null
+            }
+            metadata
         } catch (e: Exception) {
             null
         }
@@ -336,6 +379,22 @@ enum class SwipeAction {
         DELETE     -> "Удалить"
         MARK_READ  -> "Отметить прочитанным"
         NONE       -> "Ничего"
+    }
+}
+
+internal fun defaultNotificationPrivacyMode(
+    storedModeName: String?,
+    legacyPrivacyEnabled: Boolean?,
+    isPinEnabled: Boolean,
+): NotificationPrivacyMode {
+    val storedMode = storedModeName
+        ?.let { runCatching { NotificationPrivacyMode.valueOf(it) }.getOrNull() }
+    if (storedMode != null) return storedMode
+
+    return if (legacyPrivacyEnabled == true || isPinEnabled) {
+        NotificationPrivacyMode.PRIVATE_CONTENT
+    } else {
+        NotificationPrivacyMode.SHOW_DETAILS
     }
 }
 

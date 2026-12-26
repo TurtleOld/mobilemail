@@ -1,14 +1,17 @@
 package com.mobilemail.ui.login
 
 import android.app.Application
+import com.mobilemail.BuildConfig
 import com.mobilemail.data.jmap.JmapOAuthClient
 import com.mobilemail.data.jmap.TokenStoreAccess
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenResponse
 import com.mobilemail.data.preferences.SavedSession
+import com.mobilemail.data.repository.MailRepository
 import com.mobilemail.domain.common.Result
 import com.mobilemail.domain.model.Account
+import com.mobilemail.testing.TestTls
 import com.mobilemail.ui.navigation.AppRoutes
 import com.mobilemail.util.normalizeServerUrl
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.setMain
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -46,7 +50,8 @@ class LoginViewModelTest {
 
     @Test
     fun `auto login refreshes expired access token through real jmap client and saves refreshed tokens`() {
-        val server = MockWebServer()
+        val server = TestTls.httpsServer()
+        val trustedClient = TestTls.trustedClient()
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
@@ -88,7 +93,8 @@ class LoginViewModelTest {
                 application = Application(),
                 autoLoginEnabled = true,
                 sessionStore = sessionStore,
-                tokenStore = tokenStore
+                tokenStore = tokenStore,
+                accountLoader = realAccountLoader(trustedClient)
             )
 
             runBlocking {
@@ -220,6 +226,20 @@ class LoginViewModelTest {
 
         assertEquals(listOf("https://mail.example.com"), sessionStore.savedServerUrls)
     }
+
+    private fun realAccountLoader(client: OkHttpClient): LoginAccountLoader =
+        LoginAccountLoader { serverUrl, email, accountId, tokens, metadata ->
+            val jmapClient = JmapOAuthClient(
+                baseUrl = serverUrl,
+                email = email,
+                accountId = accountId,
+                tokenStoreAccess = tokens,
+                metadata = metadata,
+                clientId = BuildConfig.OAUTH_CLIENT_ID,
+                baseHttpClient = client
+            )
+            MailRepository(jmapClient).getAccount()
+        }
 
     private fun metadata(server: MockWebServer? = null): OAuthServerMetadata {
         val issuer = server?.url("/")?.toString()?.normalizeServerUrl() ?: "https://mail.example.com"

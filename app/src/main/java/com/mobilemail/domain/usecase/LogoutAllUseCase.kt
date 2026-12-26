@@ -11,6 +11,7 @@ data class LogoutAllParams(
     val clearJmapCaches: suspend () -> Unit,
     val clearPushState: suspend () -> Unit = {},
     val clearIncomingAttachmentCache: suspend () -> Unit = {},
+    val clearRemoteContentAllowances: suspend () -> Unit = {},
     val clearPin: suspend () -> Boolean = { true },
     val clearDatabase: suspend () -> Unit = {},
     val shouldClearLocalCache: suspend () -> Boolean = { false },
@@ -27,6 +28,7 @@ class LogoutAllUseCase {
             params.clearComposeDrafts()
             params.clearJmapCaches()
             params.clearIncomingAttachmentCache()
+            params.clearRemoteContentAllowances()
             params.clearPushState()
             if (params.shouldClearLocalCache()) {
                 params.clearDatabase()

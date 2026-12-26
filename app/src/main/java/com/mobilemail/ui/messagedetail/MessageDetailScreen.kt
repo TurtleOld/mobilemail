@@ -278,6 +278,7 @@ fun MessageDetailScreen(
             uiState.message?.let { message ->
                 MessageContent(
                     message = message,
+                    accountKey = viewModel.accountKey,
                     attachmentProgress = uiState.attachmentProgress,
                     onDownloadAttachment = { attachmentId, filename, mimeType, isBlobId ->
                         viewModel.downloadAttachment(attachmentId, filename, mimeType, isBlobId)
@@ -307,6 +308,7 @@ fun MessageDetailScreen(
 fun MessageContent(
     message: com.mobilemail.domain.model.MessageDetail,
     modifier: Modifier = Modifier,
+    accountKey: String = "",
     attachmentProgress: Map<String, AttachmentProgress> = emptyMap(),
     onDownloadAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     onOpenAttachment: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
@@ -338,27 +340,36 @@ fun MessageContent(
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = message.from.name ?: message.from.email,
+                    text = formatEmailAddressForHeader(message.from),
                     style = MaterialTheme.typography.titleSmall,
                 )
-                val toText = if (message.to.isNotEmpty()) {
-                    message.to.joinToString(", ") { addr ->
-                        when {
-                            !addr.name.isNullOrBlank() -> addr.name.orEmpty()
-                            addr.email.isNotBlank() -> addr.email
-                            else -> "(без адреса)"
-                        }
-                    }.let { "кому: $it" }
-                } else null
+                val toText = message.to.takeIf { it.isNotEmpty() }?.let { recipients ->
+                    "кому: ${recipients.joinToString(", ") { formatEmailAddressForHeader(it) }}"
+                }
                 Text(
                     text = listOfNotNull(toText, dateFormat.format(message.date)).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                message.cc?.takeIf { it.isNotEmpty() }?.let { ccList ->
+                    Text(
+                        text = "CC: ${ccList.joinToString(", ") { formatEmailAddressForHeader(it) }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                message.bcc?.takeIf { it.isNotEmpty() }?.let { bccList ->
+                    Text(
+                        text = "BCC: ${bccList.joinToString(", ") { formatEmailAddressForHeader(it) }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
         MessageExpandedContent(
+            accountKey = accountKey,
             message = message,
             attachmentProgress = attachmentProgress,
             onDownloadAttachment = onDownloadAttachment,
@@ -368,8 +379,20 @@ fun MessageContent(
     }
 }
 
+internal fun formatEmailAddressForHeader(address: com.mobilemail.domain.model.EmailAddress): String {
+    val name = address.name?.trim().orEmpty()
+    val email = address.email.trim()
+    return when {
+        name.isNotEmpty() && email.isNotEmpty() && !name.equals(email, ignoreCase = true) -> "$name <$email>"
+        email.isNotEmpty() -> email
+        name.isNotEmpty() -> name
+        else -> "(без адреса)"
+    }
+}
+
 @Composable
 private fun MessageExpandedContent(
+    accountKey: String,
     message: MessageDetail,
     attachmentProgress: Map<String, AttachmentProgress>,
     onDownloadAttachment: (String, String, String, Boolean) -> Unit,
@@ -401,6 +424,7 @@ private fun MessageExpandedContent(
         }
 
         MessageBodySection(
+            accountKey = accountKey,
             message = message,
             isExpandedLayout = isExpandedLayout
         )
