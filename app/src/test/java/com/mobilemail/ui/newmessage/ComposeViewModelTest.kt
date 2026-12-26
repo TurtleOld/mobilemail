@@ -141,10 +141,14 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
             attachmentStore = attachmentStore,
             draftStore = draftStore
         )
-        viewModel.addAttachment(
-            fakeAttachmentContentResolver("report.pdf", "application/pdf", "payload".toByteArray()),
-            TestUri("content://mobilemail.test/report.pdf")
-        )
+        // Main в тестах — Unconfined, а withContext(IO) может завершиться до приостановки
+        // и вернуться на вызывающий поток. Блокирующий save нельзя выполнять в потоке теста.
+        val addJob = launch(Dispatchers.Default) {
+            viewModel.addAttachment(
+                fakeAttachmentContentResolver("report.pdf", "application/pdf", "payload".toByteArray()),
+                TestUri("content://mobilemail.test/report.pdf")
+            )
+        }
         try {
             assertTrue(withContext(Dispatchers.IO) { saveEntered.await(5, TimeUnit.SECONDS) })
             val path = viewModel.uiState.value.attachments.single().localFilePath!!
@@ -174,6 +178,7 @@ class ComposeViewModelTest : ComposeViewModelTestBase() {
             assertEquals(path, draftStore.attachmentPaths().single())
         } finally {
             allowSave.countDown()
+            addJob.cancel()
         }
     }
 
