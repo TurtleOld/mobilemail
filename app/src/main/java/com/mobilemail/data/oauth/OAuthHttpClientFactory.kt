@@ -61,7 +61,7 @@ object OAuthHttpClientFactory {
         readTimeoutSeconds = 15,
         writeTimeoutSeconds = 15,
         retryOnConnectionFailure = true,
-        followRedirects = true
+        followRedirects = false
     )
 
     /** Обновление access token: сервер авторизации может отвечать медленнее GitHub API. */

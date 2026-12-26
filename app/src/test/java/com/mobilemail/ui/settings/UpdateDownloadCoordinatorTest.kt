@@ -572,4 +572,21 @@ class UpdateDownloadCoordinatorTest {
 
         assertEquals(listOf(2_000L), scheduler.scheduledCompletedAt)
     }
+
+    @Test
+    fun `reconcileNow completes verification synchronously for a successful download`() = runTest {
+        val downloadPort = FakeUpdateDownloadPort()
+        downloadPort.setStatus(1L, DownloadStatus.Successful(APK_PATH, completedAtMillis = 5_000L))
+        val store = FakeUpdateDownloadPersistencePort(
+            pending = PendingDownload(manifest(), APK_PATH, downloadId = 1L)
+        )
+        val coordinator = coordinator(downloadPort = downloadPort, store = store)
+
+        coordinator.reconcileNow(backgroundScope, signaledDownloadId = 1L)
+
+        val state = coordinator.state.value
+        assertTrue("Expected Ready immediately after reconcileNow returns, got $state", state is UpdateDownloadState.Ready)
+        assertEquals(APK_PATH, (state as UpdateDownloadState.Ready).apkFilePath)
+        assertEquals(5_000L, store.getCompletedAtMillis())
+    }
 }

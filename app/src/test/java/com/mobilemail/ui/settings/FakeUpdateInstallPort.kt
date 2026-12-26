@@ -1,5 +1,6 @@
 package com.mobilemail.ui.settings
 
+import com.mobilemail.domain.model.UpdateReleaseManifest
 import com.mobilemail.domain.port.InstallCallback
 import com.mobilemail.domain.port.InstallStartResult
 import com.mobilemail.domain.port.UpdateInstallPort
@@ -34,7 +35,11 @@ class FakeUpdateInstallPort(
         return settingsOpenSucceeds
     }
 
-    override suspend fun startInstall(apkFilePath: String, attemptId: Long): InstallStartResult {
+    override suspend fun startInstall(
+        apkFilePath: String,
+        manifest: UpdateReleaseManifest,
+        attemptId: Long
+    ): InstallStartResult {
         startedInstalls.add(apkFilePath to attemptId)
         return startResult
     }

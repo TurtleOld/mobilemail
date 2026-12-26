@@ -2,11 +2,14 @@ package com.mobilemail.data.update
 
 import com.mobilemail.domain.model.UpdateReleaseManifest
 import com.mobilemail.domain.port.ApkVerificationResult
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
 private const val APPLICATION_ID = "app.turtleold.mobilemail"
@@ -103,13 +106,62 @@ class ApkContractTest {
 
     @Test
     fun `rejects an apk whose signature could not be read`() {
-        val result = ApkContract.verifySignatureCompatibility(setOf("aabbcc"), null)
+        assertTrue(ApkContract.verifySignatureCompatibility(setOf("aabbcc"), null) is ApkVerificationResult.Invalid)
+        assertTrue(ApkContract.verifySignatureCompatibility(setOf("aabbcc"), emptySet()) is ApkVerificationResult.Invalid)
+    }
+
+    @Test
+    fun `rejects when the installed app signature is unknown or empty`() {
+        assertTrue(ApkContract.verifySignatureCompatibility(null, setOf("aabbcc")) is ApkVerificationResult.Invalid)
+        assertTrue(ApkContract.verifySignatureCompatibility(emptySet(), setOf("aabbcc")) is ApkVerificationResult.Invalid)
+    }
+
+    @Test
+    fun `streaming copy accepts matching multi-chunk content and writes identical bytes`() {
+        val bytes = ByteArray(DEFAULT_BUFFER_SIZE * 2 + 123) { (it % 251).toByte() }
+        val manifest = manifest(apkSizeBytes = bytes.size.toLong(), apkSha256 = sha256Of(bytes))
+        val output = ByteArrayOutputStream()
+
+        val result = ApkContract.copyAndVerifySizeAndHash(ByteArrayInputStream(bytes), output, manifest)
+
+        assertNull(result)
+        assertArrayEquals(bytes, output.toByteArray())
+    }
+
+    @Test
+    fun `streaming copy rejects content whose hash differs despite matching size`() {
+        val original = "12345678".toByteArray()
+        val tampered = "12345679".toByteArray()
+        val manifest = manifest(apkSizeBytes = original.size.toLong(), apkSha256 = sha256Of(original))
+        val output = ByteArrayOutputStream()
+
+        val result = ApkContract.copyAndVerifySizeAndHash(ByteArrayInputStream(tampered), output, manifest)
+
         assertTrue(result is ApkVerificationResult.Invalid)
     }
 
     @Test
-    fun `skips signature comparison when the installed app signature is unknown`() {
-        assertNull(ApkContract.verifySignatureCompatibility(null, setOf("aabbcc")))
-        assertNull(ApkContract.verifySignatureCompatibility(emptySet(), setOf("aabbcc")))
+    fun `streaming copy rejects content shorter than expected`() {
+        val expected = "12345678".toByteArray()
+        val shorter = "1234".toByteArray()
+        val manifest = manifest(apkSizeBytes = expected.size.toLong(), apkSha256 = sha256Of(expected))
+        val output = ByteArrayOutputStream()
+
+        val result = ApkContract.copyAndVerifySizeAndHash(ByteArrayInputStream(shorter), output, manifest)
+
+        assertTrue(result is ApkVerificationResult.Invalid)
+    }
+
+    @Test
+    fun `streaming copy rejects content larger than expected without writing overflow`() {
+        val expected = "12345678".toByteArray()
+        val larger = "1234567890".toByteArray()
+        val manifest = manifest(apkSizeBytes = expected.size.toLong(), apkSha256 = sha256Of(expected))
+        val output = ByteArrayOutputStream()
+
+        val result = ApkContract.copyAndVerifySizeAndHash(ByteArrayInputStream(larger), output, manifest)
+
+        assertTrue(result is ApkVerificationResult.Invalid)
+        assertTrue(output.size() <= expected.size)
     }
 }
