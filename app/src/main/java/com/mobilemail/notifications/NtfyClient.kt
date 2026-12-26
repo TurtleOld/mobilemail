@@ -121,9 +121,12 @@ class NtfyClient private constructor(
                 resolveSession = { topic ->
                     val accountId = NtfyTopics.accountIdFromTopic(topic)
                         ?: error("Cannot resolve accountId from push topic")
-                    preferencesManager.getSavedAccounts()
-                        .firstOrNull { it.accountId == accountId }
+                    val session = preferencesManager.getSavedSession()
                         ?: error("No saved account for push topic")
+                    if (session.accountId != accountId) {
+                        error("No saved account for push topic")
+                    }
+                    session
                 },
                 resolveAccessToken = { session ->
                     MailClientFactory.create(
@@ -135,15 +138,11 @@ class NtfyClient private constructor(
                 },
                 isSessionActive = { topic ->
                     val accountId = NtfyTopics.accountIdFromTopic(topic)
-                    val session = accountId?.let { targetAccountId ->
-                        preferencesManager.getSavedAccounts()
-                            .firstOrNull { it.accountId == targetAccountId }
-                    }
-                    if (session == null) {
+                    val session = preferencesManager.getSavedSession()
+                    if (accountId == null || session == null || session.accountId != accountId) {
                         false
                     } else {
-                        val tokens = tokenStore.getTokens(session.server, session.email)
-                        tokens != null && (tokens.isValid() || tokens.refreshToken != null)
+                        tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
                     }
                 }
             )

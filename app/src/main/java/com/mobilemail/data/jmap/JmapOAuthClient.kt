@@ -23,6 +23,7 @@ import com.mobilemail.data.oauth.StoredToken
 import com.mobilemail.data.oauth.TokenStore
 import com.mobilemail.data.security.WipeEpoch
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.util.normalizeServerUrl
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -72,11 +73,12 @@ class JmapOAuthClient(
             metadata: OAuthServerMetadata,
             clientId: String
         ): JmapOAuthClient {
-            val key = "$serverUrl:$email"
+            val normalizedServer = serverUrl.normalizeServerUrl()
+            val key = "$normalizedServer:$email"
             synchronized(lock) {
                 return clientCache.getOrPut(key) {
                     JmapOAuthClient(
-                        serverUrl,
+                        normalizedServer,
                         email,
                         accountId,
                         AndroidTokenStoreAccess(tokenStore),
@@ -87,6 +89,37 @@ class JmapOAuthClient(
             }
         }
 
+        fun getOrCreate(
+            serverUrl: String,
+            email: String,
+            accountId: String,
+            tokenStore: TokenStoreAccess,
+            metadata: OAuthServerMetadata,
+            clientId: String
+        ): JmapOAuthClient {
+            val normalizedServer = serverUrl.normalizeServerUrl()
+            val key = "$normalizedServer:$email"
+            synchronized(lock) {
+                return clientCache.getOrPut(key) {
+                    JmapOAuthClient(
+                        normalizedServer,
+                        email,
+                        accountId,
+                        tokenStore,
+                        metadata,
+                        clientId
+                    )
+                }
+            }
+        }
+
+        fun evict(serverUrl: String, email: String) {
+            val key = "${serverUrl.normalizeServerUrl()}:$email"
+            synchronized(lock) {
+                clientCache.remove(key)
+            }
+        }
+
         fun clearCache() {
             synchronized(lock) {
                 clientCache.clear()
@@ -94,7 +127,7 @@ class JmapOAuthClient(
         }
     }
 
-    private val serverUrl = baseUrl.trim().trimEnd('/')
+    private val serverUrl = baseUrl.normalizeServerUrl()
     private val trustedOrigin = OAuthOriginValidator.requireHttpsOrigin(serverUrl, "serverUrl")
     private val tokenRefresh = OAuthTokenRefresh(
         metadata,

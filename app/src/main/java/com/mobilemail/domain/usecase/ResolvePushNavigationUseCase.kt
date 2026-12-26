@@ -2,6 +2,7 @@ package com.mobilemail.domain.usecase
 
 import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.notifications.PushMessageTarget
+import com.mobilemail.util.normalizeServerUrl
 
 class ResolvePushNavigationUseCase {
     data class RootInput(
@@ -10,25 +11,24 @@ class ResolvePushNavigationUseCase {
         val messagesPatternRoute: String,
         val target: PushMessageTarget,
         val activeSession: SavedSession?,
-        val savedAccounts: List<SavedSession>,
         val isPinLocked: Boolean = false,
     )
 
     sealed class RootAction {
         data object NoOp : RootAction()
+        data object DiscardTarget : RootAction()
         data class NavigateToMessages(val session: SavedSession) : RootAction()
     }
 
     data class MessagesInput(
         val target: PushMessageTarget,
         val currentSession: SavedSession,
-        val savedAccounts: List<SavedSession>,
         val isPinLocked: Boolean = false,
     )
 
     sealed class MessagesAction {
         data object NoOp : MessagesAction()
-        data class SwitchSessionAndOpenInbox(val session: SavedSession) : MessagesAction()
+        data object DiscardTarget : MessagesAction()
         data class OpenMessage(val messageId: String) : MessagesAction()
     }
 
@@ -43,34 +43,27 @@ class ResolvePushNavigationUseCase {
             return RootAction.NoOp
         }
 
-        val resolvedSession = resolvePushSessionUseCase(
-            target = input.target,
-            currentSession = input.activeSession,
-            savedAccounts = input.savedAccounts
-        ) ?: return RootAction.NoOp
-
-        return RootAction.NavigateToMessages(resolvedSession)
+        val activeSession = input.activeSession ?: return RootAction.NoOp
+        return if (!matches(input.target, activeSession)) {
+            RootAction.DiscardTarget
+        } else {
+            RootAction.NavigateToMessages(activeSession)
+        }
     }
 
     fun resolveInMessages(input: MessagesInput): MessagesAction {
         if (input.isPinLocked) {
             return MessagesAction.NoOp
         }
-
-        val resolvedSession = resolvePushSessionUseCase(
-            target = input.target,
-            currentSession = input.currentSession,
-            savedAccounts = input.savedAccounts
-        ) ?: return MessagesAction.NoOp
-
-        return if (resolvedSession != input.currentSession) {
-            MessagesAction.SwitchSessionAndOpenInbox(resolvedSession)
-        } else {
-            MessagesAction.OpenMessage(input.target.messageId)
-        }
+        if (!matches(input.target, input.currentSession)) return MessagesAction.DiscardTarget
+        return MessagesAction.OpenMessage(input.target.messageId)
     }
 
-    private companion object {
-        val resolvePushSessionUseCase = ResolvePushSessionUseCase()
+    private fun matches(target: PushMessageTarget, session: SavedSession): Boolean {
+        val targetServer = target.server
+        return (targetServer == null ||
+            targetServer.normalizeServerUrl() == session.server.normalizeServerUrl()) &&
+            (target.email == null || target.email == session.email) &&
+            (target.accountId == null || target.accountId == session.accountId)
     }
 }

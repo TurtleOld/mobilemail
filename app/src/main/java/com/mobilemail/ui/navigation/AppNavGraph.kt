@@ -168,9 +168,10 @@ fun AppNavGraph(
                     if (!viewModel.onWipeStarted()) return@PinLockScreen
                     activityScope.launch {
                         try {
-                            val savedAccounts = readOrDefault(emptyList()) {
-                                preferencesManager.getSavedAccounts()
+                            val savedSession = readOrDefault(null) {
+                                preferencesManager.getSavedSession()
                             }
+                            val savedAccounts = listOfNotNull(savedSession)
                             val accountIds = savedAccounts.map { it.accountId }
                             val revocationSnapshots = savedAccounts.mapNotNull { session ->
                                 readOrDefault(null) {
@@ -266,17 +267,16 @@ fun AppNavGraph(
 
             LaunchedEffect(Unit) {
                 val activeSession = preferencesManager.getSavedSession()
-                val savedAccounts = preferencesManager.getSavedAccounts()
-                val validSession = resolveValidSessionUseCase(
-                    activeSession = activeSession,
-                    savedAccounts = savedAccounts
-                ) { session ->
-                    val tokens = tokenStore.getTokens(session.server, session.email)
-                    tokens != null && (tokens.isValid() || tokens.refreshToken != null)
+                val validSession = resolveValidSessionUseCase(activeSession) { session ->
+                    tokenStore.getTokens(session.server, session.email)?.canRestoreSession() == true
                 }
 
                 if (validSession != null) {
-                    preferencesManager.setActiveSession(validSession)
+                    preferencesManager.saveSession(
+                        validSession.server,
+                        validSession.email,
+                        validSession.accountId
+                    )
                     navController.navigate(AppRoutes.messages(validSession)) {
                         popUpTo(0) { inclusive = true }
                     }
@@ -311,33 +311,12 @@ fun AppNavGraph(
             }
         }
 
-        composable(AppRoutes.AddAccount) {
-            val viewModel: LoginViewModel = viewModel(
-                key = "add_account_login",
-                factory = object : ViewModelProvider.Factory {
-                    override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
-                        @Suppress("UNCHECKED_CAST")
-                        return LoginViewModel(application, autoLoginEnabled = false) as T
-                    }
-                }
-            )
-            LoginScreen(
-                viewModel = viewModel,
-                onLoginSuccess = { server, email, _, accountId ->
-                    navController.navigate(AppRoutes.messages(SavedSession(server, email, accountId))) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                }
-            )
-        }
-
         composable(AppRoutes.MessagesPattern) { backStackEntry ->
             val routeArgs = backStackEntry.decodeAccountRouteArgs() ?: return@composable
             val server = routeArgs.server
             val email = routeArgs.email
             val accountId = routeArgs.accountId
             val currentSession = remember(server, email, accountId) { SavedSession(server, email, accountId) }
-            val savedAccounts by preferencesManager.savedAccounts.collectAsStateWithLifecycle(initialValue = emptyList())
             val swipeRightAction by preferencesManager.swipeRightAction.collectAsStateWithLifecycle(initialValue = SwipeAction.ARCHIVE)
             val swipeLeftAction  by preferencesManager.swipeLeftAction.collectAsStateWithLifecycle(initialValue = SwipeAction.DELETE)
 
@@ -389,22 +368,13 @@ fun AppNavGraph(
                 factory = MessagesViewModelFactory(application, server, email, accountId, database)
             )
 
-            LaunchedEffect(pendingPushTarget, currentSession, savedAccounts, isPinLocked) {
+            LaunchedEffect(pendingPushTarget, currentSession, isPinLocked) {
                 val target = pendingPushTarget ?: return@LaunchedEffect
                 executeMessagesPushNavigation(
                     target = target,
                     currentSession = currentSession,
-                    savedAccounts = savedAccounts,
                     isPinLocked = { isPinLocked || com.mobilemail.data.security.PinLockState.isLocked.value },
                     resolvePushNavigationUseCase = resolvePushNavigationUseCase,
-                    setActiveSessionIfUnlocked = { session, checkLocked ->
-                        preferencesManager.setActiveSessionIfUnlocked(session, checkLocked)
-                    },
-                    navigateToInbox = { session ->
-                        navController.navigate(AppRoutes.messages(session)) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    },
                     navigateToMessage = { session, messageId ->
                         navController.navigate(AppRoutes.message(session, messageId)) {
                             launchSingleTop = true
@@ -416,8 +386,7 @@ fun AppNavGraph(
 
             MessagesScreen(
                 viewModel = viewModel,
-                accounts = savedAccounts,
-                activeAccountEmail = email,
+                currentSession = currentSession,
                 onMessageClick = { messageId ->
                     navController.navigate(
                         AppRoutes.message(
@@ -492,19 +461,6 @@ fun AppNavGraph(
                 onComposeClick = {
                     navController.navigate(AppRoutes.compose(server, email, accountId))
                 },
-                onAddAccountClick = {
-                    navController.navigate(AppRoutes.AddAccount)
-                },
-                onSwitchAccount = { session ->
-                    if (session.server != server || session.email != email || session.accountId != accountId) {
-                        activityScope.launch {
-                            preferencesManager.setActiveSession(session)
-                            navController.navigate(AppRoutes.messages(session)) {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        }
-                    }
-                },
                 onSettingsClick = {
                     navController.navigate(AppRoutes.settings(server, email))
                 },
@@ -521,7 +477,7 @@ fun AppNavGraph(
                 swipeLeftAction = swipeLeftAction,
                 onLogout = {
                     activityScope.launch {
-                        val nextSession = logoutAccountUseCase(
+                        logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
                             unsubscribeTopic = accountPushTopicsPort::unsubscribe,
                             revokeTokens = { targetServer, targetEmail ->
@@ -544,9 +500,7 @@ fun AppNavGraph(
                                     ComposeDraftCleanup.forApplication(application).clearAccount(localAccountId)
                                 }
                             },
-                            removeSavedAccount = { targetServer, targetEmail ->
-                                preferencesManager.removeSavedAccount(targetServer, targetEmail)
-                            },
+                            clearSession = { preferencesManager.clearSession() },
                             clearPushState = { loggedOutSession ->
                                 withContext(Dispatchers.IO) {
                                     NtfyPushStateCleaner.forContext(application).clearAccount(loggedOutSession.accountId)
@@ -588,7 +542,7 @@ fun AppNavGraph(
                             },
                             shouldClearLocalCache = preferencesManager::isClearCacheOnLogoutEnabled
                         )
-                        if (nextSession == null && preferencesManager.isClearCacheOnLogoutEnabled()) {
+                        if (preferencesManager.isClearCacheOnLogoutEnabled()) {
                             RemoteContentAllowanceStore.clearAll()
                             withContext(Dispatchers.IO) {
                                 database.clearAllTables()
@@ -598,8 +552,7 @@ fun AppNavGraph(
                             }
                         }
                         JmapOAuthClient.clearCache()
-                        val target = nextSession?.let { AppRoutes.messages(it) } ?: AppRoutes.Login
-                        navController.navigate(target) {
+                        navController.navigate(AppRoutes.Login) {
                             popUpTo(0) { inclusive = true }
                         }
                     }

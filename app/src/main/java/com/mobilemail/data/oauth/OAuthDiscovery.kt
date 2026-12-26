@@ -4,6 +4,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.mobilemail.util.LogRedactor
+import com.mobilemail.util.normalizeServerUrl
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -69,11 +70,19 @@ class OAuthDiscovery(client: OkHttpClient) {
         return withContext(Dispatchers.IO) {
             Log.d("OAuthDiscovery", "Inside coroutine, starting discovery process")
             val trimmedServerUrl = serverUrl.trim()
-            val normalizedUrl = trimmedServerUrl.trimEnd('/')
+            val normalizedUrl = serverUrl.normalizeServerUrl()
             Log.d("OAuthDiscovery", "Normalized URL: $normalizedUrl")
 
+            val expectedOriginSource = if (
+                trimmedServerUrl.startsWith("https://", ignoreCase = true) ||
+                trimmedServerUrl.startsWith("http://", ignoreCase = true)
+            ) {
+                trimmedServerUrl
+            } else {
+                normalizedUrl
+            }
             val expectedOrigin = try {
-                OAuthOriginValidator.requireHttpsOrigin(trimmedServerUrl, "serverUrl")
+                OAuthOriginValidator.requireHttpsOrigin(expectedOriginSource, "serverUrl")
             } catch (e: IllegalArgumentException) {
                 throw OAuthException(
                     message = "Недопустимый URL сервера для OAuth discovery: ${e.message}",

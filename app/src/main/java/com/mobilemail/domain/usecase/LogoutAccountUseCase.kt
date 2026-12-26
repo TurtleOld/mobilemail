@@ -9,14 +9,14 @@ class LogoutAccountUseCase {
         unsubscribeTopic: suspend (String) -> Unit,
         revokeTokens: suspend (String, String) -> Unit,
         clearTokens: suspend (String, String) -> Unit,
-        removeSavedAccount: suspend (String, String) -> SavedSession?,
+        clearSession: suspend () -> Unit,
         clearPushState: suspend (SavedSession) -> Unit = {},
         clearIncomingAttachmentCache: suspend (SavedSession) -> Unit = {},
         clearRemoteContentAllowances: suspend (SavedSession) -> Unit = {},
         clearLocalCache: suspend (SavedSession) -> Unit = {},
         shouldClearLocalCache: suspend () -> Boolean = { false },
         clearDraft: suspend (SavedSession) -> Unit = {}
-    ): SavedSession? {
+    ) {
         unsubscribeTopic(session.accountId)
         try {
             revokeTokens(session.server, session.email)
@@ -30,8 +30,7 @@ class LogoutAccountUseCase {
         if (shouldClearLocalCache()) {
             clearLocalCache(session)
         }
-        val nextSession = removeSavedAccount(session.server, session.email)
+        clearSession()
         clearPushState(session)
-        return nextSession
     }
 }

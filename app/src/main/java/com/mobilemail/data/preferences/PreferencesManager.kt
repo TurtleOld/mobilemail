@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.mobilemail.data.oauth.OAuthOriginValidator
 import com.mobilemail.data.oauth.OAuthServerMetadata
 import com.mobilemail.data.security.PinLockState
+import com.mobilemail.util.normalizeServerUrl
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -38,55 +39,34 @@ class PreferencesManager(private val context: Context) {
         stringPreferencesKey("signature_${server}_$email")
 
     val serverUrl: Flow<String?> = context.dataStore.data.map { preferences ->
-        preferences[SERVER_URL_KEY]
-    }
-
-    val savedAccounts: Flow<List<SavedSession>> = context.dataStore.data.map { preferences ->
-        parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
+        preferences[SERVER_URL_KEY]?.let { it.normalizeServerUrl() }?.takeIf { it.isNotBlank() }
     }
 
     suspend fun saveServerUrl(url: String) {
+        val normalized = url.normalizeServerUrl()
         context.dataStore.edit { preferences ->
-            preferences[SERVER_URL_KEY] = url
+            if (normalized.isBlank()) {
+                preferences.remove(SERVER_URL_KEY)
+            } else {
+                preferences[SERVER_URL_KEY] = normalized
+            }
         }
     }
 
     suspend fun getServerUrl(): String? {
         return context.dataStore.data.first()[SERVER_URL_KEY]
+            ?.let { it.normalizeServerUrl() }
+            ?.takeIf { it.isNotBlank() }
     }
 
     suspend fun saveSession(server: String, email: String, accountId: String) {
+        val normalizedServer = server.normalizeServerUrl()
         context.dataStore.edit { preferences ->
-            preferences[SERVER_URL_KEY] = server
+            preferences[SERVER_URL_KEY] = normalizedServer
             preferences[SAVED_EMAIL_KEY] = email
             preferences[SAVED_ACCOUNT_ID_KEY] = accountId
             preferences[SESSION_SAVED_KEY] = true
-            val updatedAccounts = parseAccounts(preferences[SAVED_ACCOUNTS_KEY]).toMutableList().apply {
-                removeAll { it.server == server && it.email == email }
-                add(SavedSession(server, email, accountId))
-            }
-            preferences[SAVED_ACCOUNTS_KEY] = serializeAccounts(updatedAccounts)
-        }
-    }
-
-    suspend fun getSavedAccounts(): List<SavedSession> {
-        val preferences = context.dataStore.data.first()
-        return parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
-    }
-
-    suspend fun setActiveSession(session: SavedSession?) {
-        context.dataStore.edit { preferences ->
-            if (session == null) {
-                preferences.remove(SAVED_EMAIL_KEY)
-                preferences.remove(SAVED_ACCOUNT_ID_KEY)
-                preferences.remove(SERVER_URL_KEY)
-                preferences[SESSION_SAVED_KEY] = false
-            } else {
-                preferences[SERVER_URL_KEY] = session.server
-                preferences[SAVED_EMAIL_KEY] = session.email
-                preferences[SAVED_ACCOUNT_ID_KEY] = session.accountId
-                preferences[SESSION_SAVED_KEY] = true
-            }
+            preferences.remove(SAVED_ACCOUNTS_KEY)
         }
     }
 
@@ -115,6 +95,16 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun getSavedSession(): SavedSession? {
         val preferences = context.dataStore.data.first()
+        val storedSession = readActiveSession(preferences)
+        if (storedSession != null) {
+            return storedSession.normalized()
+        }
+        return parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
+            .firstOrNull()
+            ?.normalized()
+    }
+
+    private fun readActiveSession(preferences: Preferences): SavedSession? {
         val server = preferences[SERVER_URL_KEY]
         val email = preferences[SAVED_EMAIL_KEY]
         val accountId = preferences[SAVED_ACCOUNT_ID_KEY]
@@ -126,6 +116,15 @@ class PreferencesManager(private val context: Context) {
         } else {
             null
         }
+    }
+
+    private fun SavedSession.normalized(): SavedSession = copy(server = server.normalizeServerUrl())
+
+    internal suspend fun getLegacySavedAccounts(): List<SavedSession> {
+        val preferences = context.dataStore.data.first()
+        val legacyAccounts = parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
+        if (legacyAccounts.isNotEmpty()) return legacyAccounts
+        return listOfNotNull(readActiveSession(preferences)?.normalized())
     }
 
     suspend fun isNotificationPermissionRequested(): Boolean {
@@ -143,37 +142,9 @@ class PreferencesManager(private val context: Context) {
             preferences.remove(SAVED_EMAIL_KEY)
             preferences.remove(SAVED_ACCOUNT_ID_KEY)
             preferences.remove(SERVER_URL_KEY)
+            preferences.remove(SAVED_ACCOUNTS_KEY)
             preferences[SESSION_SAVED_KEY] = false
         }
-    }
-
-    suspend fun removeSavedAccount(server: String, email: String): SavedSession? {
-        var nextActive: SavedSession? = null
-        context.dataStore.edit { preferences ->
-            val updatedAccounts = parseAccounts(preferences[SAVED_ACCOUNTS_KEY])
-                .filterNot { it.server == server && it.email == email }
-            preferences[SAVED_ACCOUNTS_KEY] = serializeAccounts(updatedAccounts)
-
-            val currentServer = preferences[SERVER_URL_KEY]
-            val currentEmail = preferences[SAVED_EMAIL_KEY]
-            val removingCurrent = currentServer == server && currentEmail == email
-            nextActive = updatedAccounts.lastOrNull()
-
-            if (removingCurrent) {
-                if (nextActive != null) {
-                    preferences[SERVER_URL_KEY] = nextActive!!.server
-                    preferences[SAVED_EMAIL_KEY] = nextActive!!.email
-                    preferences[SAVED_ACCOUNT_ID_KEY] = nextActive!!.accountId
-                    preferences[SESSION_SAVED_KEY] = true
-                } else {
-                    preferences.remove(SAVED_EMAIL_KEY)
-                    preferences.remove(SAVED_ACCOUNT_ID_KEY)
-                    preferences.remove(SERVER_URL_KEY)
-                    preferences[SESSION_SAVED_KEY] = false
-                }
-            }
-        }
-        return nextActive
     }
 
     suspend fun clearAllSessions() {
@@ -308,7 +279,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun saveOAuthMetadata(server: String, metadata: OAuthServerMetadata) {
-        val key = stringPreferencesKey("oauth_metadata_$server")
+        val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
         val json = JSONObject().apply {
             put("issuer", metadata.issuer)
             put("deviceAuthorizationEndpoint", metadata.deviceAuthorizationEndpoint)
@@ -327,7 +298,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun getOAuthMetadata(server: String): OAuthServerMetadata? {
-        val key = stringPreferencesKey("oauth_metadata_$server")
+        val key = stringPreferencesKey("oauth_metadata_${server.normalizeServerUrl()}")
         val jsonStr = context.dataStore.data.first()[key] ?: run {
             return null
         }
@@ -393,20 +364,6 @@ private fun parseAccounts(raw: String?): List<SavedSession> {
             }
         }
     }.getOrDefault(emptyList())
-}
-
-private fun serializeAccounts(accounts: List<SavedSession>): String {
-    return JSONArray().apply {
-        accounts.forEach { account ->
-            put(
-                JSONObject().apply {
-                    put("server", account.server)
-                    put("email", account.email)
-                    put("accountId", account.accountId)
-                }
-            )
-        }
-    }.toString()
 }
 
 private fun JSONObject.optNullableString(key: String): String? {

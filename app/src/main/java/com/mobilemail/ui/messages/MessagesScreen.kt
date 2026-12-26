@@ -85,14 +85,11 @@ import kotlin.math.roundToInt
 @Composable
 fun MessagesScreen(
     viewModel: MessagesViewModel,
+    currentSession: SavedSession,
     onMessageClick: (String) -> Unit,
     detailPane: @Composable (String?) -> Unit = {},
-    accounts: List<SavedSession> = emptyList(),
-    activeAccountEmail: String = "",
     onSearchClick: () -> Unit = {},
     onComposeClick: () -> Unit = {},
-    onAddAccountClick: () -> Unit = {},
-    onSwitchAccount: (SavedSession) -> Unit = {},
     onSettingsClick: () -> Unit = {},
     onLogout: () -> Unit = {},
     swipeRightAction: SwipeAction = SwipeAction.ARCHIVE,
@@ -108,6 +105,7 @@ fun MessagesScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = rememberFeatureScreenSnackbarHostState()
     var showMoveDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
 
     FeatureScreenEffects(
         uiState = uiState,
@@ -167,49 +165,53 @@ fun MessagesScreen(
         )
     }
 
-    val currentSession = accounts.firstOrNull { it.email == activeAccountEmail }
-        ?: accounts.firstOrNull()
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("Выйти из аккаунта?") },
+            text = { Text("Вы уверены, что хотите выйти из аккаунта?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutDialog = false
+                        onLogout()
+                    }
+                ) {
+                    Text("Выйти")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    val closeDrawerOnMobile: () -> Unit = {
+        if (!isExpandedLayout) {
+            scope.launch { drawerState.close() }
+        }
+    }
 
     val navigationContent: @Composable () -> Unit = {
-        if (currentSession != null) {
-            MailDrawerContent(
-                currentSession = currentSession,
-                accounts = accounts,
-                folders = uiState.folders,
-                selectedFolderId = uiState.selectedFolder?.id,
-                onFolderSelected = { folder ->
-                    viewModel.selectFolder(folder)
-                    if (!isExpandedLayout) scope.launch { drawerState.close() }
-                },
-                onSwitchAccount = { account ->
-                    if (!isExpandedLayout) scope.launch { drawerState.close() }
-                    onSwitchAccount(account)
-                },
-                onCompose = onComposeClick,
-                onSettings = onSettingsClick,
-            )
-        } else {
-            MailNavigationContent(
-                accounts = accounts,
-                activeAccountEmail = activeAccountEmail,
-                folders = uiState.folders,
-                selectedFolder = uiState.selectedFolder,
-                onComposeClick = onComposeClick,
-                onAddAccountClick = {
-                    if (!isExpandedLayout) scope.launch { drawerState.close() }
-                    onAddAccountClick()
-                },
-                onSwitchAccount = { account ->
-                    if (!isExpandedLayout) scope.launch { drawerState.close() }
-                    onSwitchAccount(account)
-                },
-                onSettingsClick = onSettingsClick,
-                onFolderSelected = { folder ->
-                    viewModel.selectFolder(folder)
-                    if (!isExpandedLayout) scope.launch { drawerState.close() }
-                }
-            )
-        }
+        MailDrawerContent(
+            currentSession = currentSession,
+            folders = uiState.folders,
+            selectedFolderId = uiState.selectedFolder?.id,
+            onFolderSelected = { folder ->
+                viewModel.selectFolder(folder)
+                closeDrawerOnMobile()
+            },
+            onCompose = {
+                closeDrawerOnMobile()
+                onComposeClick()
+            },
+            onSettings = {
+                closeDrawerOnMobile()
+                onSettingsClick()
+            },
+        )
     }
 
     val screenContent: @Composable () -> Unit = {
@@ -308,7 +310,7 @@ fun MessagesScreen(
                             IconButton(onClick = { viewModel.refresh() }) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Обновить")
                             }
-                            IconButton(onClick = onLogout) {
+                            IconButton(onClick = { showLogoutDialog = true }) {
                                 Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Выход")
                             }
                         }
@@ -324,7 +326,7 @@ fun MessagesScreen(
                 OfflineBanner()
                 MessagesQueueCountersBar(uiState = uiState)
                 if (uiState.error is AppError.AuthError) {
-                    AuthExpiredBanner(onRelogin = onLogout)
+                    AuthExpiredBanner(onRelogin = { showLogoutDialog = true })
                 }
                 if (updateOfferState is UpdateCheckResult.UpdateAvailable) {
                     UpdateOfferBanner(
@@ -403,111 +405,14 @@ fun MessagesScreen(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            drawerContent = { navigationContent() },
+            drawerContent = {
+                ModalDrawerSheet {
+                    navigationContent()
+                }
+            },
         ) {
             screenContent()
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MailNavigationContent(
-    accounts: List<SavedSession>,
-    activeAccountEmail: String,
-    folders: List<com.mobilemail.domain.model.Folder>,
-    selectedFolder: com.mobilemail.domain.model.Folder?,
-    onComposeClick: () -> Unit,
-    onAddAccountClick: () -> Unit,
-    onSwitchAccount: (SavedSession) -> Unit,
-    onSettingsClick: () -> Unit,
-    onFolderSelected: (com.mobilemail.domain.model.Folder) -> Unit
-) {
-    var showAccountMenu by remember { mutableStateOf(false) }
-    Column(modifier = Modifier.fillMaxHeight()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 20.dp)
-                .clickable { showAccountMenu = true }
-        ) {
-            Text(
-                text = accounts.firstOrNull { it.email == activeAccountEmail }?.email ?: "MobileMail",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Переключить аккаунт",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        DropdownMenu(
-            expanded = showAccountMenu,
-            onDismissRequest = { showAccountMenu = false }
-        ) {
-            accounts.forEach { account ->
-                DropdownMenuItem(
-                    text = { Text(account.email) },
-                    onClick = {
-                        showAccountMenu = false
-                        onSwitchAccount(account)
-                    }
-                )
-            }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text("Добавить аккаунт") },
-                onClick = {
-                    showAccountMenu = false
-                    onAddAccountClick()
-                }
-            )
-        }
-
-        NavigationDrawerItem(
-            icon = {
-                Box(modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        Icons.Default.Email,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .size(20.dp)
-                    )
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(12.dp)
-                    )
-                }
-            },
-            label = { Text("Написать письмо") },
-            selected = false,
-            onClick = onComposeClick,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
-
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-            label = { Text("Настройки") },
-            selected = false,
-            onClick = onSettingsClick,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-        FoldersList(
-            folders = folders,
-            selectedFolder = selectedFolder,
-            onFolderSelected = onFolderSelected,
-            modifier = Modifier.weight(1f)
-        )
     }
 }
 

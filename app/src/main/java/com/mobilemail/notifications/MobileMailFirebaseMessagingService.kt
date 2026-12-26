@@ -16,9 +16,9 @@ class MobileMailFirebaseMessagingService : FirebaseMessagingService() {
         }
 
         val isAllowedTopic = runBlocking {
-            val savedAccountIds = PreferencesManager(applicationContext)
-                .getSavedAccounts()
-                .map { it.accountId }
+            val savedAccountIds = listOfNotNull(
+                PreferencesManager(applicationContext).getSavedSession()?.accountId
+            )
             NtfyTopics.isTopicAllowedForAccounts(topic, savedAccountIds)
         }
         if (!isAllowedTopic) {
@@ -40,8 +40,7 @@ class MobileMailFirebaseMessagingService : FirebaseMessagingService() {
         runBlocking {
             runCatching {
                 val preferencesManager = PreferencesManager(applicationContext)
-                val accountIds = preferencesManager.getSavedAccounts()
-                    .map { it.accountId }
+                val accountIds = listOfNotNull(preferencesManager.getSavedSession()?.accountId)
                 MobileMailPushOrchestrator
                     .accountIdsForResubscribe(accountIds)
                     .forEach { accountId -> NtfyTopics.subscribe(accountId) }

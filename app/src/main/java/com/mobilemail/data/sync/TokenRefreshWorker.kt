@@ -35,10 +35,9 @@ class TokenRefreshWorker(
         val appContext = context.applicationContext
         val preferencesManager = PreferencesManager(appContext)
         val tokenStore = TokenStore(appContext)
-        return preferencesManager.getSavedAccounts()
-            .fold(TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 0)) { summary, session ->
-                summary + refreshSession(tokenStore, session)
-            }
+        val session = preferencesManager.getSavedSession()
+            ?: return TokenRefreshSummary(refreshedCount = 0, failedCount = 0, skippedCount = 0)
+        return refreshSession(tokenStore, session)
     }
 
     private suspend fun refreshSession(
@@ -114,12 +113,4 @@ class TokenRefreshWorker(
             )
         }
     }
-}
-
-private operator fun TokenRefreshSummary.plus(other: TokenRefreshSummary): TokenRefreshSummary {
-    return TokenRefreshSummary(
-        refreshedCount = refreshedCount + other.refreshedCount,
-        failedCount = failedCount + other.failedCount,
-        skippedCount = skippedCount + other.skippedCount
-    )
 }

@@ -10,6 +10,7 @@ import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.data.security.PinLockState
 import com.mobilemail.domain.usecase.ResolvePushNavigationUseCase
 import com.mobilemail.notifications.PushMessageTarget
+import com.mobilemail.notifications.PushNavigationStore
 
 @Composable
 internal fun RootPushNavigationEffect(
@@ -29,16 +30,13 @@ internal fun RootPushNavigationEffect(
             target = target,
             isPinLocked = { locked || PinLockState.isLocked.value },
             getActiveSession = { preferencesManager.getSavedSession() },
-            getSavedAccounts = { preferencesManager.getSavedAccounts() },
-            setActiveSessionIfUnlocked = { session, checkLocked ->
-                preferencesManager.setActiveSessionIfUnlocked(session, checkLocked)
-            },
             resolvePushNavigationUseCase = resolvePushNavigationUseCase,
             navigateToMessages = { session ->
                 navController.navigate(AppRoutes.messages(session)) {
                     launchSingleTop = true
                 }
             },
+            clearTarget = PushNavigationStore::clear,
         )
     }
 }
@@ -49,15 +47,12 @@ internal suspend fun executeRootPushNavigation(
     target: PushMessageTarget,
     isPinLocked: () -> Boolean,
     getActiveSession: suspend () -> SavedSession?,
-    getSavedAccounts: suspend () -> List<SavedSession>,
-    setActiveSessionIfUnlocked: suspend (SavedSession, () -> Boolean) -> Boolean,
     resolvePushNavigationUseCase: ResolvePushNavigationUseCase,
     navigateToMessages: (SavedSession) -> Unit,
     clearTarget: (PushMessageTarget) -> Unit = {},
 ): Boolean {
     if (isPinLocked()) return false
     val activeSession = getActiveSession()
-    val savedAccounts = getSavedAccounts()
     val action = resolvePushNavigationUseCase(
         ResolvePushNavigationUseCase.RootInput(
             currentRoute = currentRoute,
@@ -65,21 +60,23 @@ internal suspend fun executeRootPushNavigation(
             messagesPatternRoute = AppRoutes.MessagesPattern,
             target = target,
             activeSession = activeSession,
-            savedAccounts = savedAccounts,
             isPinLocked = isPinLocked(),
         )
     )
-    return if (action is ResolvePushNavigationUseCase.RootAction.NavigateToMessages) {
-        val switchedOrUnchanged = activeSession == action.session ||
-            setActiveSessionIfUnlocked(action.session, isPinLocked)
-        val delivered = switchedOrUnchanged && !isPinLocked()
-        if (delivered) {
-            navigateToMessages(action.session)
+    return when (action) {
+        ResolvePushNavigationUseCase.RootAction.NoOp -> false
+        ResolvePushNavigationUseCase.RootAction.DiscardTarget -> {
             clearTarget(target)
+            false
         }
-        delivered
-    } else {
-        false
+        is ResolvePushNavigationUseCase.RootAction.NavigateToMessages -> {
+            val delivered = !isPinLocked()
+            if (delivered) {
+                navigateToMessages(action.session)
+                clearTarget(target)
+            }
+            delivered
+        }
     }
 }
 
@@ -87,11 +84,8 @@ internal suspend fun executeRootPushNavigation(
 internal suspend fun executeMessagesPushNavigation(
     target: PushMessageTarget,
     currentSession: SavedSession,
-    savedAccounts: List<SavedSession>,
     isPinLocked: () -> Boolean,
     resolvePushNavigationUseCase: ResolvePushNavigationUseCase,
-    setActiveSessionIfUnlocked: suspend (SavedSession, () -> Boolean) -> Boolean,
-    navigateToInbox: (SavedSession) -> Unit,
     navigateToMessage: (SavedSession, String) -> Unit,
     clearTarget: (PushMessageTarget) -> Unit,
 ): Boolean {
@@ -100,19 +94,14 @@ internal suspend fun executeMessagesPushNavigation(
         ResolvePushNavigationUseCase.MessagesInput(
             target = target,
             currentSession = currentSession,
-            savedAccounts = savedAccounts,
             isPinLocked = isPinLocked(),
         )
     )
     return when (action) {
         ResolvePushNavigationUseCase.MessagesAction.NoOp -> false
-        is ResolvePushNavigationUseCase.MessagesAction.SwitchSessionAndOpenInbox -> {
-            val updated = setActiveSessionIfUnlocked(action.session, isPinLocked)
-            val delivered = updated && !isPinLocked()
-            if (delivered) {
-                navigateToInbox(action.session)
-            }
-            delivered
+        ResolvePushNavigationUseCase.MessagesAction.DiscardTarget -> {
+            clearTarget(target)
+            false
         }
         is ResolvePushNavigationUseCase.MessagesAction.OpenMessage -> {
             val delivered = !isPinLocked()
