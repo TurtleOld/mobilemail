@@ -95,6 +95,7 @@ class MainActivity : FragmentActivity() {
     private var navigationIntent by mutableStateOf<Intent?>(null)
     private var isPinGateResolved by mutableStateOf(false)
     private var hasRestorableSession by mutableStateOf(false)
+    private var cachedPinConfigState: PinConfigState = PinConfigState.Disabled
     private var lastUserInteractionAtMillis = 0L
 
     override fun onNewIntent(intent: Intent) {
@@ -154,7 +155,6 @@ class MainActivity : FragmentActivity() {
                                 dependencies = navigationDependencies,
                                 startDestination = startDestination,
                                 intent = navigationIntent,
-                                hasRestorableSession = hasRestorableSession,
                                 onPinUnlocked = {
                                     updatePinLocked(false)
                                     installCoordinator.onAppForegrounded(activityScope, unlocked = true)
@@ -186,6 +186,7 @@ class MainActivity : FragmentActivity() {
             false
         }
         val pinConfigState = withContext(Dispatchers.IO) { pinManager.readConfigState() }
+        cachedPinConfigState = pinConfigState
         val pinEnabled = PinLockPolicy.shouldActivatePinGate(
             pinConfigState = pinConfigState,
             hasRestorableSession = hasRestorableSession,
@@ -241,10 +242,10 @@ class MainActivity : FragmentActivity() {
             downloadCoordinator.onAppBackgrounded()
         }
         installCoordinator.onAppBackgrounded()
-        val pinConfigState = if (PinLockState.isPinEnabled.value) {
-            pinManager.readConfigState()
-        } else {
-            PinConfigState.Disabled
+        val pinConfigState = when {
+            !PinLockState.isPinEnabled.value -> PinConfigState.Disabled
+            cachedPinConfigState is PinConfigState.Unreadable -> cachedPinConfigState
+            else -> PinConfigState.Enabled
         }
         val shouldLock = PinLockPolicy.shouldLockOnBackground(
             isChangingConfigurations = isChangingConfigurations,

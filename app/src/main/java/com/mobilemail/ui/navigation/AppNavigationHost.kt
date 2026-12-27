@@ -27,7 +27,6 @@ fun AppNavigationHost(
     dependencies: AppNavigationDependencies,
     startDestination: String,
     intent: Intent?,
-    hasRestorableSession: Boolean,
     onPinUnlocked: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -36,19 +35,6 @@ fun AppNavigationHost(
     val currentBackStackEntry by navController.currentBackStackEntryAsState()
     val pendingPushTarget by PushNavigationStore.pendingTarget.collectAsStateWithLifecycle()
     val pendingExternalCompose by ExternalComposeIntentStore.pendingDraft.collectAsStateWithLifecycle()
-
-    LaunchedEffect(hasRestorableSession, currentBackStackEntry != null) {
-        if (
-            !hasRestorableSession &&
-            currentBackStackEntry != null &&
-            currentBackStackEntry?.destination?.route != AppRoutes.Login
-        ) {
-            navController.navigate(AppRoutes.Login) {
-                popUpTo(0) { inclusive = true }
-                launchSingleTop = true
-            }
-        }
-    }
 
     RootPushNavigationEffect(
         navController = navController,

@@ -149,11 +149,11 @@ class LogoutAccountUseCaseTest {
             session = session,
             unsubscribeTopic = {},
             revokeTokens = { _, _ -> throw java.io.IOException("network error") },
-            clearTokens = { _, _ -> },
-            clearSession = {
+            clearTokens = { _, _ ->
                 assertEquals("e-1", cursorStore.get(removedTopic))
                 assertEquals(setOf("m-1", "m-2"), boundary.activeMessageIds().toSet())
             },
+            clearSession = {},
             clearPushState = { loggedOutSession -> cleaner.clearAccount(loggedOutSession.accountId) }
         )
 
@@ -209,7 +209,7 @@ class LogoutAccountUseCaseTest {
     }
 
     @Test
-    fun `invoke clears local data and session before clearing pin`() = runTest {
+    fun `invoke clears local data before clearing pin and clears session only on success`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
 
@@ -242,16 +242,16 @@ class LogoutAccountUseCaseTest {
                 "clearRemote",
                 "clearLocalCache",
                 "clearJmapCache",
-                "clearSession",
                 "clearPushState",
-                "clearPin"
+                "clearPin",
+                "clearSession"
             ),
             calls
         )
     }
 
     @Test
-    fun `invoke returns false when pin clear fails after local cleanup`() = runTest {
+    fun `invoke returns false and keeps session when pin clear fails after local cleanup`() = runTest {
         val session = SavedSession("https://mail.example.com", "user@example.com", "acc-1")
         val calls = mutableListOf<String>()
 
@@ -269,7 +269,7 @@ class LogoutAccountUseCaseTest {
         )
 
         assertFalse(result)
-        assertEquals(listOf("clearLocalCache", "clearSession", "clearPin"), calls)
+        assertEquals(listOf("clearLocalCache", "clearPin"), calls)
     }
 
     private fun payload(accountId: String, messageId: String): PushPayload {

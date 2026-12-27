@@ -35,7 +35,8 @@ data class SendParams(
     val references: List<String> = emptyList(),
     val from: String? = null,
     val identityId: String? = null,
-    val replyTo: List<String> = emptyList()
+    val replyTo: List<String> = emptyList(),
+    val sendAt: String? = null
 )
 
 data class OfflineQueueSummary(
@@ -109,7 +110,7 @@ object OfflineQueueManager {
         OfflineQueueWorker.scheduleContinuation(application)
     }
 
-    private fun buildSendPayload(params: SendParams): String = JSONObject().apply {
+    internal fun buildSendPayload(params: SendParams): String = JSONObject().apply {
         put("to", params.to.toJsonArray())
         put("cc", params.cc.toJsonArray())
         put("bcc", params.bcc.toJsonArray())
@@ -122,6 +123,7 @@ object OfflineQueueManager {
         params.from?.takeIf { it.isNotBlank() }?.let { put("from", it) }
         params.identityId?.takeIf { it.isNotBlank() }?.let { put("identityId", it) }
         if (params.replyTo.isNotEmpty()) put("replyTo", params.replyTo.toJsonArray())
+        params.sendAt?.takeIf { it.isNotBlank() }?.let { put("sendAt", it) }
     }.toString()
 
     private fun List<String>.toJsonArray(): JSONArray = JSONArray().apply { forEach { put(it) } }
@@ -153,7 +155,8 @@ object OfflineQueueManager {
         references: List<String> = emptyList(),
         from: String? = null,
         identityId: String? = null,
-        replyTo: List<String> = emptyList()
+        replyTo: List<String> = emptyList(),
+        sendAt: String? = null
     ) = enqueueSend(
         application = application,
         server = server,
@@ -171,7 +174,8 @@ object OfflineQueueManager {
             references = references,
             from = from,
             identityId = identityId,
-            replyTo = replyTo
+            replyTo = replyTo,
+            sendAt = sendAt
         ),
         outcomeUnknown = outcomeUnknown
     )

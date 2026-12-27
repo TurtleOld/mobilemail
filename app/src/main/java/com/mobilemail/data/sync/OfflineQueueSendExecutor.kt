@@ -41,6 +41,7 @@ internal object OfflineQueueSendExecutor {
         val from = json.optString("from").takeIf { it.isNotBlank() && it != "null" } ?: fromEmail
         val identityId = json.optString("identityId").takeIf { it.isNotBlank() && it != "null" }
         val replyTo = json.optJSONArray("replyTo").orEmptyToStringList()
+        val sendAt = json.optString("sendAt").takeIf { it.isNotBlank() && it != "null" }
         val sourceAttachments = attachments(payload)
         val jsonAttachments = json.optJSONArray("attachments")
         val attachments = sourceAttachments.mapIndexed { index, attachment ->
@@ -77,7 +78,8 @@ internal object OfflineQueueSendExecutor {
             inReplyTo = inReplyTo,
             references = references,
             identityId = identityId,
-            replyTo = replyTo
+            replyTo = replyTo,
+            sendAt = sendAt
         ).fold(
             onError = { Result.Error(it) },
             onSuccess = { sendResult ->

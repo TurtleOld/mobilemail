@@ -7,6 +7,7 @@ import com.mobilemail.domain.model.Attachment
 import com.mobilemail.domain.model.EmailSubmissionStatus
 import com.mobilemail.domain.model.MessageDetail
 import com.mobilemail.domain.repository.IComposeRepository
+import com.mobilemail.domain.repository.SendMessageResult
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -135,6 +136,53 @@ class OfflineQueueSendExecutorTest {
         assertEquals(listOf("root@example.com", "original@example.com"), repository.sentReferences)
     }
 
+    @Test
+    fun `scheduled sendAt is stored in payload and forwarded on execution`() = runTest {
+        val scheduledAt = "2026-12-01T09:30:00Z"
+        val payload = OfflineQueueManager.buildSendPayload(
+            SendParams(
+                to = listOf("recipient@example.com"),
+                subject = "subject",
+                body = "body",
+                attachments = emptyList(),
+                draftId = null,
+                sendAt = scheduledAt
+            )
+        )
+        val dao = FakePendingOperationDao(
+            listOf(operation(id = 1, type = OfflineQueueManager.TYPE_SEND, payload = payload))
+        )
+        val repository = RecordingRepository()
+
+        val result = runAttempt(dao, repository)
+
+        assertTrue(result.isSuccess)
+        assertEquals(scheduledAt, repository.sentSendAt)
+    }
+
+    @Test
+    fun `unscheduled send payload omits sendAt`() = runTest {
+        val payload = OfflineQueueManager.buildSendPayload(
+            SendParams(
+                to = listOf("recipient@example.com"),
+                subject = "subject",
+                body = "body",
+                attachments = emptyList(),
+                draftId = null
+            )
+        )
+        val dao = FakePendingOperationDao(
+            listOf(operation(id = 1, type = OfflineQueueManager.TYPE_SEND, payload = payload))
+        )
+        val repository = RecordingRepository()
+
+        val result = runAttempt(dao, repository)
+
+        assertTrue(result.isSuccess)
+        assertFalse(JSONObject(payload).has("sendAt"))
+        assertNull(repository.sentSendAt)
+    }
+
     private suspend fun runAttempt(
         dao: FakePendingOperationDao,
         repository: RecordingRepository
@@ -200,6 +248,7 @@ class OfflineQueueSendExecutorTest {
         var sentBcc: List<String> = emptyList()
         var sentInReplyTo: List<String> = emptyList()
         var sentReferences: List<String> = emptyList()
+        var sentSendAt: String? = null
         var uploadFailureFor: String? = null
         var sendFailure: Throwable? = null
         var beforeUploadSuccess: (suspend () -> Unit)? = null
@@ -223,6 +272,34 @@ class OfflineQueueSendExecutorTest {
             )
         }
 
+        @Suppress("LongParameterList")
+        override suspend fun sendMessageWithResult(
+            from: String,
+            to: List<String>,
+            subject: String,
+            body: String,
+            attachments: List<Attachment>,
+            draftId: String?,
+            onBeforeSubmission: (suspend () -> Unit)?,
+            cc: List<String>,
+            bcc: List<String>,
+            inReplyTo: List<String>,
+            references: List<String>,
+            identityId: String?,
+            replyTo: List<String>,
+            sendAt: String?
+        ): Result<SendMessageResult> {
+            sentSendAt = sendAt
+            return sendMessage(
+                from, to, subject, body, attachments, draftId, onBeforeSubmission,
+                cc, bcc, inReplyTo, references, identityId, replyTo
+            ).fold(
+                onError = { Result.Error(it) },
+                onSuccess = { Result.Success(SendMessageResult(submissionId = it)) }
+            )
+        }
+
+        @Suppress("LongParameterList")
         override suspend fun sendMessage(
             from: String,
             to: List<String>,

@@ -77,6 +77,7 @@ import com.mobilemail.ui.messages.MessagesScreen
 import com.mobilemail.ui.messages.MessagesViewModel
 import com.mobilemail.ui.messages.MessagesViewModelFactory
 import com.mobilemail.ui.newmessage.ComposePrefillStore
+import com.mobilemail.ui.newmessage.ExternalComposeIntentStore
 import com.mobilemail.ui.newmessage.composePrefillText
 import com.mobilemail.ui.newmessage.ComposeViewModel
 import com.mobilemail.ui.newmessage.ComposeViewModelFactory
@@ -209,6 +210,7 @@ fun AppNavGraph(
                                     beforeLocalWipe = {
                                         WipeEpoch.advance()
                                         cancelBackgroundMailWorkers(application)
+                                        ExternalComposeIntentStore.clear()
                                     },
                                     unsubscribeTopic = {},
                                     revokeAllTokens = {},
@@ -606,6 +608,7 @@ fun AppNavGraph(
                             PushSubscriptionManager.unregisterBestEffort(application, preferencesManager)
                         }
                         WipeEpoch.advance()
+                        ExternalComposeIntentStore.clear()
                         val loggedOut = logoutAccountUseCase(
                             session = SavedSession(server, email, accountId),
                             unsubscribeTopic = accountPushTopicsPort::unsubscribe,
