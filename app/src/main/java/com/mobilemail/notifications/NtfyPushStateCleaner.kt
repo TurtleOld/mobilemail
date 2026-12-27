@@ -9,7 +9,7 @@ internal class NtfyPushStateCleaner(
 ) {
     suspend fun clearAccount(accountId: String) {
         NtfyPushStateLock.withLock {
-            cursorStore.clear(NtfyTopics.forAccount(accountId))
+            cursorStore.clear(NtfyTopicPattern.forAccount(accountId))
             notificationDispatcher.cancelForAccount(accountId)
             clearCredentials()
         }

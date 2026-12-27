@@ -208,6 +208,9 @@ fun AppNavGraph(
                                 params = LogoutAllParams(
                                     accountIds = accountIds,
                                     beforeLocalWipe = {
+                                        withContext(Dispatchers.IO) {
+                                            PushSubscriptionManager.unregisterBestEffort(application, preferencesManager)
+                                        }
                                         WipeEpoch.advance()
                                         cancelBackgroundMailWorkers(application)
                                         ExternalComposeIntentStore.clear()
@@ -230,6 +233,7 @@ fun AppNavGraph(
                                         withContext(Dispatchers.IO) {
                                             NtfyPushStateCleaner.forContext(application).clearAll()
                                         }
+                                        preferencesManager.clearPushConfiguration()
                                     },
                                     clearIncomingAttachmentCache = {
                                         withContext(Dispatchers.IO) {

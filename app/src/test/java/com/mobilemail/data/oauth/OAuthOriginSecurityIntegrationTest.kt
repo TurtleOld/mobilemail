@@ -7,7 +7,7 @@ import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.notifications.InMemoryNtfyCursorPreferences
 import com.mobilemail.notifications.NtfyClient
 import com.mobilemail.notifications.NtfyCursorStore
-import com.mobilemail.notifications.NtfyTopics
+import com.mobilemail.notifications.NtfyTopicPattern
 import com.mobilemail.testing.TestTls
 import com.mobilemail.ui.navigation.buildTokenRevocationSnapshot
 import com.mobilemail.ui.navigation.revokeSnapshotBestEffort
@@ -447,7 +447,7 @@ class OAuthOriginSecurityIntegrationTest {
         proxyServer.start()
         try {
             val tokenFetches = AtomicInteger(0)
-            val topic = NtfyTopics.forAccount("acc-1")
+            val topic = NtfyTopicPattern.forAccount("acc-1")
             val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
 
             val mismatchedClient = NtfyClient(
@@ -496,7 +496,7 @@ class OAuthOriginSecurityIntegrationTest {
                     .setResponseCode(302)
                     .setHeader("Location", attackerServer.url("/api/mobile/ntfy/poll").toString())
             )
-            val topic = NtfyTopics.forAccount("acc-1")
+            val topic = NtfyTopicPattern.forAccount("acc-1")
             val client = NtfyClient(
                 baseUrl = mailServer.url("/").toString(),
                 httpClient = TestTls.trustedClient().newBuilder()

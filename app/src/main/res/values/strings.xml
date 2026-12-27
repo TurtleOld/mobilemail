@@ -379,12 +379,17 @@
     <string name="settings_realtime_sync_title">Мгновенное обновление (JMAP SSE)</string>
     <string name="settings_realtime_sync_subtitle">Получать изменения почты в реальном времени через eventSourceUrl, пока приложение открыто</string>
     <string name="settings_push_mode_title">Канал фоновых push</string>
+    <string name="settings_push_mode_fcm_relay">Google Push (FCM)</string>
+    <string name="settings_push_mode_fcm_relay_desc">Мгновенные data-only пинги через FCM Relay в mailclient</string>
     <string name="settings_push_mode_polling">Только периодическая синхронизация</string>
     <string name="settings_push_mode_polling_desc">Работает без Firebase и push-сервера</string>
     <string name="settings_push_mode_unifiedpush">UnifiedPush</string>
     <string name="settings_push_mode_unifiedpush_desc">Использовать внешний endpoint через JMAP PushSubscription/set</string>
     <string name="settings_push_mode_ntfy">Свой ntfy-сервер</string>
     <string name="settings_push_mode_ntfy_desc">Прямой HTTPS ntfy с отдельным токеном и случайным топиком</string>
+    <string name="settings_fcm_relay_url_label">Адрес FCM Relay (HTTPS)</string>
+    <string name="settings_fcm_relay_url_placeholder">https://mail.example.com</string>
+    <string name="settings_fcm_relay_apply">Применить</string>
     <string name="settings_sync_interval_title">Интервал фоновой синхронизации</string>
     <string name="settings_sync_interval_minutes">%1$d мин</string>
     <string name="settings_sync_interval_hours">%1$d ч</string>

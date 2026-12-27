@@ -133,7 +133,7 @@ class PushSubscriptionAndNtfyTest {
     @Test
     fun `direct ntfy fetch uses separate push token and never leaks mail OAuth token`() = runTest {
         val ntfyServer = TestTls.httpsServer()
-        val topic = NtfyTopics.generateHighEntropyTopic()
+        val topic = PushSubscriptionManager.generateHighEntropyTopic()
         ntfyServer.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """{"id":"evt-1","event":"message","topic":"$topic","title":"Mail","message":"{\"messageId\":\"m-7\"}"}"""
@@ -169,7 +169,7 @@ class PushSubscriptionAndNtfyTest {
     @Test
     fun `direct ntfy fetch without token omits Authorization header`() = runTest {
         val ntfyServer = TestTls.httpsServer()
-        val topic = NtfyTopics.generateHighEntropyTopic()
+        val topic = PushSubscriptionManager.generateHighEntropyTopic()
         ntfyServer.enqueue(MockResponse().setResponseCode(200).setBody(""))
         ntfyServer.start()
         try {
@@ -198,8 +198,8 @@ class PushSubscriptionAndNtfyTest {
 
     @Test
     fun `generateHighEntropyTopic creates unique unpredictable prefixed topics`() {
-        val first = NtfyTopics.generateHighEntropyTopic()
-        val second = NtfyTopics.generateHighEntropyTopic()
+        val first = PushSubscriptionManager.generateHighEntropyTopic()
+        val second = PushSubscriptionManager.generateHighEntropyTopic()
 
         assertTrue(first.startsWith("mm-"))
         assertTrue(second.startsWith("mm-"))

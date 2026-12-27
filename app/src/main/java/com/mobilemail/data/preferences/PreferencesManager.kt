@@ -45,6 +45,8 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         private val NTFY_SERVER_URL_KEY = stringPreferencesKey("ntfy_server_url")
         private val NTFY_TOPIC_KEY = stringPreferencesKey("ntfy_topic")
         private val UNIFIED_PUSH_ENDPOINT_KEY = stringPreferencesKey("unified_push_endpoint")
+        private val FCM_RELAY_URL_KEY = stringPreferencesKey("fcm_relay_url")
+        private val FCM_CHANNEL_ID_KEY = stringPreferencesKey("fcm_channel_id")
         private val JMAP_PUSH_SUBSCRIPTION_ID_KEY = stringPreferencesKey("jmap_push_subscription_id")
         private val UNDO_SEND_DELAY_SECONDS_KEY = longPreferencesKey("undo_send_delay_seconds")
         private val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
@@ -361,6 +363,36 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    suspend fun getFcmRelayUrl(): String? {
+        val stored = dataStore.data.first()[FCM_RELAY_URL_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+        return stored ?: BuildConfig.MOBILE_PUSH_PROXY_URL.trim().takeIf { it.isNotEmpty() }
+    }
+
+    suspend fun setFcmRelayUrl(url: String?) {
+        val trimmed = url?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(FCM_RELAY_URL_KEY)
+            } else {
+                preferences[FCM_RELAY_URL_KEY] = trimmed
+            }
+        }
+    }
+
+    suspend fun getFcmChannelId(): String? =
+        dataStore.data.first()[FCM_CHANNEL_ID_KEY]?.trim()?.takeIf { it.isNotEmpty() }
+
+    suspend fun setFcmChannelId(channelId: String?) {
+        val trimmed = channelId?.trim().orEmpty()
+        dataStore.edit { preferences ->
+            if (trimmed.isEmpty()) {
+                preferences.remove(FCM_CHANNEL_ID_KEY)
+            } else {
+                preferences[FCM_CHANNEL_ID_KEY] = trimmed
+            }
+        }
+    }
+
     suspend fun getJmapPushSubscriptionId(): String? =
         dataStore.data.first()[JMAP_PUSH_SUBSCRIPTION_ID_KEY]?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -380,6 +412,7 @@ class PreferencesManager(private val dataStore: DataStore<Preferences>) {
             preferences[PUSH_TRANSPORT_MODE_KEY] = PushTransportMode.POLLING_ONLY.name
             preferences.remove(NTFY_TOPIC_KEY)
             preferences.remove(UNIFIED_PUSH_ENDPOINT_KEY)
+            preferences.remove(FCM_CHANNEL_ID_KEY)
             preferences.remove(JMAP_PUSH_SUBSCRIPTION_ID_KEY)
         }
     }
@@ -673,9 +706,10 @@ enum class NotificationPrivacyMode {
 }
 
 enum class PushTransportMode {
-    POLLING_ONLY,
+    FCM_RELAY,
     UNIFIED_PUSH,
-    NTFY_DIRECT
+    NTFY_DIRECT,
+    POLLING_ONLY
 }
 
 enum class ThemeMode {

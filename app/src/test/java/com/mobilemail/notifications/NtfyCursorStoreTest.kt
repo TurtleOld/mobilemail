@@ -11,8 +11,8 @@ class NtfyCursorStoreTest {
 
     @Test
     fun `save and get use topic scoped cursor`() {
-        val firstTopic = NtfyTopics.forAccount("acc-1")
-        val secondTopic = NtfyTopics.forAccount("acc-2")
+        val firstTopic = NtfyTopicPattern.forAccount("acc-1")
+        val secondTopic = NtfyTopicPattern.forAccount("acc-2")
 
         store.save(firstTopic, "e-10")
         store.save(secondTopic, "e-20")
@@ -23,8 +23,8 @@ class NtfyCursorStoreTest {
 
     @Test
     fun `clear removes only selected account cursor`() {
-        val firstTopic = NtfyTopics.forAccount("acc-1")
-        val secondTopic = NtfyTopics.forAccount("acc-2")
+        val firstTopic = NtfyTopicPattern.forAccount("acc-1")
+        val secondTopic = NtfyTopicPattern.forAccount("acc-2")
         store.save(firstTopic, "e-10")
         store.save(secondTopic, "e-20")
 
@@ -36,8 +36,8 @@ class NtfyCursorStoreTest {
 
     @Test
     fun `clearAll removes every saved cursor`() {
-        val firstTopic = NtfyTopics.forAccount("acc-1")
-        val secondTopic = NtfyTopics.forAccount("acc-2")
+        val firstTopic = NtfyTopicPattern.forAccount("acc-1")
+        val secondTopic = NtfyTopicPattern.forAccount("acc-2")
         store.save(firstTopic, "e-10")
         store.save(secondTopic, "e-20")
 
@@ -49,7 +49,7 @@ class NtfyCursorStoreTest {
 
     @Test
     fun `blank event id does not overwrite valid cursor`() {
-        val topic = NtfyTopics.forAccount("acc-1")
+        val topic = NtfyTopicPattern.forAccount("acc-1")
         store.save(topic, "e-10")
 
         store.save(topic, "   ")

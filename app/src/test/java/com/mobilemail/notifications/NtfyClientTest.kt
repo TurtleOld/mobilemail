@@ -15,7 +15,7 @@ import org.junit.Test
 import com.mobilemail.testing.takeRequestOrFail
 
 class NtfyClientTest {
-    private val topic = NtfyTopics.forAccount("acc-1")
+    private val topic = NtfyTopicPattern.forAccount("acc-1")
 
     @Test
     fun `fetch does not advance cursor until events are acknowledged`() = runTest {

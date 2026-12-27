@@ -174,7 +174,7 @@ class NtfyClient private constructor(
                 httpClient = OAuthHttpClientFactory.sharedClient,
                 cursorStore = NtfyCursorStore(SharedPreferencesNtfyCursorPreferences.forContext(appContext)),
                 resolveSession = { topic ->
-                    val accountId = NtfyTopics.accountIdFromTopic(topic)
+                    val accountId = NtfyTopicPattern.accountIdFromTopic(topic)
                         ?: error("Cannot resolve accountId from push topic")
                     val session = preferencesManager.getSavedSession()
                         ?: error("No saved account for push topic")
@@ -192,7 +192,7 @@ class NtfyClient private constructor(
                     ).getValidAccessToken()
                 },
                 isSessionActive = { topic ->
-                    val accountId = NtfyTopics.accountIdFromTopic(topic)
+                    val accountId = NtfyTopicPattern.accountIdFromTopic(topic)
                     val session = preferencesManager.getSavedSession()
                     if (accountId == null || session == null || session.accountId != accountId) {
                         false
@@ -263,4 +263,32 @@ internal object NtfyEnvelopeParser {
         ).takeIf { it.id.isNotBlank() && it.event.isNotBlank() }
     }
 
+}
+
+internal object NtfyTopicPattern {
+    private val topicPattern = BuildConfig.NTFY_TOPIC_PATTERN.ifBlank { "homemail-user-{accountId}" }
+    private val supportedMarkers = listOf("{accountId}", "{user}")
+
+    fun forAccount(accountId: String): String {
+        val marker = topicMarker() ?: return topicPattern
+        return topicPattern.replace(marker, accountId)
+    }
+
+    fun accountIdFromTopic(topic: String): String? {
+        val marker = topicMarker() ?: return null
+        val markerIndex = topicPattern.indexOf(marker)
+        if (markerIndex < 0) return null
+
+        val prefix = topicPattern.substring(0, markerIndex)
+        val suffix = topicPattern.substring(markerIndex + marker.length)
+        if (!topic.startsWith(prefix) || !topic.endsWith(suffix)) {
+            return null
+        }
+
+        return topic.removePrefix(prefix).removeSuffix(suffix).takeIf { it.isNotBlank() }
+    }
+
+    private fun topicMarker(): String? {
+        return supportedMarkers.firstOrNull { topicPattern.contains(it) }
+    }
 }
