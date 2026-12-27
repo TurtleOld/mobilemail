@@ -90,6 +90,7 @@ class JmapOAuthClient(
         private const val CAPABILITY_VACATION = "urn:ietf:params:jmap:vacationresponse"
         private const val CAPABILITY_QUOTA = "urn:ietf:params:jmap:quota"
         private const val DEFAULT_MAX_OBJECTS_IN_SET = 500
+        private val HEADER_FOLDING_REGEX = Regex("\\r?\\n[ \\t]+")
         private val INTERESTING_HEADER_NAMES = listOf(
             "List-Unsubscribe",
             "List-Unsubscribe-Post",
@@ -1096,8 +1097,9 @@ class JmapOAuthClient(
             }
         }
         INTERESTING_HEADER_NAMES.forEach { headerName ->
-            val propKey = "header:$headerName:asText"
-            val value = json.optStringOrNull(propKey)?.trim()
+            val rawValue = json.optStringOrNull("header:$headerName")
+                ?: json.optStringOrNull("header:$headerName:asText")
+            val value = rawValue?.replace(HEADER_FOLDING_REGEX, " ")?.trim()
             if (!value.isNullOrBlank() && headerName !in result) {
                 result[headerName] = value
             }

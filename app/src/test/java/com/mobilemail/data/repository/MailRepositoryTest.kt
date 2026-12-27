@@ -72,6 +72,31 @@ class MailRepositoryTest {
         assertEquals(3, api.emailGetProperties.size)
     }
 
+    @Test
+    fun `getMessage requests RFC 8621 raw header properties without asText`() = runTest {
+        val api = FakeJmapApi()
+        val repository = MailRepository(api)
+
+        repository.getMessage("m1").getOrThrow()
+
+        val detailProperties = api.emailGetProperties.single()
+        assertTrue(
+            detailProperties.containsAll(
+                listOf(
+                    "header:List-Unsubscribe",
+                    "header:List-Unsubscribe-Post",
+                    "header:Authentication-Results",
+                    "header:Received-SPF",
+                    "header:DKIM-Signature",
+                    "header:Return-Path",
+                    "header:Reply-To",
+                    "header:List-Id"
+                )
+            )
+        )
+        assertFalse(detailProperties.any { it.contains(":asText") })
+    }
+
     private companion object {
         val LIST_PROPERTIES = listOf(
             "id", "threadId", "from", "subject", "receivedAt",
