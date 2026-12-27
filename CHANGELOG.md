@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.0](https://github.com/TurtleOld/mobilemail/compare/v1.7.1...v1.8.0) (2026-12-27)
+
+
+### Features
+
+* **push:** добавить режим Google Push (FCM) через релей mailclient ([#246](https://github.com/TurtleOld/mobilemail/issues/246)) ([6b68532](https://github.com/TurtleOld/mobilemail/commit/6b68532b5003befa6b6f27541e87950a204096ee))
+
+
+### Bug Fixes
+
+* **jmap:** запрашивать заголовки Email/get в raw-форме по RFC 8621 ([#248](https://github.com/TurtleOld/mobilemail/issues/248)) ([79af7d6](https://github.com/TurtleOld/mobilemail/commit/79af7d6f0a8988d2218a6deb39c0a17c858504ee))
+
 ## [1.7.1](https://github.com/TurtleOld/mobilemail/compare/v1.7.0...v1.7.1) (2026-12-27)
 
 
