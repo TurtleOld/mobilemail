@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.2](https://github.com/TurtleOld/mobilemail/compare/v1.8.1...v1.8.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **push:** убрать рефлексию FirebaseApp для совместимости с R8 и показывать причину ошибки подписки ([#251](https://github.com/TurtleOld/mobilemail/issues/251)) ([9b006ee](https://github.com/TurtleOld/mobilemail/commit/9b006ee4729d899e66e854a2e8bf70d24c37a157))
+
 ## [1.8.1](https://github.com/TurtleOld/mobilemail/compare/v1.8.0...v1.8.1) (2026-12-27)
 
 
