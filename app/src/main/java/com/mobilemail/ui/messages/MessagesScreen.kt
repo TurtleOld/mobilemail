@@ -31,7 +31,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -430,6 +432,7 @@ fun MessagesScreen(
                     )
                 }
                 MessagesList(
+                folderId = uiState.selectedFolder?.id,
                 pagingItems = pagingItems,
                 messages = uiState.messages,
                 hiddenMessageIds = uiState.hiddenMessageIds,
@@ -707,8 +710,26 @@ fun MessagesList(
     swipeRightAction: SwipeAction = SwipeAction.ARCHIVE,
     swipeLeftAction: SwipeAction = SwipeAction.DELETE,
     onRefresh: () -> Unit = {},
+    folderId: String? = null,
 ) {
-    val listState = rememberLazyListState()
+    val listState = key(folderId) { rememberLazyListState() }
+    val isAtTop by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
+    val topMessageKey = remember(messages, hiddenMessageIds) {
+        messages.firstOrNull { it.id !in hiddenMessageIds }
+            ?.let { "${it.id}|${dateSectionKey(it.date)}" }
+    }
+    var previousTopMessageKey by remember(folderId) { mutableStateOf<String?>(null) }
+    val wasAtTopBeforeUpdate = isAtTop
+    LaunchedEffect(folderId, topMessageKey) {
+        val previousKey = previousTopMessageKey
+        previousTopMessageKey = topMessageKey
+        if (previousKey == null || topMessageKey == null || topMessageKey == previousKey) {
+            return@LaunchedEffect
+        }
+        if (wasAtTopBeforeUpdate) {
+            listState.scrollToItem(0)
+        }
+    }
     val refreshState = pagingItems.loadState.refresh
     val appendState = pagingItems.loadState.append
     val isRefreshing = refreshState is LoadState.Loading && pagingItems.itemCount > 0

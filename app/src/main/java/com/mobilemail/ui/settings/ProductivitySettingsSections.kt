@@ -395,7 +395,7 @@ internal fun VacationResponderSection(
                         OutlinedTextField(
                             value = fromDate,
                             onValueChange = { fromDate = it },
-                            label = { Text(stringResource(R.string.settings_vacation_from)) },
+                            label = { Text(stringResource(R.string.settings_vacation_from), maxLines = 1) },
                             placeholder = { Text("2026-12-26T00:00:00Z") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -403,7 +403,7 @@ internal fun VacationResponderSection(
                         OutlinedTextField(
                             value = toDate,
                             onValueChange = { toDate = it },
-                            label = { Text(stringResource(R.string.settings_vacation_to)) },
+                            label = { Text(stringResource(R.string.settings_vacation_to), maxLines = 1) },
                             placeholder = { Text("2027-01-05T00:00:00Z") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
