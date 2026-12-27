@@ -458,7 +458,7 @@ class LoginViewModel(
         onSuccess: (Account) -> Unit
     ) {
         setupDeviceFlow(metadata, clientId)
-        val deviceCode = requestDeviceCode()
+        val deviceCode = requestDeviceCode(metadata)
         val expiresAt = System.currentTimeMillis() + (deviceCode.expiresIn * 1000L)
 
         _uiState.value = _uiState.value.copy(
@@ -639,10 +639,12 @@ class LoginViewModel(
         )
     }
 
-    private suspend fun requestDeviceCode(): com.mobilemail.data.oauth.DeviceCodeResponse {
+    private suspend fun requestDeviceCode(
+        metadata: OAuthServerMetadata
+    ): com.mobilemail.data.oauth.DeviceCodeResponse {
         Log.d("LoginViewModel", "Requesting device code via DeviceFlowClient")
         val deviceCode = deviceFlowClient!!.requestDeviceCode(
-            scopes = DeviceFlowClient.DEFAULT_SCOPES
+            scopes = com.mobilemail.data.oauth.OAuthScopeResolver.resolve(metadata.scopesSupported)
         )
         Log.d(
             "LoginViewModel",

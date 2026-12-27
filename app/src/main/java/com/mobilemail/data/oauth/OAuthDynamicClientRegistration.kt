@@ -37,7 +37,7 @@ class OAuthDynamicClientRegistration(
         metadata: OAuthServerMetadata,
         redirectUri: String = OAuthPkceClient.DEFAULT_REDIRECT_URI,
         clientName: String = DEFAULT_CLIENT_NAME,
-        scopes: List<String> = DeviceFlowClient.DEFAULT_SCOPES
+        scopes: List<String> = OAuthScopeResolver.resolve(metadata.scopesSupported)
     ): RegisteredOAuthClient = withContext(Dispatchers.IO) {
         val normalizedServer = serverUrl.normalizeServerUrl()
         val expectedOrigin = try {
