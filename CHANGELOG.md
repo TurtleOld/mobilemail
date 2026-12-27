@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.3](https://github.com/TurtleOld/mobilemail/compare/v1.8.2...v1.8.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* **push:** показывать уведомления о новых входящих письмах после MailSyncWorker ([#253](https://github.com/TurtleOld/mobilemail/issues/253)) ([864a7c8](https://github.com/TurtleOld/mobilemail/commit/864a7c8c4b6ffcc99a036e9091b17eda37ac0099))
+
 ## [1.8.2](https://github.com/TurtleOld/mobilemail/compare/v1.8.1...v1.8.2) (2026-12-27)
 
 
