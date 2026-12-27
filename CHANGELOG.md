@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/TurtleOld/mobilemail/compare/v1.8.0...v1.8.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **oauth:** выбирать почтовые скоупы из scopes_supported для Stalwart v1 ([#249](https://github.com/TurtleOld/mobilemail/issues/249)) ([037caa4](https://github.com/TurtleOld/mobilemail/commit/037caa45d6c285c170dc1052c49eef21cd34d00b))
+
 ## [1.8.0](https://github.com/TurtleOld/mobilemail/compare/v1.7.1...v1.8.0) (2026-12-27)
 
 
