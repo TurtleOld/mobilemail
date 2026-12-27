@@ -690,7 +690,8 @@ class ComposeViewModel(
                         references = snapshot.references,
                         from = snapshot.from,
                         identityId = snapshot.identityId,
-                        replyTo = snapshot.replyTo
+                        replyTo = snapshot.replyTo,
+                        sendAt = snapshot.sendAt
                     )
                     localDrafts.clear()
                     if (linkedPaths.isNotEmpty()) {

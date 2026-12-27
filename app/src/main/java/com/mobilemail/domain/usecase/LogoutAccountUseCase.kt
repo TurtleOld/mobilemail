@@ -32,8 +32,11 @@ class LogoutAccountUseCase {
         clearRemoteContentAllowances(session)
         clearLocalCache(session)
         clearJmapCache()
-        clearSession()
         clearPushState(session)
-        clearPin()
+        val pinCleared = clearPin()
+        if (pinCleared) {
+            clearSession()
+        }
+        pinCleared
     }
 }

@@ -69,11 +69,22 @@ interface MessageDao {
     @Transaction
     suspend fun upsertListMessages(messages: List<MessageEntity>) {
         messages.forEach { message ->
-            val detailSource = getMessageInFolder(message.id, message.folderId, message.localAccountId)
-                ?.takeIf { it.contentLoaded }
-                ?: getMessageById(message.id, message.localAccountId)?.takeIf { it.contentLoaded }
+            val existingInFolder = getMessageInFolder(message.id, message.folderId, message.localAccountId)
+            val existingById = if (existingInFolder?.contentLoaded == true) {
+                existingInFolder
+            } else {
+                getMessageById(message.id, message.localAccountId)
+            }
+            val detailSource = existingInFolder?.takeIf { it.contentLoaded }
+                ?: existingById?.takeIf { it.contentLoaded }
+            val existingThreadCount = (existingInFolder ?: existingById)?.threadCount ?: 1
+            val threadCount = if (message.threadCount <= 1 && existingThreadCount > 1) {
+                existingThreadCount
+            } else {
+                message.threadCount
+            }
             val merged = if (detailSource == null) {
-                message
+                message.copy(threadCount = threadCount)
             } else {
                 message.copy(
                     textBody = detailSource.textBody,
@@ -87,7 +98,8 @@ interface MessageDao {
                     inReplyToHeaders = detailSource.inReplyToHeaders,
                     referenceHeaders = detailSource.referenceHeaders,
                     contentLoaded = detailSource.contentLoaded,
-                    inlineResources = detailSource.inlineResources
+                    inlineResources = detailSource.inlineResources,
+                    threadCount = threadCount
                 )
             }
             insertMessage(merged)
