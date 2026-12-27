@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.1](https://github.com/TurtleOld/mobilemail/compare/v1.7.0...v1.7.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **ui:** исправить вёрстку настроек и начальную позицию списка писем ([#244](https://github.com/TurtleOld/mobilemail/issues/244)) ([9a01a4e](https://github.com/TurtleOld/mobilemail/commit/9a01a4e5f4d424360cb135929f75facf4b08c036))
+
 ## [1.7.0](https://github.com/TurtleOld/mobilemail/compare/v1.6.3...v1.7.0) (2026-12-27)
 
 
