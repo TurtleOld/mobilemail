@@ -2,6 +2,7 @@ package com.mobilemail.notifications
 
 import android.content.Context
 import android.util.Log
+import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.mobilemail.data.jmap.JmapApi
 import com.mobilemail.data.jmap.MailClientFactory
@@ -175,8 +176,6 @@ object PushSubscriptionManager {
     }
 
     private fun isFirebaseInitialized(): Boolean = runCatching {
-        val firebaseAppClass = Class.forName("com.google.firebase.FirebaseApp")
-        val getInstance = firebaseAppClass.getMethod("getInstance")
-        getInstance.invoke(null) != null
-    }.getOrDefault(false)
+        FirebaseApp.getInstance()
+    }.isSuccess
 }

@@ -175,8 +175,15 @@ internal fun PushAndSyncSection(
                                     return@launch
                                 }
                                 preferencesManager.setFcmRelayUrl(validated)
-                                val subscribed = trySubscribeFcmRelay(context, preferencesManager, validated)
-                                onShowMessage(if (subscribed) savedMessage else subscriptionFailedMessage)
+                                val result = trySubscribeFcmRelay(context, preferencesManager, validated)
+                                val message = result.fold(
+                                    onSuccess = { savedMessage },
+                                    onFailure = { error ->
+                                        val detail = com.mobilemail.util.LogRedactor.redact(error.message).trim()
+                                        if (detail.isNotEmpty()) "$subscriptionFailedMessage: $detail" else subscriptionFailedMessage
+                                    }
+                                )
+                                onShowMessage(message)
                             }
                         }
                     ) {
@@ -296,8 +303,9 @@ private suspend fun trySubscribeFcmRelay(
     context: android.content.Context,
     preferencesManager: PreferencesManager,
     relayBaseUrl: String
-): Boolean = withContext(Dispatchers.IO) {
-    val session = preferencesManager.getSavedSession() ?: return@withContext false
+): Result<Unit> = withContext(Dispatchers.IO) {
+    val session = preferencesManager.getSavedSession()
+        ?: return@withContext Result.failure(IllegalStateException("Аккаунт не найден"))
     val previousId = preferencesManager.getJmapPushSubscriptionId()
     val previousChannelId = preferencesManager.getFcmChannelId()
     val client = runCatching {
@@ -307,8 +315,9 @@ private suspend fun trySubscribeFcmRelay(
             email = session.email,
             accountId = session.accountId
         )
-    }.getOrNull() ?: return@withContext false
-    val accessToken = runCatching { client.getValidAccessToken() }.getOrNull() ?: return@withContext false
+    }.getOrElse { return@withContext Result.failure(it) }
+    val accessToken = runCatching { client.getValidAccessToken() }
+        .getOrElse { return@withContext Result.failure(it) }
     PushSubscriptionManager.registerFcmRelay(
         jmapApi = client,
         accountId = session.accountId,
@@ -318,7 +327,7 @@ private suspend fun trySubscribeFcmRelay(
         previousSubscriptionId = previousId,
         saveChannelId = { channelId -> preferencesManager.setFcmChannelId(channelId) },
         saveSubscriptionId = { newId -> preferencesManager.setJmapPushSubscriptionId(newId) }
-    ).isSuccess
+    ).map { }
 }
 
 private suspend fun trySubscribe(
