@@ -41,7 +41,6 @@ import com.mobilemail.data.preferences.PreferencesManager
 import com.mobilemail.data.preferences.PushTransportMode
 import com.mobilemail.data.sync.MailSyncWorkPolicy
 import com.mobilemail.data.sync.MailSyncWorker
-import com.mobilemail.notifications.NtfyTopics
 import com.mobilemail.notifications.PushCredentialsStore
 import com.mobilemail.notifications.PushSubscriptionManager
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +63,7 @@ internal fun PushAndSyncSection(
     var ntfyTopic by remember { mutableStateOf("") }
     var ntfyToken by remember { mutableStateOf("") }
     var unifiedPushEndpoint by remember { mutableStateOf("") }
+    var fcmRelayUrl by remember { mutableStateOf("") }
 
     val savedMessage = stringResource(R.string.settings_push_saved)
     val invalidUrlMessage = stringResource(R.string.settings_push_invalid_url)
@@ -74,9 +74,10 @@ internal fun PushAndSyncSection(
         pushMode = preferencesManager.getPushTransportMode()
         syncIntervalMinutes = preferencesManager.getSyncIntervalMinutes()
         ntfyServerUrl = preferencesManager.getNtfyServerUrl().orEmpty()
-        ntfyTopic = preferencesManager.getNtfyTopic() ?: NtfyTopics.generateHighEntropyTopic()
+        ntfyTopic = preferencesManager.getNtfyTopic() ?: PushSubscriptionManager.generateHighEntropyTopic()
         ntfyToken = withContext(Dispatchers.IO) { credentialsStore.getNtfyToken().orEmpty() }
         unifiedPushEndpoint = preferencesManager.getUnifiedPushEndpoint().orEmpty()
+        fcmRelayUrl = preferencesManager.getFcmRelayUrl() ?: preferencesManager.getServerUrl().orEmpty()
     }
 
     Text(
@@ -144,6 +145,46 @@ internal fun PushAndSyncSection(
                 }
             )
 
+            if (pushMode == PushTransportMode.FCM_RELAY) {
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = fcmRelayUrl,
+                        onValueChange = { fcmRelayUrl = it },
+                        label = { Text(stringResource(R.string.settings_fcm_relay_url_label)) },
+                        placeholder = { Text(stringResource(R.string.settings_fcm_relay_url_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val validated = runCatching {
+                                    OAuthOriginValidator.requireHttpsOrigin(
+                                        fcmRelayUrl,
+                                        "fcmRelayUrl"
+                                    ).toString()
+                                }.getOrNull()
+                                if (validated == null) {
+                                    onShowMessage(invalidUrlMessage)
+                                    return@launch
+                                }
+                                preferencesManager.setFcmRelayUrl(validated)
+                                val subscribed = trySubscribeFcmRelay(context, preferencesManager, validated)
+                                onShowMessage(if (subscribed) savedMessage else subscriptionFailedMessage)
+                            }
+                        }
+                    ) {
+                        Text(stringResource(R.string.settings_fcm_relay_apply))
+                    }
+                }
+            }
+
             if (pushMode == PushTransportMode.NTFY_DIRECT) {
                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                 Column(
@@ -168,7 +209,7 @@ internal fun PushAndSyncSection(
                         modifier = Modifier.fillMaxWidth()
                     )
                     TextButton(
-                        onClick = { ntfyTopic = NtfyTopics.generateHighEntropyTopic() }
+                        onClick = { ntfyTopic = PushSubscriptionManager.generateHighEntropyTopic() }
                     ) {
                         Text(stringResource(R.string.settings_ntfy_topic_regenerate))
                     }
@@ -183,7 +224,8 @@ internal fun PushAndSyncSection(
                     Button(
                         onClick = {
                             scope.launch {
-                                val topicToSave = ntfyTopic.trim().ifEmpty { NtfyTopics.generateHighEntropyTopic() }
+                                val topicToSave = ntfyTopic.trim()
+                                    .ifEmpty { PushSubscriptionManager.generateHighEntropyTopic() }
                                 val endpoint = runCatching {
                                     PushSubscriptionManager.buildNtfyEndpointUrl(ntfyServerUrl, topicToSave)
                                 }.getOrNull()
@@ -248,6 +290,35 @@ internal fun PushAndSyncSection(
             }
         }
     }
+}
+
+private suspend fun trySubscribeFcmRelay(
+    context: android.content.Context,
+    preferencesManager: PreferencesManager,
+    relayBaseUrl: String
+): Boolean = withContext(Dispatchers.IO) {
+    val session = preferencesManager.getSavedSession() ?: return@withContext false
+    val previousId = preferencesManager.getJmapPushSubscriptionId()
+    val previousChannelId = preferencesManager.getFcmChannelId()
+    val client = runCatching {
+        MailClientFactory.create(
+            application = context.applicationContext,
+            server = session.server,
+            email = session.email,
+            accountId = session.accountId
+        )
+    }.getOrNull() ?: return@withContext false
+    val accessToken = runCatching { client.getValidAccessToken() }.getOrNull() ?: return@withContext false
+    PushSubscriptionManager.registerFcmRelay(
+        jmapApi = client,
+        accountId = session.accountId,
+        relayBaseUrl = relayBaseUrl,
+        accessToken = accessToken,
+        previousChannelId = previousChannelId,
+        previousSubscriptionId = previousId,
+        saveChannelId = { channelId -> preferencesManager.setFcmChannelId(channelId) },
+        saveSubscriptionId = { newId -> preferencesManager.setJmapPushSubscriptionId(newId) }
+    ).isSuccess
 }
 
 private suspend fun trySubscribe(
@@ -404,6 +475,7 @@ private fun formatSyncInterval(minutes: Long): String {
 
 @Composable
 private fun PushTransportMode.labelText(): String = when (this) {
+    PushTransportMode.FCM_RELAY -> stringResource(R.string.settings_push_mode_fcm_relay)
     PushTransportMode.POLLING_ONLY -> stringResource(R.string.settings_push_mode_polling)
     PushTransportMode.UNIFIED_PUSH -> stringResource(R.string.settings_push_mode_unifiedpush)
     PushTransportMode.NTFY_DIRECT -> stringResource(R.string.settings_push_mode_ntfy)
@@ -411,6 +483,7 @@ private fun PushTransportMode.labelText(): String = when (this) {
 
 @Composable
 private fun PushTransportMode.descriptionText(): String = when (this) {
+    PushTransportMode.FCM_RELAY -> stringResource(R.string.settings_push_mode_fcm_relay_desc)
     PushTransportMode.POLLING_ONLY -> stringResource(R.string.settings_push_mode_polling_desc)
     PushTransportMode.UNIFIED_PUSH -> stringResource(R.string.settings_push_mode_unifiedpush_desc)
     PushTransportMode.NTFY_DIRECT -> stringResource(R.string.settings_push_mode_ntfy_desc)

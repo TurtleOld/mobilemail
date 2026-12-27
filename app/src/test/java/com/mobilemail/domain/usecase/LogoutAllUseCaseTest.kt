@@ -7,7 +7,7 @@ import com.mobilemail.notifications.FakePushNotificationBoundary
 import com.mobilemail.notifications.InMemoryNtfyCursorPreferences
 import com.mobilemail.notifications.NtfyCursorStore
 import com.mobilemail.notifications.NtfyPushStateCleaner
-import com.mobilemail.notifications.NtfyTopics
+import com.mobilemail.notifications.NtfyTopicPattern
 import com.mobilemail.notifications.PushMessageTarget
 import com.mobilemail.notifications.PushNotificationDispatcher
 import com.mobilemail.notifications.PushPayload
@@ -146,8 +146,8 @@ class LogoutAllUseCaseTest {
 
     @Test
     fun `invoke clears all cursors and notifications after removing sessions even when revocation fails`() = runTest {
-        val firstTopic = NtfyTopics.forAccount("acc-1")
-        val secondTopic = NtfyTopics.forAccount("acc-2")
+        val firstTopic = NtfyTopicPattern.forAccount("acc-1")
+        val secondTopic = NtfyTopicPattern.forAccount("acc-2")
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
         cursorStore.save(firstTopic, "e-1")
         cursorStore.save(secondTopic, "e-2")
@@ -179,7 +179,7 @@ class LogoutAllUseCaseTest {
 
     @Test
     fun `invoke clears push state for data reset without accounts`() = runTest {
-        val topic = NtfyTopics.forAccount("acc-1")
+        val topic = NtfyTopicPattern.forAccount("acc-1")
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
         cursorStore.save(topic, "e-1")
         val boundary = FakePushNotificationBoundary()

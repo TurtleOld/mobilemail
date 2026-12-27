@@ -8,7 +8,7 @@ class MobileMailPushOrchestratorTest {
 
     @Test
     fun `resolvePendingPayloads uses topic fallback account id and skips malformed`() {
-        val topic = NtfyTopics.forAccount("acc-1")
+        val topic = NtfyTopicPattern.forAccount("acc-1")
         val envelopes = listOf(
             NtfyEnvelope(
                 id = "1",
@@ -47,12 +47,12 @@ class MobileMailPushOrchestratorTest {
 
     @Test
     fun `resolvePendingPayloads skips envelopes with mismatched topic or accountId`() {
-        val topic = NtfyTopics.forAccount("acc-1")
+        val topic = NtfyTopicPattern.forAccount("acc-1")
         val envelopes = listOf(
             NtfyEnvelope(
                 id = "1",
                 event = "message",
-                topic = NtfyTopics.forAccount("acc-other"),
+                topic = NtfyTopicPattern.forAccount("acc-other"),
                 title = "Wrong topic",
                 message = """{"messageId":"m-1","accountId":"acc-1"}"""
             ),
@@ -79,7 +79,7 @@ class MobileMailPushOrchestratorTest {
 
     @Test
     fun `resolvePendingPayloads binds target server email and accountId to saved session`() {
-        val topic = NtfyTopics.forAccount("acc-1")
+        val topic = NtfyTopicPattern.forAccount("acc-1")
         val savedSession = com.mobilemail.data.preferences.SavedSession(
             server = "https://mail.example.com",
             email = "owner@example.com",

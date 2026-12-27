@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NtfyPushProcessorTest {
-    private val topic = NtfyTopics.forAccount("acc-1")
+    private val topic = NtfyTopicPattern.forAccount("acc-1")
 
     @Test
     fun `process publishes each event before acknowledging it`() = runTest {

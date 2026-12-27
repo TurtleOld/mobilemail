@@ -7,7 +7,7 @@ import com.mobilemail.data.preferences.SavedSession
 import com.mobilemail.notifications.FakePushNotificationBoundary
 import com.mobilemail.notifications.NtfyCursorStore
 import com.mobilemail.notifications.NtfyPushStateCleaner
-import com.mobilemail.notifications.NtfyTopics
+import com.mobilemail.notifications.NtfyTopicPattern
 import com.mobilemail.notifications.PushMessageTarget
 import com.mobilemail.notifications.PushNotificationDispatcher
 import com.mobilemail.notifications.PushPayload
@@ -133,8 +133,8 @@ class LogoutAccountUseCaseTest {
 
     @Test
     fun `invoke clears account cursor and notifications after removing account even when revocation fails`() = runTest {
-        val removedTopic = NtfyTopics.forAccount("acc-1")
-        val keptTopic = NtfyTopics.forAccount("acc-2")
+        val removedTopic = NtfyTopicPattern.forAccount("acc-1")
+        val keptTopic = NtfyTopicPattern.forAccount("acc-2")
         val cursorStore = NtfyCursorStore(InMemoryNtfyCursorPreferences())
         cursorStore.save(removedTopic, "e-1")
         cursorStore.save(keptTopic, "e-2")

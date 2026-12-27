@@ -27,7 +27,7 @@ class NtfyPushWorker(
 
         return try {
             val preferencesManager = PreferencesManager(applicationContext)
-            val topicAccountId = NtfyTopics.accountIdFromTopic(topic) ?: return Result.success()
+            val topicAccountId = NtfyTopicPattern.accountIdFromTopic(topic) ?: return Result.success()
             val savedSession = preferencesManager.getSavedSession()
                 ?.takeIf { it.accountId == topicAccountId }
                 ?: return Result.success()

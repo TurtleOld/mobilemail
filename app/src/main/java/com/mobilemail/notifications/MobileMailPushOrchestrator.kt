@@ -13,7 +13,7 @@ internal object MobileMailPushOrchestrator {
         envelopes: List<NtfyEnvelope>,
         savedSession: SavedSession? = null,
     ): List<ResolvedPushNotification> {
-        val fallbackAccountId = NtfyTopics.accountIdFromTopic(topic) ?: return emptyList()
+        val fallbackAccountId = NtfyTopicPattern.accountIdFromTopic(topic) ?: return emptyList()
         if (savedSession != null && savedSession.accountId != fallbackAccountId) {
             return emptyList()
         }
