@@ -448,8 +448,8 @@
     <string name="settings_vacation_enable">Включить автоответчик</string>
     <string name="settings_vacation_subject">Тема ответа</string>
     <string name="settings_vacation_body">Текст сообщения</string>
-    <string name="settings_vacation_from">Начало (ISO UTC)</string>
-    <string name="settings_vacation_to">Окончание (ISO UTC)</string>
+    <string name="settings_vacation_from">Начало (UTC)</string>
+    <string name="settings_vacation_to">Окончание (UTC)</string>
     <string name="settings_vacation_saved">Настройки автоответчика сохранены</string>
     <string name="settings_vacation_error">Не удалось сохранить настройки автоответчика</string>
 </resources>
