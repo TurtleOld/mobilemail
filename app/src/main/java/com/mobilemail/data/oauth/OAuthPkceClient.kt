@@ -71,7 +71,7 @@ class OAuthPkceClient(
         metadata: OAuthServerMetadata,
         clientId: String,
         redirectUri: String = DEFAULT_REDIRECT_URI,
-        scopes: List<String> = DeviceFlowClient.DEFAULT_SCOPES
+        scopes: List<String> = OAuthScopeResolver.resolve(metadata.scopesSupported)
     ): AuthorizationRequest {
         val trimmedClientId = clientId.trim()
         require(trimmedClientId.isNotBlank()) { "client_id не должен быть пустым" }

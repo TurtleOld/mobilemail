@@ -71,7 +71,9 @@ class DeviceFlowClient(
     private var pollingJob: Job? = null
     private val isCancelled = AtomicBoolean(false)
 
-    suspend fun requestDeviceCode(scopes: List<String> = DEFAULT_SCOPES): DeviceCodeResponse = withContext(Dispatchers.IO) {
+    suspend fun requestDeviceCode(
+        scopes: List<String> = OAuthScopeResolver.resolve(metadata.scopesSupported)
+    ): DeviceCodeResponse = withContext(Dispatchers.IO) {
         val formBody = FormBody.Builder()
             .add("client_id", clientId)
             .apply {
